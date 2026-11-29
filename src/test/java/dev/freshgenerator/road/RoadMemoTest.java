@@ -36,6 +36,28 @@ class RoadMemoTest {
         assertEquals("known", memo.get(7L, () -> "recomputed"));
     }
 
+    /** Code audit 28.11: an offer completed the future of a computation that then threw; the catch removed the entry, so
+     * the first request got the village plan, holds() said false and the next request planned the village again. */
+    @Test void aValueOfferedBeforeTheComputationFailsStays() throws Exception {
+        var memo = new RoadNetwork.Memo<Long, String>(4, "test");
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        String[] first = new String[1];
+        Thread t = new Thread(() -> first[0] = memo.get(9L, () -> {
+            started.countDown();
+            try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            throw new IllegalStateException("model failure");
+        }));
+        t.start();
+        started.await();
+        memo.offer(9L, "generated-village");
+        release.countDown();
+        t.join();
+        assertEquals("generated-village", first[0]);
+        assertTrue(memo.holds(9L), "the offered value was dropped by the failed computation");
+        assertEquals("generated-village", memo.get(9L, () -> "replanned"));
+    }
+
     @Test void failuresAndOffersKeepTheMemoBounded() {
         var memo = new RoadNetwork.Memo<Long, String>(4, "test");
         for (long k = 0; k < 1000; k++) memo.get(k, () -> { throw new IllegalStateException("x"); });

@@ -2,7 +2,6 @@ package dev.freshgenerator.core;
 
 import java.util.ArrayDeque;
 import java.util.HashSet;
-import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Island climate (user request 23.11): a small island takes the dominant climate of its land as a whole instead of
@@ -134,28 +133,34 @@ public final class IslandClimate {
         long start = key(cx, cz);
         Island known = islands.get(hashed(start));
         if (known != null) return known;
-        HashSet<Long> seen = new HashSet<>();
-        ArrayDeque<Long> queue = new ArrayDeque<>();
-        seen.add(start); queue.add(start);
-        while (!queue.isEmpty()) {
-            long c = queue.poll();
+        // The cells seen in a primitive set with a mixed hash and the queue in an array (a HashSet<Long> of packed cell
+        // keys hashed to cx ^ cz: its bins turned into trees, bench 29.11). Same walk, same order.
+        CellSet seen = new CellSet();
+        long[] queue = new long[64];
+        int head = 0, tail = 0;
+        seen.add(start); queue[tail++] = start;
+        while (head < tail) {
+            long c = queue[head++];
             for (int d = 0; d < 4; d++) {
                 int nx = cx(c) + DX[d], nz = cz(c) + DZ[d];
                 long n = key(nx, nz);
                 if (seen.contains(n) || !core(nx, nz)) continue;
-                if (islands.get(hashed(n)) == MAINLAND) { for (long s : seen) islands.putIfAbsent(hashed(s), MAINLAND); return MAINLAND; }
-                seen.add(n); queue.add(n);
-                if (seen.size() > MAX_CELLS) { for (long s : seen) islands.putIfAbsent(hashed(s), MAINLAND); return MAINLAND; }
+                if (islands.get(hashed(n)) == MAINLAND) { for (long s : seen.keys()) islands.putIfAbsent(hashed(s), MAINLAND); return MAINLAND; }
+                seen.add(n);
+                if (tail == queue.length) queue = java.util.Arrays.copyOf(queue, queue.length * 2);
+                queue[tail++] = n;
+                if (seen.size() > MAX_CELLS) { for (long s : seen.keys()) islands.putIfAbsent(hashed(s), MAINLAND); return MAINLAND; }
             }
         }
         // Dominant climate over the core: the median of every axis, so the climate of more than half of the island
         // wins at any biome threshold (the mean of a mostly wintry island could land on the warm side of the frost
         // line: 77 of 121 cells below -0.45, mean -0.437 - audit 23.11). Order-independent: values are sorted.
-        TreeSet<Long> sorted = new TreeSet<>(seen);
-        double[] ts = new double[sorted.size()], ms = new double[sorted.size()];
+        long[] sorted = seen.keys();
+        java.util.Arrays.sort(sorted);
+        double[] ts = new double[sorted.length], ms = new double[sorted.length];
         int n = 0;
         for (long c : sorted) { int x = centre(cx(c)), z = centre(cz(c)); ts[n] = inputs.temperature(x, z); ms[n] = inputs.moisture(x, z); n++; }
-        Island island = new Island(median(ts), median(ms), 1 - smooth(FULL_CELLS, MAX_CELLS, sorted.size()));
+        Island island = new Island(median(ts), median(ms), 1 - smooth(FULL_CELLS, MAX_CELLS, sorted.length));
         for (long c : sorted) islands.putIfAbsent(hashed(c), island);
         // The local result, never a re-read: a cache clear by another thread between the stores and a re-read gave
         // null, cached as "no island" for good (audit 23.11).
@@ -188,6 +193,37 @@ public final class IslandClimate {
             }
         }
         return seen.size();
+    }
+
+    /** Open-addressing set of cell keys (linear probing, hashed() as the hash, at most half full). */
+    private static final class CellSet {
+        private long[] slots = new long[128];
+        private boolean[] used = new boolean[128];
+        private int size;
+        int size() { return size; }
+        boolean contains(long k) {
+            int mask = slots.length - 1;
+            for (int i = (int) hashed(k) & mask; used[i]; i = (i + 1) & mask) if (slots[i] == k) return true;
+            return false;
+        }
+        void add(long k) {
+            if (2 * (size + 1) > slots.length) grow();
+            int mask = slots.length - 1;
+            int i = (int) hashed(k) & mask;
+            for (; used[i]; i = (i + 1) & mask) if (slots[i] == k) return;
+            used[i] = true; slots[i] = k; size++;
+        }
+        private void grow() {
+            long[] old = slots; boolean[] was = used;
+            slots = new long[old.length * 2]; used = new boolean[old.length * 2]; size = 0;
+            for (int i = 0; i < old.length; i++) if (was[i]) add(old[i]);
+        }
+        long[] keys() {
+            long[] out = new long[size];
+            int n = 0;
+            for (int i = 0; i < slots.length; i++) if (used[i]) out[n++] = slots[i];
+            return out;
+        }
     }
 
     static double median(double[] v) {

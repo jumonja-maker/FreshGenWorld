@@ -448,10 +448,13 @@ public final class RoadNetwork {
                         + n + (n == 1 ? " failure" : " failures") + " in this world so far): " + e);
                 v = null;
                 if (failed.size() > limit) failed.clear();
-                // The waiting threads get no value this time; the next request computes it again.
-                if (failed.merge(key, 1, Integer::sum) < RETRIES) map.remove(key, mine);
+                // The waiting threads get no value this time; the next request computes it again - unless a value was
+                // offered meanwhile: it completed this very future and stays (code audit 28.11: the catch removed an
+                // offered village plan, the next request planned it again). Checked and removed in one operation on the
+                // key, which offer also runs in.
+                if (!mine.isDone() && failed.merge(key, 1, Integer::sum) < RETRIES) dropUnlessOffered(key, mine);
             } catch (Error e) {
-                map.remove(key, mine);
+                dropUnlessOffered(key, mine);
                 mine.completeExceptionally(e);
                 throw e;
             }
@@ -461,6 +464,10 @@ public final class RoadNetwork {
             if (map.get(key) == mine) order.add(key);
             mine.complete(v);
             return mine.join();
+        }
+        /** Removes a computation's own entry unless an offered value completed it (atomic with offer). */
+        private void dropUnlessOffered(K key, CompletableFuture<V> mine) {
+            map.compute(key, (k, f) -> f == mine && !mine.isDone() ? null : f);
         }
         /** A value known from elsewhere (a village the world built): it replaces an absent or failed entry, never a
          * value. The limit holds here as well (code audit 26.11 OpenAI FG094-03: 10 000 offers past a limit of 4). */

@@ -114,16 +114,24 @@ public final class HydroField {
     /** Query tiles kept (128-block tiles: ~1070 km²) and model tiles kept (1 km² each) before the least recently
      * used half is forgotten (audit 23.11 R-1: no more trimming around the last query). */
     static final int MAX_TILES = 1 << 16, MAX_MODEL_TILES = 2048;
-    private void trimTiles() {
+    private void trimTiles() { trimOldestHalf(tiles, MAX_TILES); }
+    /** Forgets the least recently used half of the tiles once there are more than max (package-private: the test runs it
+     * with a small limit while other threads stamp the tiles). */
+    static void trimOldestHalf(ConcurrentHashMap<Long, Tile> tiles, int max) {
         synchronized (tiles) {
-            if (tiles.size() <= MAX_TILES) return;
+            if (tiles.size() <= max) return;
             // The oldest half by count: with equal stamps a cut "older than the median" removed nothing (code audit
             // 24.11 HY-03). Whole query tiles are independent and rebuilt identically.
-            var entries = new ArrayList<>(tiles.entrySet());
-            entries.sort(java.util.Comparator.comparingLong(e -> e.getValue().used));
-            for (int i = 0; i < entries.size() / 2; i++) tiles.remove(entries.get(i).getKey(), entries.get(i).getValue());
+            // The stamps are read once (code review 29.11 #1): other threads keep writing Tile.used while this sorts,
+            // and a key that changes between comparisons breaks the sort contract (TimSort may throw and fail the
+            // chunk on a long pre-generation).
+            var entries = new ArrayList<Stamp>(tiles.size());
+            for (var e : tiles.entrySet()) entries.add(new Stamp(e.getKey(), e.getValue(), e.getValue().used));
+            entries.sort(java.util.Comparator.comparingLong(Stamp::used));
+            for (int i = 0; i < entries.size() / 2; i++) tiles.remove(entries.get(i).key(), entries.get(i).tile());
         }
     }
+    private record Stamp(Long key, Tile tile, long used) { }
 
     private Tile build(int qx, int qz) {
         // Bounded memory on long explorations (distant-view mods explore far): past ~2000 km² a fresh model.
@@ -206,7 +214,6 @@ public final class HydroField {
         final double[] tmp = new double[64 * 6], pr = new double[3], ev = new double[5];
         final HydroReach[] found = new HydroReach[64];
     }
-    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
 
     /** Per-thread memo of evaluated columns (results are immutable; several terrain consumers and the aquifer
      * ask for the same columns within a chunk). */
@@ -216,8 +223,14 @@ public final class HydroField {
         final Column[] value = new Column[MEMO];
         Memo() { java.util.Arrays.fill(key, Long.MIN_VALUE); for (int i = 0; i < MEMO; i++) value[i] = new Column(); }
     }
-    private final ThreadLocal<Memo> memo = ThreadLocal.withInitial(Memo::new), rawMemo = ThreadLocal.withInitial(Memo::new);
-    private final ThreadLocal<Column> neighbour = ThreadLocal.withInitial(Column::new);
+    /** Everything a thread keeps for this field, behind one thread-local lookup per column (three separate ones cost
+     * up to six lookups per column on a miss: about 2% of the samples of a chunk, bench 29.11). */
+    private static final class Local {
+        final Memo memo = new Memo(), raw = new Memo();
+        final Column neighbour = new Column(), result = new Column();
+        final Scratch scratch = new Scratch();
+    }
+    private final ThreadLocal<Local> local = ThreadLocal.withInitial(Local::new);
     private static final int[] NX = {1, -1, 0, 0}, NZ = {0, 0, 1, -1};
     /** Natural bank over river and lake water: blocks above the natural ground, plus per block of local slope. */
     static final double LEVEE = 1.25, LEVEE_SLOPE = 2.0, LEVEE_MAX = 4.0;
@@ -226,13 +239,34 @@ public final class HydroField {
     /** Bank above the water in a riffle zone: just over a block, so the bank's top block is one above the water. */
     static final double RIFFLE_BANK = 1.01;
 
+    /** column(x, z).terrain and column(x, z).dryBanks() read from this thread's memo: one thread-local lookup and no
+     * copy of the column (the density samplers read one value per point and paid two lookups and a copy: about 1% of
+     * the samples of a chunk, bench 29.11). The same values. */
+    public double terrainAt(int x, int z) { return memoized(x, z).terrain; }
+    public double dryBanksAt(int x, int z) { return memoized(x, z).dryBanks(); }
+    /** The memo entry of a column, evaluated into the memo first if needed; read before this thread asks again. */
+    private Column memoized(int x, int z) {
+        long k = ((long) x << 32) ^ (z & 0xffffffffL);
+        int slot = (int) ((k * 0x9E3779B97F4A7C15L) >>> 52) & (MEMO - 1);
+        Local l = local.get();
+        Memo m = l.memo;
+        if (m.key[slot] != k) column(x, z, l.result, l, k, slot);
+        return m.value[slot];
+    }
+
     /** Evaluate one column (final: carved ground, water, and the containment rule). */
     public void column(int x, int z, Column out) {
         long k = ((long) x << 32) ^ (z & 0xffffffffL);
         int slot = (int) ((k * 0x9E3779B97F4A7C15L) >>> 52) & (MEMO - 1);
-        Memo m = memo.get();
+        Local l = local.get();
+        Memo m = l.memo;
         if (m.key[slot] == k) { copy(m.value[slot], out); return; }
-        raw(x, z, out);
+        column(x, z, out, l, k, slot);
+    }
+    /** The column on a memo miss: evaluated into out and stored in the memo slot. */
+    private void column(int x, int z, Column out, Local l, long k, int slot) {
+        Memo m = l.memo;
+        raw(x, z, out, l);
         if (!out.wetIncludingSea()) {
             // Containment: carving never leaves a dry column below the water beside it. Only carving is undone -
             // never above the natural ground (no artificial banks); a natural low spot stays for the levels to avoid.
@@ -240,11 +274,11 @@ public final class HydroField {
             // a levee of at most LEVEE blocks over the natural ground on flat land, more on a steep slope where the
             // bank is a rock step anyway (audit 23.11: a stream level 91 beside forest ground 90.26 spilled 193
             // blocks over the bank, seed 120327 X147 Z-1597). One column wide - never a plate.
-            Column n = neighbour.get();
+            Column n = l.neighbour;
             int high = HydroModel.NO_WATER;
             double slope = 0, bank = Double.NEGATIVE_INFINITY;
             for (int d = 0; d < 4; d++) {
-                raw(x + NX[d], z + NZ[d], n);
+                raw(x + NX[d], z + NZ[d], n, l);
                 slope = Math.max(slope, Math.abs(n.base - out.base));
                 if (n.wetIncludingSea()) high = Math.max(high, n.effectiveWater());
                 // Bank top over river and lake water: level with the water (a shelf), but a block above it in a riffle
@@ -263,12 +297,12 @@ public final class HydroField {
         m.key[slot] = k;
     }
     /** Column before the containment rule (memoized separately). */
-    private void raw(int x, int z, Column out) {
+    private void raw(int x, int z, Column out, Local l) {
         long k = ((long) x << 32) ^ (z & 0xffffffffL);
         int slot = (int) ((k * 0x9E3779B97F4A7C15L) >>> 52) & (MEMO - 1);
-        Memo m = rawMemo.get();
+        Memo m = l.raw;
         if (m.key[slot] == k) { copy(m.value[slot], out); return; }
-        evaluate(x, z, out);
+        evaluate(x, z, out, l.scratch);
         copy(out, m.value[slot]);
         m.key[slot] = k;
     }
@@ -277,14 +311,13 @@ public final class HydroField {
         b.hold = a.hold; b.nearWater = a.nearWater; b.seaFree = a.seaFree;
     }
 
-    private void evaluate(int x, int z, Column out) {
+    private void evaluate(int x, int z, Column out, Scratch scratch) {
         HydroModel model = this.model;
         double h0 = model.terrain.at(x, z);
         out.base = h0; out.terrain = h0; out.water = HydroModel.NO_WATER; out.kind = NONE; out.channelDistance = Double.POSITIVE_INFINITY;
         out.wetDistance = Double.POSITIVE_INFINITY; out.width = 0; out.nearWater = HydroModel.NO_WATER;
         out.seaFree = model.inputs.seaFree(x, z);
         Tile t = tile(x, z);
-        Scratch scratch = SCRATCH.get();
         double[] tmp = scratch.tmp, pr = scratch.pr, ev = scratch.ev;
         int count = 0;
         HydroReach[] found = scratch.found;
@@ -398,6 +431,14 @@ public final class HydroField {
         // ground inside it above the water (audit 22.11 N-02/H03).
         if (owned && ownerWet) carve = Math.min(carve, ownerCarve);
         double terrain = Math.min(h0, carve);
+        // Inside a sink the valleys of its own reaches cut into the rift wall right at its edge, where the column outside
+        // saw none of them: a step of 78 blocks between two dry columns (audit 28.11: seed -869037079925913110 X4822/4823
+        // Z1752, ground 147 beside 69; the base wall there falls 11 blocks). The cut grows with the distance from the edge
+        // of the walls: the wall keeps its natural top and steepens below it.
+        if (sunk && terrain < h0) {
+            double inside = model.inputs.sinkInside(x, z);
+            if (inside < Double.POSITIVE_INFINITY) terrain = Math.max(terrain, h0 - SINK_EDGE_CUT * inside);
+        }
         // A river mouth fades out on the sea floor: the last reach runs on to its lattice node in the sea, and its bed
         // cut a straight trench across the shallows (seed 42 X2900 Z2482). The cut shrinks to nothing over the first
         // MOUTH_FADE blocks below the sea surface: a submerged mouth bar instead of a canal.
@@ -458,6 +499,8 @@ public final class HydroField {
      * (HydroReach.project) and edge weight at these offsets + q. */
     private static final int CARVES = 128, FLAGS = 192, SIDE = 256, EW = 320;
     static final double SWAP_BLEND = 6, OUTLET_FADE = 16;
+    /** Deepest carving of a sink column per block of its distance from the outer edge of the rift walls. */
+    static final double SINK_EDGE_CUT = 4;
 
     /** A reach's carve faded out toward its influence radius. The reach takes part only within that radius, and its
      * valley profile there can still lie tens of blocks below a hill: the cut ended in a vertical wall exactly at the

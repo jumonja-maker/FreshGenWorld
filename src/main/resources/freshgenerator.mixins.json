@@ -9,6 +9,7 @@
     "NoiseChunkHydrologyMixin",
     "ChunkGeneratorHydrologyMixin",
     "VillageTerrainMixin",
+    "VillageWallMixin",
     "VillageLakeMixin",
     "RoadLakeMixin",
     "VillageFarmSupportMixin",
@@ -16,6 +17,7 @@
     "GlacialSurfaceMixin",
     "GlacialMaterialMixin",
     "GlacialIcebergMixin",
+    "TallIceSpikeMixin",
     "SnowAndFreezeMixin",
     "BiomeSourceRiverMixin",
     "VillageWaterMixin",
@@ -26,7 +28,9 @@
     "DeepWorldMixin",
     "DeepLavaMixin",
     "DeepStructureMixin",
-    "BadlandsPillarMixin"
+    "BadlandsPillarMixin",
+    "MonumentFloorMixin",
+    "MonumentRoomsMixin"
   ],
   "injectors": {
     "defaultRequire": 1

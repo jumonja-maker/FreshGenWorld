@@ -110,8 +110,11 @@ public final class GlacialSurface {
         private final SamplerContext context=SamplerContext.builder().enableCaches().build();
         private final Climate.Sampler climate;
         private final BiomeManager biomes;
-        private final Map<Long,Double> heights=new HashMap<>();
-        private final Map<Long,Double> broadHeights=new HashMap<>();
+        // Primitive maps with a mixed hash: a HashMap<Long,Double> keyed by (x << 32) ^ z hashes to x ^ z, its bins
+        // turned into trees, and its lookups were an eighth of the glacier pass (bench 29.11). Same values.
+        private final it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap heights=new it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap();
+        private final it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap broadHeights=new it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap();
+        {heights.defaultReturnValue(Double.NaN);broadHeights.defaultReturnValue(Double.NaN);}
         public Environment(RandomState state,MaterialSystem system,BiomeManager biomes,NoiseGeneratorSettings settings){
             this.state=state;this.sea=system.getSeaLevel();this.biomes=biomes;
             // Use the actual four-block terrain envelope. chunkSurfaceLevel is
@@ -122,8 +125,12 @@ public final class GlacialSurface {
         public double height(int x,int z){
             long key=((long)x<<32)^(z&0xffffffffL);
             // Only this chunk and its small sampling halo; never a world cache.
+            double v=heights.get(key);
+            if(v==v)return v;
             if(heights.size()>8192)heights.clear();
-            return heights.computeIfAbsent(key,k->(double)terrainHeight.sampleValue(context,x,0,z));
+            v=(double)terrainHeight.sampleValue(context,x,0,z);
+            heights.put(key,v);
+            return v;
         }
         private Holder<Biome> biome(int x,int z,double h){return biomes.getBiome(x,(int)Math.floor(Math.max(sea,h)),z);}
         /** Routed climate at the real ground envelope, shared with surface biome selection. */
@@ -185,12 +192,14 @@ public final class GlacialSurface {
         }
         private double broadCorner(int cx,int cz){
             long key=((long)cx<<32)^(cz&0xffffffffL);
+            double v=broadHeights.get(key);
+            if(v==v)return v;
             if(broadHeights.size()>256)broadHeights.clear();
-            return broadHeights.computeIfAbsent(key,k->{
-                int x=cx*32,z=cz*32;double sum=0;
-                for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)sum+=height(x+dx*24,z+dz*24)*(dx==0?2:1)*(dz==0?2:1);
-                return sum/16;
-            });
+            int x=cx*32,z=cz*32;double sum=0;
+            for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)sum+=height(x+dx*24,z+dz*24)*(dx==0?2:1)*(dz==0?2:1);
+            v=sum/16;
+            broadHeights.put(key,v);
+            return v;
         }
     }
 }

@@ -106,7 +106,12 @@ class HighlandClimateTest {
     }
     @Test void frozenHumidPlacesAreSnowyTaigaNotRainyTaiga() {
         for (double m = -1; m <= 1; m += .05) {
-            assertEquals(Math.min(m, .29), frozenM(-.66, m), 1e-9, "frozen band keeps the snowy_taiga column");
+            // User request 28.11 (SnowLandsCompiler): the dry part of the frozen core is drier (ice spike fields); the
+            // snowy_taiga column (m >= 0.1) keeps its humidity exactly.
+            double expected = Math.min(m, .29);
+            if (m >= SnowLandsCompiler.DRY_TOP) assertEquals(expected, frozenM(-.66, m), 1e-9, "frozen band keeps the snowy_taiga column");
+            else assertTrue(frozenM(-.66, m) < .1 && frozenM(-.66, m) <= expected + 1e-9, "dry frozen core is drier, never taiga");
+            if (m <= SnowLandsCompiler.DRY_FULL) assertEquals(expected - SnowLandsCompiler.DRY_SHIFT, frozenM(-.66, m), 1e-9, "full shift");
             assertEquals(m, frozenM(-.3, m), 1e-9, "cold and temperate humid forests untouched");
         }
     }

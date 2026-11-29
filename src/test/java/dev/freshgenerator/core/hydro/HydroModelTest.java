@@ -497,6 +497,17 @@ class HydroModelTest {
             long d = m.down(k);
             assertNotEquals(HydroModel.OCEAN_ID, d, "a rift node does not drain to the sea");
         }
+        // Audit 29.11 (seed 31337 X-4600 Z-7470): a river ended on flat land 130 blocks before the rift its basin drains
+        // to. Water in a sink basin runs on to the sink: no wet channel ends outside the rift.
+        int ends = 0;
+        for (int j = -44; j <= 44; j++) for (int i = 600 / HydroModel.SPACING - 12; i <= 616 / HydroModel.SPACING + 12; i++) {
+            long k = HydroModel.node(i, j);
+            if (m.ocean(k) || m.channel(k) != 2 || in.sink(m.x(k), m.z(k))) continue;
+            if (m.down(k) != HydroModel.BASIN_FLAG) continue;
+            HydroModel.Group g = m.basinOf(k);
+            if (g != null && g.sink) { ends++; System.out.println("river ends before the rift at " + m.x(k) + "," + m.z(k)); }
+        }
+        assertEquals(0, ends, "rivers end in the rift, not on the land before it");
     }
 
 

@@ -19,11 +19,17 @@ class SnowMassifTest {
         return KarstCaveTest.eval(new JsonPrimitive(M + "massif"), v);
     }
     @Test void massifGrowsWithTheDepthOfTheColdRegion() {
-        assertEquals(0, massif(-.45, .95, 1, 1, 1), 0, "nothing at the snow line");
+        // User request 28.11 (SnowLandsCompiler): the massif starts just outside the frozen line of the table.
+        assertEquals(0, massif(-.43, .95, 1, 1, 1), 0, "nothing outside the frozen edge");
+        assertTrue(massif(-.45, .95, 1, 1, 1) * SnowMassifCompiler.HEIGHT < 12, "low hills at the snow line");
         assertEquals(0, massif(.3, .95, 1, 1, 1), 0, "nothing in warm land");
         double previous = 0;
-        for (double t = -.50; t >= -1; t -= .02) { double m = massif(t, .95, 1, 1, 1); assertTrue(m >= previous - 1e-12, "deeper is never lower t=" + t); previous = m; }
-        assertTrue(massif(-.55, .95, 1, 1, 1) * SnowMassifCompiler.HEIGHT < 15, "a small cold dip gets hills only");
+        for (double t = -.435; t >= -1; t -= .02) { double m = massif(t, .95, 1, 1, 1); assertTrue(m >= previous - 1e-12, "deeper is never lower t=" + t); previous = m; }
+        // User request 28.11 (SnowLandsCompiler): the massif starts at the frozen line - hills and ridges along the edge.
+        double edge = massif(-.55, .95, 1, 1, 1) * SnowMassifCompiler.HEIGHT;
+        double core = massif(-.9, .95, 1, 1, 1) * SnowMassifCompiler.HEIGHT;
+        assertTrue(edge > 30 && edge < .75 * core, "the frozen margin gets hills and ridges, lower than the cold core: " + edge + " / " + core);
+        assertTrue(massif(-.44, .95, 1, 1, 1) * SnowMassifCompiler.HEIGHT < 8, "low hills right at the frozen line");
         assertTrue(massif(-.9, .95, 1, 1, 1) * SnowMassifCompiler.HEIGHT > 140, "a large cold core gets a great massif");
     }
     @Test void massifKeepsRiversCoastsAndVariety() {

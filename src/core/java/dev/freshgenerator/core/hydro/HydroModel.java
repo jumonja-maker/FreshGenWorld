@@ -54,9 +54,11 @@ public final class HydroModel {
     static long nb(long key, int d) { return node(ni(key) + DX[d], nj(key) + DZ[d]); }
 
     static final class Tile {
+        /** Tile indices (the recent-tile table checks them). */
+        final int ti, tj;
         final int[] x = new int[NODES], z = new int[NODES];
         final float[] h = new float[NODES], c = new float[NODES], t = new float[NODES], m = new float[NODES], e = new float[NODES];
-        final byte[] setting = new byte[NODES], recv = new byte[NODES], chan = new byte[NODES];
+        final byte[] setting = new byte[NODES], recv = new byte[NODES], chan = new byte[NODES], hollow = new byte[NODES];
         final long[] term = new long[NODES], down = new long[NODES];
         /** Bit d: neighbour d drains into this node; -1 unknown. */
         final short[] donorBits = new short[NODES];
@@ -66,8 +68,9 @@ public final class HydroModel {
          * deepest node (paramsAt). */
         final float[] runoff = new float[NODES], chanArea = new float[NODES], widthK = new float[NODES], depthK = new float[NODES],
                 wetK = new float[NODES];
-        Tile() {
-            Arrays.fill(recv, UNKNOWN); Arrays.fill(chan, UNKNOWN); Arrays.fill(term, NONE); Arrays.fill(down, DOWN_UNKNOWN);
+        Tile(int ti, int tj) {
+            this.ti = ti; this.tj = tj;
+            Arrays.fill(recv, UNKNOWN); Arrays.fill(chan, UNKNOWN); Arrays.fill(hollow, UNKNOWN); Arrays.fill(term, NONE); Arrays.fill(down, DOWN_UNKNOWN);
             Arrays.fill(donorBits, (short) -1);
             Arrays.fill(area, Float.NaN); Arrays.fill(flow, Float.NaN); Arrays.fill(water, Float.NaN);
             Arrays.fill(recvLevel, Float.NaN); Arrays.fill(bed, Float.NaN);
@@ -76,20 +79,35 @@ public final class HydroModel {
 
     Tile tile(long key) {
         int ti = Math.floorDiv(ni(key), TILE), tj = Math.floorDiv(nj(key), TILE);
+        // A direct-mapped table of the tiles read last in front of the map: every node value goes through here, and a
+        // map lookup with a boxed key was 2-4% of the samples of a fresh area (bench 29.11). Tiles are never removed
+        // from a model (a full model is replaced whole), so a table entry stays the tile of its indices.
+        int slot = (ti & RECENT_MASK) | (tj & RECENT_MASK) << RECENT_BITS;
+        Tile t = recent.get(slot);
+        if (t != null && t.ti == ti && t.tj == tj) return t;
         long tk = hashed(node(ti, tj));
-        Tile t = tiles.get(tk);
+        t = tiles.get(tk);
         if (t == null) t = tiles.computeIfAbsent(tk, k -> sample(ti, tj));
+        recent.set(slot, t);
         return t;
     }
+    private static final int RECENT_BITS = 5, RECENT_MASK = (1 << RECENT_BITS) - 1;
+    private final java.util.concurrent.atomic.AtomicReferenceArray<Tile> recent = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << (2 * RECENT_BITS));
     /** Map key of a packed (i, j): mixed bijectively. Long.hashCode of a packed pair is i ^ j, so the tiles of a
      * region collide in a few bins (tree bins on the hottest lookup of the model). */
     static long hashed(long key) { key *= 0x9E3779B97F4A7C15L; return key ^ (key >>> 29); }
     static int idx(long key) { return Math.floorMod(ni(key), TILE) + TILE * Math.floorMod(nj(key), TILE); }
 
     private static final int[] AVG_X = {0, 12, -12, 0, 0}, AVG_Z = {0, 0, 0, 12, -12};
+    /** The samples of a model tile, row by row on free cores (HydroParallel): each node is a pure function of its
+     * position written to its own slots, so the tile is the same whichever thread samples which row. */
     private Tile sample(int ti, int tj) {
-        Tile tile = new Tile();
-        for (int b = 0; b < TILE; b++) for (int a = 0; a < TILE; a++) {
+        Tile tile = new Tile(ti, tj);
+        HydroParallel.run(TILE, b -> { for (int a = 0; a < TILE; a++) sampleNode(tile, ti, tj, a, b); });
+        return tile;
+    }
+    private void sampleNode(Tile tile, int ti, int tj, int a, int b) {
+        {
             int i = ti * TILE + a, j = tj * TILE + b, k = a + TILE * b;
             int x = i * SPACING + SPACING / 2 + jitter(i, j, 0x51ED), z = j * SPACING + SPACING / 2 + jitter(i, j, 0x7A3B);
             // A rift crossing the cell takes its node onto its floor (inside the cell): the lattice sees rifts narrower
@@ -120,10 +138,11 @@ public final class HydroModel {
             tile.e[k] = (float) inputs.erosion(x, z);
             tile.setting[k] = (byte) HydroClimate.setting(tile.t[k], tile.m[k], tile.e[k], h).ordinal();
             HydroClimate.Params p = HydroClimate.params(tile.t[k], tile.m[k], tile.e[k], h);
-            tile.runoff[k] = (float) p.runoff(); tile.chanArea[k] = (float) p.channelArea(); tile.widthK[k] = (float) p.widthK();
+            // Rain that soaks into a young volcanic cone does not run off (HydroInputs.infiltration).
+            tile.runoff[k] = (float) (p.runoff() * (1 - inputs.infiltration(x, z)));
+            tile.chanArea[k] = (float) p.channelArea(); tile.widthK[k] = (float) p.widthK();
             tile.depthK[k] = (float) p.depthK(); tile.wetK[k] = (float) p.wetK();
         }
-        return tile;
     }
     private int jitter(int i, int j, int salt) {
         long v = hash(seed ^ salt, i, j);
@@ -272,6 +291,8 @@ public final class HydroModel {
         /** Breach routing: deepest pit to rim, and (merged depressions) next hops toward the deepest pit. */
         long[] path;
         HashMap<Long, Long> toward;
+        /** A basin whose bottom lies in a sink (rift, active lava crater): its interior drains along toward to the sink. */
+        boolean sink;
         /** Highest level at which the basin holds water on the block scale (ignoring channels), or NO_WATER. */
         int preLevel = NO_WATER;
         volatile int state = UNDECIDED;
@@ -417,13 +438,17 @@ public final class HydroModel {
         }
         Group g = new Group(f, interior, pits, kind, deepest);
         g.preLevel = pre;
-        if (kind == Group.BREACH) route(g);
+        if (kind == Group.BREACH) route(g, false);
+        // A basin whose bottom lies in a sink: its water runs on to the sink (river into the rift) instead of ending at
+        // the first node below the basin level (audit 29.11: a river of seed 31337 ended on flat forest at X-4600
+        // Z-7470, 130 blocks before the rift its basin drains to).
+        else if (kind == Group.BASIN && inputs.sink(x(deepest), z(deepest))) { g.sink = true; route(g, true); }
         return g;
     }
 
     /** Breach routing: a Priority-Flood from the deepest pit over the depression gives every node a next hop toward
      * it; the river climbs from the pit along the reverse chain from the rim (and carves through). */
-    private void route(Group g) {
+    private void route(Group g, boolean always) {
         HashSet<Long> region = new HashSet<>();
         for (long k : g.flood.region) region.add(k);
         HashMap<Long, Long> parent = new HashMap<>();
@@ -443,7 +468,7 @@ public final class HydroModel {
         for (long c = g.flood.rim; ; ) { chain.add(c); Long p = parent.get(c); if (p == null) break; c = p; }
         Collections.reverse(chain);
         g.path = chain.stream().mapToLong(Long::longValue).toArray();
-        if (g.pits.length > 1) g.toward = parent;
+        if (always || g.pits.length > 1) g.toward = parent;
     }
 
     // ---------------------------------------------------------------- flow graph
@@ -467,7 +492,14 @@ public final class HydroModel {
             switch (g.kind) {
                 case Group.SEA -> { if (g.flood.contains(key)) return OCEAN_ID; }
                 case Group.BASIN -> {
-                    if (g.isInterior(key)) return BASIN_FLAG;
+                    if (g.isInterior(key)) {
+                        // Sink basin: on along the flood tree to the sink, inside the basin only (no cycle through the rim).
+                        if (g.sink && g.toward != null && !inputs.sink(x(key), z(key))) {
+                            Long next = g.toward.get(key);
+                            if (next != null && g.isInterior(next)) return next;
+                        }
+                        return BASIN_FLAG;
+                    }
                     if (key == g.flood.rim && r != PIT) return g.flood.beyond;
                 }
                 case Group.BREACH -> {
@@ -674,13 +706,60 @@ public final class HydroModel {
         return Math.max(0, h(key) - h(d)) / Math.max(1, dist(key, d));
     }
 
-    /** 0 none, 1 dry channel, 2 wet channel. */
+    /** 0 none, 1 dry channel, 2 wet channel. A node without a channel of its own that is the hollow above a spring
+     * (hollow) is a dry channel: the dry swale leading down to the first water. */
     public int channel(long key) {
+        int c = baseChannel(key);
+        return c == 0 && hollow(key) ? 1 : c;
+    }
+    /** Channel state by catchment and flow alone (no hollows). */
+    private int baseChannel(long key) {
         for (int attempt = 0; ; attempt++) {
             int c = channelOnce(key);
             if (c != UNKNOWN) return Math.max(0, c);
             if (attempt >= RETRIES) { retriesExhausted(key); return 0; }
         }
+    }
+
+    /** A spring: a wet channel node fed by no wet channel and no lake (its water starts here by the flow threshold). */
+    public boolean springHead(long key) {
+        if (channel(key) != 2) return false;
+        for (Object d : donors(key)) {
+            if (d instanceof Group g) { if (decided(g).state == Group.LAKE) return false; }
+            else if (channel((Long) d) == 2) return false;
+        }
+        return true;
+    }
+
+    /** The hollow above a spring (audit 28.11 water: 10 of 22 stream heads began as a band of water 3-4 blocks wide on
+     * flat dry ground, no swale above them - seed -869037079925913110 X429 Y63 Z-239: 49 dry samples up the donor, no
+     * bank above the centre on 14 sections). A channel head sits at the foot of a hollow that gathers the water of its
+     * slope (Montgomery and Dietrich 1988): the largest donor of a spring that no channel enters carries a dry swale
+     * down to it. A pure function of the base channel states of the spring and its donors (any query order). */
+    private boolean hollow(long key) {
+        Tile t = tile(key); int k = idx(key);
+        byte v = t.hollow[k];
+        if (v == UNKNOWN) { v = (byte) (hollowOf(key) ? 1 : 0); t.hollow[k] = v; }
+        return v == 1;
+    }
+    private boolean hollowOf(long key) {
+        if (ocean(key)) return false;
+        long dn = down(key);
+        if (dn == NONE || dn == OCEAN_ID || dn == BASIN_FLAG || ocean(dn) || area(dn) < HydroClimate.MIN_CHANNEL_AREA) return false;
+        // Cheapest tests first (most nodes are not the largest donor of anything): the lake decision of a basin donor
+        // builds the lake's block-level fill (audit bench 28.11: 15% of a lowland chunk when it came first).
+        Object[] ds = donors(dn);
+        long best = NONE; double ba = -1;
+        for (Object d : ds) if (d instanceof Long dk) {
+            double a = area(dk);
+            if (a > ba || (a == ba && dk < best)) { ba = a; best = dk; }
+        }
+        if (best != key || baseChannel(dn) != 2) return false;
+        for (Object d : ds) {
+            if (d instanceof Long dk) { if (baseChannel(dk) > 0) return false; }
+            else if (d instanceof Group g && decided(g).state == Group.LAKE) return false;
+        }
+        return true;
     }
     private int channelOnce(long key) {
         Tile t = tile(key); int k = idx(key);

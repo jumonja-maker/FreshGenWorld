@@ -24,7 +24,9 @@ import java.util.WeakHashMap;
  * ground exactly. One model per world seed is shared by every compiled sampler. */
 public record HydrologyDensity(DensityFunction base, DensityFunction continents, DensityFunction temperature,
                                DensityFunction moisture, DensityFunction erosion, int seaLevel, String output) implements DensityFunction {
-    /** Outputs: the carved terrain height, or the dry-banks mask (0 next to rivers and lakes, 1 away from them). */
+    /** Outputs: the carved terrain height, or the dry-banks mask (0 next to rivers and lakes, 1 away from them; also 0 on
+     * the edifices of volcanoes). The mask gates the karst entrances (pack HydrologyCompiler: entrance_allow and
+     * pothole_allow): no cave mouth opens by the water, and none in volcanic rock (Landforms.volcanicGround). */
     public static final String TERRAIN = "terrain", DRY_BANKS = "dry_banks";
     public static final Identifier ID = Identifier.parse("freshgenerator:hydrology");
     public static final String LABEL = "FreshGenerator hydrology";
@@ -70,7 +72,9 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
                 if (byInputs.size() > 1) LOG.warn("FreshGenerator hydrology: {} drainage models in one world (different inputs)", byInputs.size());
             }
         }
-        return new Sampler(field, DRY_BANKS.equals(output));
+        boolean dry = DRY_BANKS.equals(output);
+        // The entrance mask reads the landform model of the same ground (the world shared by its compile context).
+        return new Sampler(field, dry, dry ? dev.freshgenerator.landform.LandformDensity.worldOf(base.compileSampler(context)) : null);
     }
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("FreshGenerator");
     @Override public DensityFunction rewriteChildren(DfRewriteRule rule) {
@@ -96,9 +100,11 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
             this.landforms = landforms;
         }
         @Override public boolean sink(int x, int z) { return landforms != null && landforms.sink(x, z); }
+        @Override public double sinkInside(int x, int z) { return landforms == null ? Double.POSITIVE_INFINITY : landforms.sinkInside(x, z); }
         @Override public boolean seaFree(int x, int z) { return landforms != null && landforms.seaFree(x, z); }
         @Override public boolean riftShore(int x, int z) { return landforms != null && landforms.nearRift(x, z, RIFT_SHORE); }
         @Override public int[] snap(int cx, int cz, int half) { return landforms == null ? null : landforms.snapToRift(cx, cz, half); }
+        @Override public double infiltration(int x, int z) { return landforms == null ? 0 : landforms.infiltration(x, z); }
         public double height(int x, int z) { return height.sampleValue(context.get(), x, 0, z); }
         public double continents(int x, int z) { return continents.sampleValue(context.get(), x, 0, z); }
         public double temperature(int x, int z) { return temperature.sampleValue(context.get(), x, 0, z); }
@@ -109,21 +115,24 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
     public static final class Sampler implements DensitySampler {
         private final HydroField field;
         private final boolean dry;
-        private static final ThreadLocal<HydroField.Column> COLUMN = ThreadLocal.withInitial(HydroField.Column::new);
-        Sampler(HydroField field, boolean dry) { this.field = field; this.dry = dry; }
-        public HydroField field() { return field; }
-        private float value(HydroField.Column c) { return (float) (dry ? c.dryBanks() : c.terrain); }
-
-        @Override public float sampleValue(SamplerContext context, int x, int y, int z) {
-            HydroField.Column c = COLUMN.get();
-            field.column(x, z, c);
-            return value(c);
+        /** The landform model for the entrance mask (dry output only; null without landforms). */
+        private final dev.freshgenerator.landform.LandformDensity.World landforms;
+        Sampler(HydroField field, boolean dry, dev.freshgenerator.landform.LandformDensity.World landforms) {
+            this.field = field; this.dry = dry; this.landforms = landforms;
         }
+        public HydroField field() { return field; }
+        /** The value of the column read from the field's memo (one thread-local lookup, no copy of the column). */
+        private float value(int x, int z) {
+            if (!dry) return (float) field.terrainAt(x, z);
+            double v = field.dryBanksAt(x, z);
+            if (v > 0 && landforms != null) v *= 1 - landforms.volcanicGround(x, z);
+            return (float) v;
+        }
+
+        @Override public float sampleValue(SamplerContext context, int x, int y, int z) { return value(x, z); }
         @Override public void sampleVolume(SamplerContext context, DensityBuffer output, DensityVolume volume) {
-            HydroField.Column c = COLUMN.get();
             for (int a = 0; a < volume.sizeX(); a++) for (int b = 0; b < volume.sizeZ(); b++) {
-                field.column(volume.blockX(a), volume.blockZ(b), c);
-                float t = value(c);
+                float t = value(volume.blockX(a), volume.blockZ(b));
                 for (int y = 0; y < volume.sizeY(); y++) output.set(volume.indexUnchecked(a, y, b), t);
             }
         }

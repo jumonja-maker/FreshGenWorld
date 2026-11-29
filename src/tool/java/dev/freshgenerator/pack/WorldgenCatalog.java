@@ -23,10 +23,14 @@ public final class WorldgenCatalog {
   HighlandClimateCompiler.apply(out);
   // 0.9.1 (user request): great massifs in the cores of large cold regions.
   SnowMassifCompiler.apply(out);
+  // 0.10 (user request 28.11): snow lands - massif from the frozen line, ice spike fields in the dry frozen core.
+  SnowLandsCompiler.apply(out);
   // 0.10 (user request 26.11): continuous mountain ranges instead of single mountains in the plains.
   MountainRangeCompiler.apply(out);
   // 0.10 (user request 26.11): wider deserts with dunes, tablelands and inselbergs.
   DesertCompiler.applyRelief(out);
+  // 0.10 (user request 28.11): lower foothill shelves, steeper and slightly higher mountains (monotonic remap).
+  ReliefShapeCompiler.apply(out);
   // 0.9.1: ocean floor provinces, seabed palette and fewer, adapted ocean structures.
   OceanFloorCompiler.apply(out);
   OceanStructureCompiler.apply(out, vanilla);

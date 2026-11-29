@@ -40,10 +40,15 @@ public final class HydroBiomes {
     /** The same with the land biomes of volcanic islands (null: none). */
     public static BiomeResolver wrap(BiomeResolver original, HydroField field, BiomeSource source, int maxQy,
                                      dev.freshgenerator.landform.IslandBiomes islands) {
+        return wrap(original, field, source, maxQy, islands, null);
+    }
+    /** The same with the coast biomes that follow the real coast (null: none). */
+    public static BiomeResolver wrap(BiomeResolver original, HydroField field, BiomeSource source, int maxQy,
+                                     dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast) {
         Holder<Biome>[] rivers = rivers(source);
         if (rivers == null) return original;
         HydroField.Column c = new HydroField.Column();
-        return (qx, qy, qz) -> stored(original, field, c, qx, qy, qz, rivers, maxQy, islands);
+        return (qx, qy, qz) -> stored(original, field, c, qx, qy, qz, rivers, maxQy, islands, coast);
     }
 
     /** The level's fallback resolver for unloaded chunks: the river and valley biomes the chunk will store where the
@@ -58,10 +63,14 @@ public final class HydroBiomes {
     }
     static BiomeResolver wrapReady(BiomeResolver original, HydroField field, Holder<Biome>[] rivers, int maxQy,
                                    dev.freshgenerator.landform.IslandBiomes islands) {
+        return wrapReady(original, field, rivers, maxQy, islands, null);
+    }
+    static BiomeResolver wrapReady(BiomeResolver original, HydroField field, Holder<Biome>[] rivers, int maxQy,
+                                   dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast) {
         if (rivers == null) return original;
         HydroField.Column c = new HydroField.Column();
         return (qx, qy, qz) -> field.ready((qx << 2) + 2, (qz << 2) + 2)
-                ? stored(original, field, c, qx, qy, qz, rivers, maxQy, islands) : original.getNoiseBiome(qx, qy, qz);
+                ? stored(original, field, c, qx, qy, qz, rivers, maxQy, islands, coast) : original.getNoiseBiome(qx, qy, qz);
     }
 
     /** {river, frozen_river (or river)} of a source, or null when it has no river. */
@@ -79,9 +88,9 @@ public final class HydroBiomes {
     /** The biome a chunk stores at a quart cell: the source biome (shifted by the incision of deep valleys) or the
      * river biome over the water of a wide river. */
     private static Holder<Biome> stored(BiomeResolver original, HydroField field, HydroField.Column c, int qx, int qy, int qz, Holder<Biome>[] rivers, int maxQy,
-                                        dev.freshgenerator.landform.IslandBiomes islands) {
+                                        dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast) {
         field.column((qx << 2) + 2, (qz << 2) + 2, c);
-        return fromColumn(original, c, qx, qy, qz, rivers, maxQy, islands);
+        return fromColumn(original, c, qx, qy, qz, rivers, maxQy, islands, coast);
     }
 
     /** The stored biome of a quart cell for a known drainage column (package-private for the tests). */
@@ -90,6 +99,10 @@ public final class HydroBiomes {
     }
     static Holder<Biome> fromColumn(BiomeResolver original, HydroField.Column c, int qx, int qy, int qz, Holder<Biome>[] rivers, int maxQy,
                                     dev.freshgenerator.landform.IslandBiomes islands) {
+        return fromColumn(original, c, qx, qy, qz, rivers, maxQy, islands, null);
+    }
+    static Holder<Biome> fromColumn(BiomeResolver original, HydroField.Column c, int qx, int qy, int qz, Holder<Biome>[] rivers, int maxQy,
+                                    dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast) {
         // Biome depth and the deep climate count from the ground before the rivers: the floor and walls of a deep
         // valley would read as underground (another climate, cave biomes). They take the biome of the height
         // the original ground had there, shifted by the incision (audit 22.11 B-3), never above the top cell of the
@@ -103,6 +116,8 @@ public final class HydroBiomes {
         // So does the floor of a bowl closed above the sea (seaFree: a dry caldera at Y58 kept the ocean biome, audit 27.11
         // Opus N-2).
         if (islands != null && (c.base >= HydroModel.SEA_LEVEL || c.seaFree)) base = islands.on(base, qx, qy, qz, c.base, c.seaFree);
+        // Coast biomes that follow the real coast (CoastBiomes): no stone band on flat lowland, no sea biome far from the sea.
+        if (coast != null) base = coast.on(base, qx, qy, qz, c.base);
         if ((c.kind != HydroField.RIVER && c.kind != HydroField.POOL) || !c.wet() || c.width < RIVER_WIDTH) return base;
         // The river ends at the coast: where the ground before the river lies below the sea, the last reach runs on
         // to its lattice node in the sea - a straight strip of river biome over the sea floor (seed 42 X2900
@@ -144,6 +159,10 @@ public final class HydroBiomes {
         private final java.util.HashMap<Long, int[]> hits = new java.util.HashMap<>();
         /** Land biomes of volcanic islands, as the chunks store them (null: none). */
         private dev.freshgenerator.landform.IslandBiomes islands;
+        /** Coast biomes as the chunks store them (null: none), and whether the search accepts a beach (a stony shore of
+         * the source may be a beach in the chunks). */
+        private CoastBiomes coast;
+        private boolean wantsBeach;
         private volatile boolean done;
         private boolean prefetching;
 
@@ -163,7 +182,10 @@ public final class HydroBiomes {
                 // An ocean biome of the source over a volcano may be island land in the chunks: the stored biome answers
                 // (code audits 27.11 Opus KO-06, OpenAI K-02: /locate found frozen_ocean where the chunks hold snowy_taiga).
                 boolean island = islands != null && near && base.is(net.minecraft.tags.BiomeTags.IS_OCEAN) && islands.mayBeIsland(bx, bz);
-                return near && (wanted.test(base) || island) ? stored(original, field, c, qx, qy, qz, rivers, Integer.MAX_VALUE, islands) : base;
+                // The coast biomes the chunks store (code review 29.11 #5): /locate beach pointed at the beach ring of an
+                // inland pond, which the chunks fill with the land round it, and missed the beaches of flat stony shores.
+                boolean shore = coast != null && near && wantsBeach && CoastBiomes.stony(base);
+                return near && (wanted.test(base) || island || shore) ? stored(original, field, c, qx, qy, qz, rivers, Integer.MAX_VALUE, islands, coast) : base;
             }
             if (!near) return onlyRivers ? unwanted : original.getNoiseBiome(qx, qy, qz);
             if (!prefetching) { prefetching = true; prefetch(field, ox, oz, this); }
@@ -180,7 +202,9 @@ public final class HydroBiomes {
                         rivers, river[0], river[1], river[2]);
                 if (wanted.test(r)) { hits.put(key(qx, qz), river); return r; }
             }
-            return onlyRivers ? unwanted : stored(original, field, c, qx, qy, qz, rivers, Integer.MAX_VALUE, null);
+            // Island land counts here too: a search for "forest or river" passed the forest of a volcanic island by and
+            // answered the ocean of the source (audit 28.11 P-02: seed -869037079925913110 X11004 Z2977, windswept_forest).
+            return onlyRivers ? unwanted : stored(original, field, c, qx, qy, qz, rivers, Integer.MAX_VALUE, islands, coast);
         }
 
         /** The search result with a river hit moved onto the river itself; ends the prefetch of this search. */
@@ -201,10 +225,17 @@ public final class HydroBiomes {
     /** The same with the land biomes of volcanic islands (null: none). */
     public static BiomeResolver search(BiomeResolver original, HydroField field, BiomeSource source, java.util.function.Predicate<Holder<Biome>> wanted, BlockPos origin,
                                        dev.freshgenerator.landform.IslandBiomes islands) {
+        return search(original, field, source, wanted, origin, islands, null);
+    }
+    /** The same with the coast biomes that follow the real coast (null: none). */
+    public static BiomeResolver search(BiomeResolver original, HydroField field, BiomeSource source, java.util.function.Predicate<Holder<Biome>> wanted, BlockPos origin,
+                                       dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast) {
         Holder<Biome>[] rivers = rivers(source);
         if (rivers == null) return original;
         Search s = new Search(original, field, source, wanted, rivers, origin.getX(), origin.getZ());
         s.islands = islands;
+        s.coast = coast;
+        s.wantsBeach = coast != null && source.possibleBiomes().stream().anyMatch(h -> h.is(net.minecraft.tags.BiomeTags.IS_BEACH) && wanted.test(h));
         return s;
     }
 

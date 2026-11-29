@@ -36,12 +36,43 @@ abstract class DeepStructureMixin {
         Structure self = (Structure) (Object) this;
         Identifier id = context.registryAccess().lookupOrThrow(Registries.STRUCTURE).getKey(self);
         if (id != null && MARINE.contains(id.toString()) && onIsland(stub, context, noise, id.toString())) return Optional.empty();
+        // No wreck, ruin or monument in a sea biome far from the sea (CoastBiomes: the pond keeps the land biome).
+        if (id != null && MARINE.contains(id.toString())
+                && dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value()) != null
+                && dev.freshgenerator.hydrology.CoastBiomes.inland(context.randomState(), noise.generatorSettings().value(),
+                        stub.get().position().getX(), stub.get().position().getZ())) return Optional.empty();
         if (self.step() == GenerationStep.Decoration.SURFACE_STRUCTURES) return onLandform(stub, context, noise, self) ? Optional.empty() : stub;
         if (id == null || !DEEP.contains(id.toString())) return stub;
+        if (underDeepSea(stub, context)) return Optional.empty();
         CaveRoomDensity.Model rooms = CaveRoomDensity.model(context.randomState(), noise.generatorSettings().value(), context.registryAccess());
         if (rooms == null) return stub;
         BlockPos p = stub.get().position();
         return rooms.domesTouch(p.getX() - REACH, Y_MIN, p.getZ() - REACH, p.getX() + REACH, Y_MAX, p.getZ() + REACH) ? Optional.empty() : stub;
+    }
+
+    /** Lowest sea floor over which an ancient city or trial chambers may lie, and the ring it is sampled on. Their pieces
+     * reach about Y12 (trial chambers starting at Y-20 rose to Y12 with their stone shell to Y16), below the native sea
+     * floor of Y30-50; the deep ocean of the current world (29.11, floor down to Y-37) let them stand out of the sea floor
+     * as a mound of stone with straight walls (seed 42 X7170 Z-2620). The structure does not start there. */
+    private static final int DEEP_SEA_FLOOR = 30;
+    /** Rings the floor is sampled on, out to the reach of the structure (code review 29.11 #7: one ring of eight points
+     * at 96 blocks left 75 blocks of arc and 20 of reach between them - a narrow trench passed unseen). */
+    private static final int[] FLOOR_RINGS = {48, 96, REACH};
+    private static boolean underDeepSea(Optional<Structure.GenerationStub> stub, Structure.GenerationContext context) {
+        if (!(context.chunkGenerator() instanceof NoiseBasedChunkGenerator noise)) return false;
+        var field = dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value());
+        if (field == null) return false;
+        // The ground of the drainage model (cached grid corners: points on its 4-block grid cost one evaluation), not
+        // full noise columns: those held the structure start.
+        var ground = field.model().terrain();
+        BlockPos p = stub.get().position();
+        if (ground.corner(p.getX() & ~3, p.getZ() & ~3) < DEEP_SEA_FLOOR) return true;
+        for (int ring : FLOOR_RINGS) for (int k = 0; k < 16; k++) {
+            double a = k * Math.PI / 8;
+            int x = p.getX() + (int) Math.round(Math.cos(a) * ring), z = p.getZ() + (int) Math.round(Math.sin(a) * ring);
+            if (ground.corner(x & ~3, z & ~3) < DEEP_SEA_FLOOR) return true;
+        }
+        return false;
     }
 
     /** Marine structures and the highest island ground they may stand on: wrecks, ruins and monuments under at least

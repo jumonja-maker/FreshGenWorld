@@ -25,10 +25,9 @@ public final class OceanFloorCompiler {
         noise(staged, "mount", MOUNT_OCTAVE, 1); noise(staged, "swell", SWELL_OCTAVE, 2); noise(staged, "trench", TRENCH_OCTAVE, 1);
         noise(staged, "size", SIZE_OCTAVE, 1);
         node(staged, "province", cache(noiseRef("province")));
-        // Deep open floor: away from coasts and off the native shelf plateau.
-        // Fades out toward mushroom-island continentalness so the range_choice edge is continuous.
-        node(staged, "deep", cache(mul(mul(sub(1, smooth(C_FADE, C_OPEN, C)), smooth(C_MUSHROOM, C_MUSHROOM + .1, C)),
-                sub(1, smooth(DEEP_LOW, DEEP_HIGH, H)))));
+        // Abyss (29.11): the provinces shape the whole deep floor beyond the continental slope, not only the native
+        // H35 plateau. Fades out toward mushroom-island continentalness so the range_choice edge is continuous.
+        node(staged, "deep", cache(mul(sub(1, smooth(ABYSS_FULL, ABYSS_EDGE, C)), smooth(C_MUSHROOM, C_MUSHROOM + .1, C))));
         node(staged, "basin_mask", cache(smooth(-.25, .45, O + "province")));
         node(staged, "ridge_mask", cache(smooth(-.15, .35, O + "province_neg")));
         node(staged, "province_neg", cache(mul(-1, O + "province")));
@@ -49,9 +48,20 @@ public final class OceanFloorCompiler {
         node(staged, "relief", cache(mul(O + "deep", add(add(basin, swell), add(add(ridge, mount), trench)))));
         // Only for open-ocean continentalness; land, coasts and mushroom islands get 0.
         staged.put(path(L + "ocean_relief"), cache(choice(C, C_MUSHROOM, C_OPEN, O + "relief", 0.0)));
-        // The previous root is read once; the soft ceiling is evaluated only on the open ocean.
-        node(staged, "raw", cache(add(unguarded.get("input").deepCopy(), L + "ocean_relief")));
+        // The previous root is read once (ocean/base); the soft ceiling is evaluated only on the open ocean.
+        node(staged, "base", cache(unguarded.get("input").deepCopy()));
+        // Deep ocean (29.11): the floor sinks from the native plateaus to the target ABYSS of the continentalness, only
+        // on the open ocean; shoals and islands of the input above KEEP_LOW keep their height. ocean_relief stays the
+        // province relief alone (the seabed palette reads it).
+        node(staged, "abyss", cache(spline(C, ABYSS)));
+        node(staged, "cut", cache(choice(C, C_MUSHROOM, C_OPEN,
+                mul(sub(1, smooth(KEEP_LOW, KEEP_HIGH, O + "base")), max(sub(H, O + "abyss"), 0.0)), 0.0)));
+        node(staged, "raw", cache(add(sub(O + "base", O + "cut"), L + "ocean_relief")));
         staged.put(path(L + "height_unguarded"), cache(choice(C, C_MUSHROOM, C_OPEN, spline(O + "raw", CAP), O + "raw")));
+        // The coastal floor of the guard round the root follows the abyss (OceanFloor.COASTAL_FLOOR; land part unchanged).
+        String floor = path(L + "coastal_floor");
+        if (!staged.containsKey(floor)) throw new IllegalStateException("Missing coastal_floor");
+        staged.put(floor, cache(spline(H, COASTAL_FLOOR)));
         seabedRule(staged);
         output.putAll(staged);
     }
@@ -121,6 +131,7 @@ public final class OceanFloorCompiler {
     private static JsonObject add(Object a, Object b) { return bin("add", a, b); }
     private static JsonObject sub(Object a, Object b) { return bin("sub", a, b); }
     private static JsonObject mul(Object a, Object b) { return bin("mul", a, b); }
+    private static JsonObject max(Object a, Object b) { return bin("max", a, b); }
     private static JsonObject abs(Object a) { return obj("type", "minecraft:abs", "input", a); }
     private static JsonObject cache(Object a) { return obj("type", "minecraft:cache", "input", a); }
 }

@@ -1,5 +1,10 @@
 package dev.freshgenerator.core.hydro;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.PriorityQueue;
+
 /** Outlet channel of a through-flow lake (docs/hydrology-1.0.md, section 6).
  * <p>The lake level is set on the block scale (the highest watertight level), so its shore lies below and before the
  * lattice rim where the outlet river begins. A lake that feeds a river must overflow into it: a short channel runs
@@ -82,7 +87,126 @@ public final class HydroOutlet {
             px[i] = u * u * sx + 2 * u * t * cxp + t * t * ex;
             pz[i] = u * u * sz + 2 * u * t * czp + t * t * ez;
         }
-        // Water profile along the curve: from the lake level down to the river's first water, never above the banks.
+        int[] water = profile(m, px, pz, half, level, start);
+        // A long outlet drawn straight from the shore to the river cut through whatever stood between them: 950 blocks
+        // through a sand ridge 67 blocks above the water (audit 28.11 water: seed -4236704723804360076 X2424 Z-946, ground
+        // 130.9 over a bed at Y64). The basin itself goes round such a hill - its lattice region holds only ground up to
+        // the spill level. Past CUT_CAP the outlet runs along the lowest way through the basin from the shore to the rim
+        // (the overflow route of a filled depression), whichever of the two cuts less.
+        double cut = maxCut(m, px, pz, water);
+        if (cut > CUT_CAP) {
+            double[][] way = corridor(m, g, mask, level, ex, ez, tx, tz);
+            if (way != null) {
+                int[] w2 = profile(m, way[0], way[1], half, level, start);
+                if (maxCut(m, way[0], way[1], w2) < cut) { px = way[0]; pz = way[1]; water = w2; }
+            }
+        }
+        return new HydroOutlet(px, pz, half, water, Math.max(1, r.d0));
+    }
+    /** Deepest cut of an outlet below the natural ground on its axis (blocks above its water, sampled per block). */
+    static double maxCut(HydroModel m, double[] px, double[] pz, int[] water) {
+        double cut = 0, a = 0;
+        int b = 0;
+        for (int i = 0; i + 1 < px.length; i++) {
+            double dl = Math.hypot(px[i + 1] - px[i], pz[i + 1] - pz[i]);
+            for (; b < water.length && b <= a + dl; b++) {
+                double f = dl < 1e-9 ? 0 : (b - a) / dl;
+                cut = Math.max(cut, m.terrain.at(px[i] + (px[i + 1] - px[i]) * f, pz[i] + (pz[i + 1] - pz[i]) * f) - water[b]);
+            }
+            a += dl;
+        }
+        return cut;
+    }
+    /** Cut above which a long outlet looks for the low way through its basin (blocks of natural ground over the water). */
+    static final double CUT_CAP = 12;
+    /** Relative cost per block of a lattice step per block of its ground above the lake level. */
+    static final double CLIMB_COST = 0.25;
+
+    /** The lowest way from the lake to the river start through the lattice region of the basin (a shortest path whose
+     * steps cost more over higher ground), as a smoothed line from the shore to the river start that meets the river in its
+     * own direction, or null when the region holds no way. Pure function of the basin and the terrain. */
+    static double[][] corridor(HydroModel m, HydroModel.Group g, HydroLakes.Mask mask, int level, double ex, double ez, double tx, double tz) {
+        long[] region = g.flood.region;
+        long rim = g.flood.rim;
+        if (Arrays.binarySearch(region, rim) < 0) return null;
+        HashMap<Long, Double> cost = new HashMap<>();
+        HashMap<Long, Long> parent = new HashMap<>();
+        PriorityQueue<Step> heap = new PriorityQueue<>();
+        cost.put(rim, 0.0);
+        heap.add(new Step(0, rim));
+        long target = HydroModel.NONE;
+        while (!heap.isEmpty()) {
+            Step e = heap.poll();
+            long k = e.key;
+            if (e.cost > cost.get(k)) continue;
+            if (mask.distance(m.x(k), m.z(k)) <= LAKE_REACH) { target = k; break; }
+            for (int d = 0; d < 8; d++) {
+                long nk = HydroModel.nb(k, d);
+                if (Arrays.binarySearch(region, nk) < 0) continue;
+                double climb = Math.max(0, Math.max(m.h(k), m.h(nk)) - level);
+                double c = e.cost + m.dist(k, nk) * (1 + CLIMB_COST * climb);
+                Double old = cost.get(nk);
+                if (old == null || c < old) { cost.put(nk, c); parent.put(nk, k); heap.add(new Step(c, nk)); }
+            }
+        }
+        if (target == HydroModel.NONE || target == rim) return null;
+        ArrayList<double[]> pts = new ArrayList<>();
+        // Shore: the lake column nearest to the first node of the way.
+        int tx0 = m.x(target), tz0 = m.z(target), r = (int) Math.ceil(LAKE_REACH) + 2;
+        double best = Double.POSITIVE_INFINITY; int qx = tx0, qz = tz0;
+        for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
+            if (!mask.contains(tx0 + dx, tz0 + dz)) continue;
+            double d = dx * dx + dz * dz;
+            if (d < best) { best = d; qx = tx0 + dx; qz = tz0 + dz; }
+        }
+        if (Double.isInfinite(best)) return null;
+        pts.add(new double[]{qx + 0.5, qz + 0.5});
+        for (long k = target; k != rim; k = parent.get(k)) {
+            if (k != target || best > 1) pts.add(new double[]{m.x(k), m.z(k)});
+        }
+        // The last step meets the river along its own direction (no kink at the junction).
+        double[] last = pts.get(pts.size() - 1);
+        double back = Math.min(JOIN, 0.5 * Math.hypot(ex - last[0], ez - last[1]));
+        pts.add(new double[]{ex - tx * back, ez - tz * back});
+        pts.add(new double[]{ex, ez});
+        // Chaikin corner cutting (end points kept): a lattice polyline has kinks every 32 blocks.
+        for (int round = 0; round < 3; round++) {
+            ArrayList<double[]> next = new ArrayList<>();
+            next.add(pts.get(0));
+            for (int i = 0; i + 1 < pts.size(); i++) {
+                double[] a = pts.get(i), b = pts.get(i + 1);
+                if (i > 0) next.add(new double[]{0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]});
+                if (i + 2 < pts.size()) next.add(new double[]{0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]});
+            }
+            next.add(pts.get(pts.size() - 1));
+            pts = next;
+        }
+        // Resampled every 2 blocks.
+        ArrayList<double[]> even = new ArrayList<>();
+        even.add(pts.get(0));
+        double carry = 0;
+        for (int i = 0; i + 1 < pts.size(); i++) {
+            double[] a = pts.get(i), b = pts.get(i + 1);
+            double dl = Math.hypot(b[0] - a[0], b[1] - a[1]);
+            double t = 2 - carry;
+            for (; t < dl; t += 2) even.add(new double[]{a[0] + (b[0] - a[0]) * t / dl, a[1] + (b[1] - a[1]) * t / dl});
+            carry = dl - (t - 2);
+        }
+        double[] end = pts.get(pts.size() - 1), lastEven = even.get(even.size() - 1);
+        if (Math.hypot(end[0] - lastEven[0], end[1] - lastEven[1]) > 1e-6) even.add(end);
+        double[] px = new double[even.size()], pz = new double[even.size()];
+        for (int i = 0; i < px.length; i++) { px[i] = even.get(i)[0]; pz[i] = even.get(i)[1]; }
+        return new double[][]{px, pz};
+    }
+    private record Step(double cost, long key) implements Comparable<Step> {
+        public int compareTo(Step o) { int c = Double.compare(cost, o.cost); return c != 0 ? c : Long.compare(key, o.key); }
+    }
+    /** A lattice node this close to the lake ends the way (blocks); the river joins the last JOIN blocks tangentially. */
+    static final double LAKE_REACH = 12, JOIN = 24;
+
+    /** Water profile along a line: from the lake level down to the river's first water, never above the banks. */
+    private static int[] profile(HydroModel m, double[] px, double[] pz, double half, int level, int start) {
+        int n = px.length;
         int end = start;
         double[] arc = new double[n];
         for (int i = 1; i < n; i++) arc[i] = arc[i - 1] + Math.hypot(px[i] - px[i - 1], pz[i] - pz[i - 1]);
@@ -106,7 +230,7 @@ public final class HydroOutlet {
             if (b > 0) w = Math.min(w, water[b - 1]);
             water[b] = Math.max(w, end);
         }
-        return new HydroOutlet(px, pz, half, water, Math.max(1, r.d0));
+        return water;
     }
 
     boolean inBox(int x, int z) { return x >= minX && x <= maxX && z >= minZ && z <= maxZ; }

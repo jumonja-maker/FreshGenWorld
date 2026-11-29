@@ -84,6 +84,10 @@ public final class CaveRooms {
         public double reach() { return Math.max(rx, rz) + 75; }
         /** Conduit density: (distance / radius)^2 - 1 to the nearest conduit (negative inside one). */
         public double conduits(double px, double py, double pz) { return conduits(px, py, pz, Double.MAX_VALUE); }
+        /** min(bound, conduit density), bound outside the box round all conduits (the aquifer keeps the conduits dry). */
+        public double conduitDensity(double px, double py, double pz, double bound) {
+            return inConduitBox(px, py, pz) ? conduits(px, py, pz, bound) : bound;
+        }
         /** min(bound, conduit density): conduits whose bounding box already lies farther than the bound are skipped (the
          * distance to the box is a lower bound of the distance to the conduit) - the same minimum, a fraction of the work
          * (each sample near a chamber tested 80-180 segments). */
@@ -155,8 +159,13 @@ public final class CaveRooms {
         for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
             Room r = cache.apply(i + di, j + dj);
             if (r == null) continue;
-            double d = Math.hypot(x - r.x, z - r.z);
-            if (d < r.reach() && d < bestD) { best = r; bestD = d; }
+            double dx = x - r.x, dz = z - r.z, reach = r.reach();
+            // Far rooms by the squared distance first: beyond the reach by a relative 1e-9, far more than any rounding
+            // here or in hypot (exact to an ulp), so exactly the rooms hypot rejects - hypot was 1-2% of the samples of
+            // every chunk (bench 29.11).
+            if (dx * dx + dz * dz > reach * reach * (1 + 1e-9)) continue;
+            double d = Math.hypot(dx, dz);
+            if (d < reach && d < bestD) { best = r; bestD = d; }
         }
         return best;
     }

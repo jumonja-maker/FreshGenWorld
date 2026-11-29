@@ -34,10 +34,18 @@ abstract class GlacialSurfaceMixin {
         }
         boolean previous=GlacialSurface.begin();
         // The landform model of the world for the native surface pass: no badlands pillars in rifts and crater bowls.
-        var landforms=dev.freshgenerator.landform.LandformSurfaceScope.enter(
-            dev.freshgenerator.landform.LandformDensity.world(state,generator.generatorSettings().value()));
+        var world=dev.freshgenerator.landform.LandformDensity.world(state,generator.generatorSettings().value());
+        var landforms=dev.freshgenerator.landform.LandformSurfaceScope.enter(world);
+        // The landform heights at the grid nodes of this chunk, kept for the native pass and its sampling context
+        // (the context the material rules read their fields through): LandformSurfaceScope.Corners.
+        var corners=dev.freshgenerator.landform.LandformSurfaceScope.remember(world,
+            noise.cachingSamplers().get(generator.generatorSettings().value().noiseRouter().finalDensity()).context());
         try {
-            original.call(system,state,biomes,context,chunk,noise,rule,possibleBiomes);
+            try {
+                original.call(system,state,biomes,context,chunk,noise,rule,possibleBiomes);
+            } finally {
+                dev.freshgenerator.landform.LandformSurfaceScope.forget(corners);
+            }
             GlacialSurface.apply(chunk,state,system,biomes,possibleBiomes,generator.generatorSettings().value());
         } finally {
             dev.freshgenerator.landform.LandformSurfaceScope.exit(landforms);

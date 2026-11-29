@@ -38,10 +38,13 @@ public final class VolcanicVent {
         top = new int[n * n]; lava = new int[n * n]; code = new int[n * n]; q = new double[n * n];
         double ca = Math.cos(angle), sa = Math.sin(angle);
         double crater = 0.24 + 0.06 * unit(seed, 5), pool = 0.34 + 0.06 * unit(seed, 5);
+        // An uneven outline (lobes of spatter and scoria; user request 29.11: a perfect ellipse read as stamped).
+        double p3 = unit(seed, 6) * 2 * Math.PI, p5 = unit(seed, 7) * 2 * Math.PI, a3 = 0.07 + 0.07 * unit(seed, 8);
         for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
             int i = index(dx, dz);
             double u = dx * ca + dz * sa, v = -dx * sa + dz * ca;
-            double d = Math.sqrt((u / major) * (u / major) + (v / minor) * (v / minor));
+            double phi = Math.atan2(v, u), lobe = 1 + a3 * Math.cos(3 * phi + p3) + 0.05 * Math.cos(5 * phi + p5);
+            double d = Math.sqrt((u / major) * (u / major) + (v / minor) * (v / minor)) / lobe;
             q[i] = d;
             lava[i] = NO_LAVA;
             if (kind == Kind.CONE) {

@@ -57,12 +57,21 @@ public final class HydroIce {
         RandomState state = level.getLevel().getChunkSource().randomState();
         HydroField field = HydrologyDensity.field(state, noise.generatorSettings().value());
         if (field == null) return;
+        snowOffIce(level, origin);
         HydroField.Column c = COLUMN.get(), n = NEIGHBOUR.get();
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
         int ox = origin.getX() & ~15, oz = origin.getZ() & ~15;
         for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) {
             int x = ox + i, z = oz + j, top = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z) - 1;
+            freezeUnderCanopy(level, generator, field, c, p, x, top, z);
             p.set(x, top, z);
+            if (level.getBlockState(p).is(Blocks.ICE)) { iceStep(level, field, c, n, p, x, top, z); continue; }
+            int open = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
+            if (open < top) {
+                p.set(x, open, z);
+                if (level.getBlockState(p).is(Blocks.ICE)) { iceStep(level, field, c, n, p, x, open, z); continue; }
+                p.set(x, top, z);
+            }
             // Flowing water is a fluid of its own (FLOWING_WATER): isSame, not is(WATER).
             if (!(level.getBlockState(p).getBlock() instanceof LiquidBlock) || !level.getFluidState(p).getType().isSame(Fluids.WATER) || level.getFluidState(p).isSource()) continue;
             field.column(x, z, c);
@@ -93,6 +102,64 @@ public final class HydroIce {
                 level.setBlock(p, Blocks.PACKED_ICE.defaultBlockState(), 2);
             }
         }
+    }
+    /** Snow layers left standing on ice (audit 29.11: 104-157 per 96-block window of ice spikes and snowy slopes, in rows
+     * along the chunk borders - seed 31337 X-625 Z-710, seed 55555 X-640 Z-1088). A chunk's top layer gets its snow
+     * first; a neighbour decorated later lays its ice patches and spikes into the border of that chunk, under the snow.
+     * Snow cannot lie on ice (the native rule): it fell off at the first update beside it. After the native pass of a
+     * chunk, the ring of SNOW_RING blocks round it (written by its own features) is cleared of such layers. */
+    static void snowOffIce(WorldGenLevel level, BlockPos origin) {
+        int ox = origin.getX() & ~15, oz = origin.getZ() & ~15;
+        BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+        for (int z = oz - SNOW_RING; z < oz + 16 + SNOW_RING; z++) for (int x = ox - SNOW_RING; x < ox + 16 + SNOW_RING; x++) {
+            int top = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) - 1;
+            p.set(x, top, z);
+            if (!level.getBlockState(p).is(Blocks.SNOW)) continue;
+            p.setY(top - 1);
+            var below = level.getBlockState(p);
+            if (!below.is(Blocks.ICE) && !below.is(Blocks.PACKED_ICE) && !below.is(Blocks.BLUE_ICE)) continue;
+            p.setY(top);
+            level.setBlock(p, Blocks.AIR.defaultBlockState(), 2);
+        }
+    }
+    static final int SNOW_RING = 8;
+
+    /** Frozen riffle steps (audit 28.11 water: frozen mountain creeks fell apart into pieces of ice of 7, 2, 2 and 542
+     * blocks - seed -5441904519500523874 X304 Y177 Z-560 and X303 Y176 Z-560: two ice steps met by an edge only, earth
+     * under the upper one, air over the lower one). A creek one block deep steps down one block
+     * at a time; frozen, its steps are separate sheets of ice. Water running over a step that freezes coats the step
+     * face (overflow ice, aufeis): the earth of the riser under the ice of a frozen step whose face neighbour's water
+     * lies one block lower turns to ice, so the frozen creek stays one continuous body of ice. */
+    private static void iceStep(WorldGenLevel level, HydroField field, HydroField.Column c, HydroField.Column n,
+                                BlockPos.MutableBlockPos p, int x, int top, int z) {
+        field.column(x, z, c);
+        if (!c.wet() || c.water != top) return;
+        for (int d = 0; d < 4; d++) {
+            field.column(x + DX[d], z + DZ[d], n);
+            if (!n.wet() || n.water != top - 1) continue;
+            p.set(x, top - 1, z);
+            var riser = level.getBlockState(p);
+            if (riser.isAir() || !riser.getFluidState().isEmpty() || riser.is(Blocks.ICE) || !riser.isCollisionShapeFullBlock(level, p)) return;
+            level.setBlock(p, Blocks.ICE.defaultBlockState(), 2);
+            return;
+        }
+    }
+    /** River and lake water under a canopy (user's world 28.11, seed -7619043456018333048 X3187 Y178 Z870): the native
+     * top-layer pass freezes the top block of the column - the leaves of a spruce over the creek - and the water under
+     * them stayed liquid in a frozen creek; it ran out over the ice downstream (45 blocks in 20 s; 95 and 48 blocks at
+     * two such places on the earlier build). Water of the drainage network under leaves freezes by the same rule as
+     * open water: the native temperature test of the biome over it (HydroIce.shouldFreeze for lakes decided whole). */
+    private static void freezeUnderCanopy(WorldGenLevel level, ChunkGenerator generator, HydroField field, HydroField.Column c,
+                                          BlockPos.MutableBlockPos p, int x, int top, int z) {
+        int open = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
+        if (open >= top) return;
+        p.set(x, open, z);
+        if (!(level.getBlockState(p).getBlock() instanceof LiquidBlock) || !level.getFluidState(p).is(Fluids.WATER) || !level.getFluidState(p).isSource()) return;
+        field.column(x, z, c);
+        if (!c.wet() || c.water != open) return;
+        BlockPos water = p.immutable();
+        boolean vanilla = level.getBiome(water.above()).value().shouldFreeze(level, water, false);
+        if (shouldFreeze(level, generator, water, vanilla)) level.setBlock(water, Blocks.ICE.defaultBlockState(), 2);
     }
     private static final ThreadLocal<HydroField.Column> NEIGHBOUR = ThreadLocal.withInitial(HydroField.Column::new);
     private static final int[] DX = {1, -1, 0, 0}, DZ = {0, 0, 1, -1};

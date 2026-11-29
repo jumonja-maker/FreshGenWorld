@@ -113,17 +113,18 @@ final class HydroLakes {
             if (r == null) continue;
             stamp(r, excluded, x0, z0, w, h);
         }
+        Search s = new Search(m, x0, z0, w, h);
         int bottom = (int) Math.floor(m.h(g.deepest));
-        Mask first = highest(m, g.interior, target, bottom, excluded, x0, z0, w, h);
+        Mask first = highest(s, g.interior, target, bottom, excluded);
         if (first != FAILED) return first;
         // The channels can cover every low interior seed (inflows end on the interior nodes). The basin was proven
         // watertight without channels (preCheck), so its water stands: fill without the channel exclusion, from the
         // target down, and finally at the proven level itself. A decided lake never ends up without water.
         boolean[] none = new boolean[w * h];
-        Mask open = highest(m, g.interior, target, bottom, none, x0, z0, w, h);
+        Mask open = highest(s, g.interior, target, bottom, none);
         if (open != FAILED) return open;
         if (g.preLevel != HydroModel.NO_WATER && g.preLevel > target) {
-            Mask mask = fill(m, g.interior, g.preLevel, none, x0, z0, w, h);
+            Mask mask = fill(s, g.interior, g.preLevel, none);
             if (mask != FAILED) return mask;
         }
         return null;
@@ -139,10 +140,41 @@ final class HydroLakes {
         if ((long) w * h > 4L * MAX_COLUMNS || interior.length == 0) return null;
         boolean[] none = new boolean[w * h];
         int bottom = (int) Math.floor(m.h(deepest));
-        Mask mask = highest(m, interior, target, bottom, none, x0, z0, w, h);
+        Mask mask = highest(new Search(m, x0, z0, w, h), interior, target, bottom, none);
         return mask != FAILED ? mask : null;
     }
 
+    /** One lake search over a box: the terrain of the box (a window over the grid corners, read once for all the fills
+     * of the search) and the open-sea flags of the lattice nodes in it, memoized - the values every fill read through
+     * the model's caches column by column (bench 29.11, a fresh lake district: the fills, their corner reads and their
+     * model tile lookups were a third of the samples). Same values, same fills. One thread. */
+    static final class Search {
+        final HydroModel m;
+        final int x0, z0, w, h;
+        final BaseTerrain.Window terrain;
+        private final int ni0, nj0, nw;
+        private final byte[] ocean;
+        Search(HydroModel m, int x0, int z0, int w, int h) {
+            this.m = m; this.x0 = x0; this.z0 = z0; this.w = w; this.h = h;
+            terrain = m.terrain.window(x0, z0, w, h);
+            ni0 = Math.floorDiv(x0, HydroModel.SPACING); nj0 = Math.floorDiv(z0, HydroModel.SPACING);
+            nw = Math.floorDiv(x0 + w - 1, HydroModel.SPACING) + 1 - ni0;
+            ocean = new byte[nw * (Math.floorDiv(z0 + h - 1, HydroModel.SPACING) + 1 - nj0)];
+        }
+        /** m.ocean(HydroModel.nodeAt(x0 + a, z0 + b)), once per lattice node. */
+        boolean ocean(int a, int b) {
+            int i = Math.floorDiv(x0 + a, HydroModel.SPACING), j = Math.floorDiv(z0 + b, HydroModel.SPACING);
+            int k = (i - ni0) + nw * (j - nj0);
+            byte v = ocean[k];
+            if (v == 0) ocean[k] = v = m.ocean(HydroModel.node(i, j)) ? (byte) 2 : (byte) 1;
+            return v == 2;
+        }
+    }
+
+    /** The highest search on its own box (tests). */
+    static Mask highest(HydroModel m, long[] interior, int top, int bottom, boolean[] excluded, int x0, int z0, int w, int h) {
+        return highest(new Search(m, x0, z0, w, h), interior, top, bottom, excluded);
+    }
     /** The fill at the highest level in (bottom, top] at which the water stays enclosed, or FAILED: the result of
      * scanning down from the top one block at a time, found with a few fills. Above the lowest seed the outcome is
      * monotone in the level - the water region at a lower level is a subset of the region at a higher one (fewer
@@ -150,11 +182,12 @@ final class HydroLakes {
      * higher one does not - and below the lowest seed every fill fails. Galloping down from the top keeps the
      * common case (enclosed at the top or a block or two lower) as cheap as the scan, while a long descent no
      * longer floods the whole box once per level. Same level, same fill, same mask. */
-    static Mask highest(HydroModel m, long[] interior, int top, int bottom, boolean[] excluded, int x0, int z0, int w, int h) {
+    static Mask highest(Search s, long[] interior, int top, int bottom, boolean[] excluded) {
+        HydroModel m = s.m;
         double lowest = Double.POSITIVE_INFINITY;
         for (long k : interior) {
-            int i = (m.x(k) - x0) + w * (m.z(k) - z0);
-            if (!excluded[i]) lowest = Math.min(lowest, m.terrain.at(m.x(k), m.z(k)));
+            int a = m.x(k) - s.x0, b = m.z(k) - s.z0;
+            if (!excluded[a + s.w * b]) lowest = Math.min(lowest, s.terrain.at(a, b));
         }
         if (lowest == Double.POSITIVE_INFINITY) return FAILED;
         int lo = (int) Math.max(bottom + 1, Math.ceil(lowest));     // the lowest level with a seed
@@ -164,14 +197,14 @@ final class HydroLakes {
         Mask kept = FAILED;
         for (int n = 0; ; n++) {
             int level = Math.max(lo, bad - (n == 0 ? 1 : 1 << (n - 1)));   // top, top-1, top-3, top-7, ...
-            Mask mask = fill(m, interior, level, excluded, x0, z0, w, h);
+            Mask mask = fill(s, interior, level, excluded);
             if (mask != FAILED) { good = level; kept = mask; break; }
             bad = level;
             if (level == lo) return FAILED;
         }
         while (bad - good > 1) {
             int level = good + (bad - good) / 2;
-            Mask mask = fill(m, interior, level, excluded, x0, z0, w, h);
+            Mask mask = fill(s, interior, level, excluded);
             if (mask != FAILED) { good = level; kept = mask; } else bad = level;
         }
         return kept;
@@ -190,43 +223,54 @@ final class HydroLakes {
             }
     }
 
+    /** A fill on its own box (tests). */
+    static Mask fill(HydroModel m, long[] interior, int level, boolean[] excluded, int x0, int z0, int w, int h) {
+        return fill(new Search(m, x0, z0, w, h), interior, level, excluded);
+    }
     /** Watertight fill at a level, or FAILED when the water escapes (box edge or the open sea) or has no seed. The
      * fill is bounded by its box (at most 4 x MAX_COLUMNS cells, checked by the callers): there is no separate
      * column budget, so a large watertight lake is never lowered just to fit a budget (audit 22.11 N-01). */
-    static Mask fill(HydroModel m, long[] interior, int level, boolean[] excluded, int x0, int z0, int w, int h) {
+    static Mask fill(Search s, long[] interior, int level, boolean[] excluded) {
         // Channel columns belong to their rivers (not to the mask) but the water still connects through them: with
         // the channels cutting the fill, low ground between the stamped channels of a basin stayed dry below the
         // lake level and the river at that level spilled into it (audit 23.11: seed 120327 X147 Z-1597, a stream at
         // the lake level 91 beside ground at 88.6). Connectivity is that of the basin without channels, which the
         // preCheck proved watertight.
+        HydroModel m = s.m;
+        BaseTerrain.Window terrain = s.terrain;
+        int x0 = s.x0, z0 = s.z0, w = s.w, h = s.h;
         long[] bits = new long[(w * h + 63) >>> 6], seen = new long[bits.length];
-        int[] queue = new int[256];
+        // The queue holds the box coordinates of its columns (a column index needed a division per visit).
+        int[] qa = new int[256], qb = new int[256];
         int head = 0, tail = 0, count = 0;
         double depthSum = 0, depthMax = 0;
         int deep = 0;
         for (long k : interior) {
             int a = m.x(k) - x0, b = m.z(k) - z0, i = a + w * b;
-            double t = m.terrain.at(m.x(k), m.z(k));
+            double t = terrain.at(a, b);
             if (excluded[i] || t > level) continue;
             if ((seen[i >>> 6] & (1L << (i & 63))) != 0) continue;
             seen[i >>> 6] |= 1L << (i & 63);
             bits[i >>> 6] |= 1L << (i & 63);
             count++;
             double dep = level + 0.5 - t; depthSum += dep; depthMax = Math.max(depthMax, dep); if (dep >= 1.5) deep++;
-            if (tail == queue.length) queue = Arrays.copyOf(queue, queue.length * 2);
-            queue[tail++] = i;
+            if (tail == qa.length) { qa = Arrays.copyOf(qa, qa.length * 2); qb = Arrays.copyOf(qb, qb.length * 2); }
+            qa[tail] = a; qb[tail] = b; tail++;
         }
         if (tail == 0) return FAILED;
+        int waveEnd = 0;
         while (head < tail) {
-            int i = queue[head++], a = i % w, b = i / w;
-            int x = a + x0, z = b + z0;
-            if (m.ocean(HydroModel.nodeAt(x, z)) && m.terrain.at(x, z) < HydroModel.SEA_LEVEL) return FAILED;
+            // The FIFO visits the fill wave by wave; the terrain of the next wave is computed first on free cores.
+            if (head == waveEnd) { prefetchWave(s, qa, qb, head, tail, seen); waveEnd = tail; }
+            int a = qa[head], b = qb[head];
+            head++;
+            if (s.ocean(a, b) && terrain.at(a, b) < HydroModel.SEA_LEVEL) return FAILED;
             for (int d = 0; d < 4; d++) {
                 int na = a + (d == 0 ? 1 : d == 1 ? -1 : 0), nb = b + (d == 2 ? 1 : d == 3 ? -1 : 0);
                 if (na < 0 || nb < 0 || na >= w || nb >= h) return FAILED;
                 int ni = na + w * nb;
                 if ((seen[ni >>> 6] & (1L << (ni & 63))) != 0) continue;
-                double t = m.terrain.at(na + x0, nb + z0);
+                double t = terrain.at(na, nb);
                 if (t > level) continue;
                 seen[ni >>> 6] |= 1L << (ni & 63);
                 if (!excluded[ni]) {
@@ -234,10 +278,51 @@ final class HydroLakes {
                     count++;
                     double dep = level + 0.5 - t; depthSum += dep; depthMax = Math.max(depthMax, dep); if (dep >= 1.5) deep++;
                 }
-                if (tail == queue.length) queue = Arrays.copyOf(queue, Math.min(w * h, queue.length * 2));
-                queue[tail++] = ni;
+                if (tail == qa.length) { int cap = Math.min(w * h, qa.length * 2); qa = Arrays.copyOf(qa, cap); qb = Arrays.copyOf(qb, cap); }
+                qa[tail] = na; qb[tail] = nb; tail++;
             }
         }
         return new Mask(x0, z0, w, h, level, bits, count, depthMax, depthSum / count, deep);
+    }
+
+    /** Smallest wave (queued columns) and smallest set of missing corners worth handing to other cores. */
+    private static final int WAVE_MIN = 48, CORNER_BATCH = 32;
+    /** Computes on free cores the grid corners that the fill reads next: the terrain of every unseen neighbour of the
+     * queued columns [from, to) - the columns the serial loop evaluates for this wave, whatever their level (bench
+     * 28.11, seed 42 lowland: block-scale fills of the lake checks were a fifth of all samples, on one thread). The
+     * corners are read into the search window once (no sort of a list of corners per wave: a tenth of the samples of a
+     * fresh lake district, bench 29.11); the fill itself, its order and its result are unchanged. */
+    private static void prefetchWave(Search s, int[] qa, int[] qb, int from, int to, long[] seen) {
+        if (to - from < WAVE_MIN || !HydroParallel.active()) return;
+        BaseTerrain.Window terrain = s.terrain;
+        int w = s.w, h = s.h, gw = terrain.gridWidth();
+        int[] want = new int[16 * (to - from)];
+        int n = 0;
+        for (int q = from; q < to; q++) {
+            int a = qa[q], b = qb[q];
+            for (int d = 0; d < 4; d++) {
+                int na = a + (d == 0 ? 1 : d == 1 ? -1 : 0), nb = b + (d == 2 ? 1 : d == 3 ? -1 : 0);
+                if (na < 0 || nb < 0 || na >= w || nb >= h) continue;
+                int ni = na + w * nb;
+                if ((seen[ni >>> 6] & (1L << (ni & 63))) != 0) continue;
+                int c0 = terrain.cell(na, nb);
+                for (int c = 0; c < 4; c++) {
+                    int gi = c0 + (c & 1) + (c >> 1) * gw;
+                    if (terrain.claim(gi)) want[n++] = gi;
+                }
+            }
+        }
+        // Corners already in the terrain's cache are read by the fill itself (a lookup, no field evaluation).
+        int u = 0;
+        for (int k = 0; k < n; k++) if (!terrain.cachedCorner(want[k])) want[u++] = want[k];
+        if (u < WAVE_MIN) {
+            // Too few for other cores: left to the fill, and free for a later wave to hand over.
+            for (int k = 0; k < u; k++) terrain.release(want[k]);
+            return;
+        }
+        final int count = u;
+        HydroParallel.run((count + CORNER_BATCH - 1) / CORNER_BATCH, batch -> {
+            for (int k = batch * CORNER_BATCH, e = Math.min(count, k + CORNER_BATCH); k < e; k++) terrain.fetch(want[k]);
+        });
     }
 }

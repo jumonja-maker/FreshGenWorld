@@ -1,6 +1,7 @@
 package dev.freshgenerator.mixin;
 
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
@@ -36,7 +37,8 @@ abstract class BiomeSourceRiverMixin {
         BiomeResolver resolver = original.call(self, state);
         HydroField field = HydrologyDensity.boundField(state);
         BiomeResolver search = field != null ? HydroBiomes.search(resolver, field, self, wanted, origin,
-                dev.freshgenerator.landform.IslandBiomes.of(state, dev.freshgenerator.landform.LandformDensity.boundWorld(state), self)) : resolver;
+                dev.freshgenerator.landform.IslandBiomes.of(state, dev.freshgenerator.landform.LandformDensity.boundWorld(state), self),
+                dev.freshgenerator.hydrology.CoastBiomes.of(state, null, self, field)) : resolver;
         freshgenerator$search.set(search instanceof HydroBiomes.Search s ? s : null);
         return search;
     }
@@ -47,5 +49,21 @@ abstract class BiomeSourceRiverMixin {
         if (search == null) return result;
         freshgenerator$search.remove();
         return search.finish(result);
+    }
+
+    /** A search that ends with an exception (between the resolver and RETURN) is ended too: before, the static
+     * thread-local kept it - its world's drainage field and resolver - on the server thread until the next search, and
+     * its background prefetch went on to the end (code audit 29.11 A-02). */
+    @WrapMethod(method = "findClosestBiome3d", require = 1)
+    private Pair<BlockPos, Holder<Biome>> freshgenerator$endSearch(BlockPos origin, int radius, int horizontalStep, int verticalStep,
+                                                                   Predicate<Holder<Biome>> wanted, RandomState state,
+                                                                   net.minecraft.world.level.LevelReader level,
+                                                                   Operation<Pair<BlockPos, Holder<Biome>>> original) {
+        try {
+            return original.call(origin, radius, horizontalStep, verticalStep, wanted, state, level);
+        } finally {
+            HydroBiomes.Search left = freshgenerator$search.get();
+            if (left != null) { freshgenerator$search.remove(); left.finish(null); }
+        }
     }
 }

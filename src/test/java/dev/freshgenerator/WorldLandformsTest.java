@@ -96,8 +96,9 @@ class WorldLandformsTest {
         Landforms forms = new Landforms(31337);
         Landforms.Ground flat = (x, z) -> 70;
         int roomPairs = 0, formPairs = 0;
-        for (int j = 1; j < 12; j += 2) for (int i = -11; i < 12; i += 2) {
-            var a = rooms.room(i, j); var b = rooms.room(-i, -j);
+        // Volcanoes and craters are rarer in some regions (Landforms.abundance): a wider window than the chambers need.
+        for (int j = 1; j < 48; j += 2) for (int i = -47; i < 48; i += 2) {
+            var a = j < 12 && Math.abs(i) < 12 ? rooms.room(i, j) : null; var b = a == null ? null : rooms.room(-i, -j);
             if (a != null && b != null) { roomPairs++; assertFalse(a.rx == b.rx && a.up == b.up && a.conduitCount == b.conduitCount, "chamber twin " + i + "," + j); }
             var v = forms.volcano(i, j, flat); var w = forms.volcano(-i, -j, flat);
             if (v != null && w != null) { formPairs++; assertFalse(v.height == w.height && v.radius == w.radius, "volcano twin " + i + "," + j); }

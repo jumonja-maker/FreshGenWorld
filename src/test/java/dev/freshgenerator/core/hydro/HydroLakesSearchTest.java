@@ -75,6 +75,101 @@ class HydroLakesSearchTest {
         assertTrue(groups > 40 && held > 40 && failed > 40, "both outcomes covered: groups " + groups + " held " + held + " failed " + failed);
     }
 
+    /** The fill as it was before the search window (29.11): heights and sea flags read through the model's caches
+     * column by column, the queue holding column indices. The reference of the window fill. */
+    private static HydroLakes.Mask referenceFill(HydroModel m, long[] interior, int level, boolean[] excluded, int x0, int z0, int w, int h) {
+        long[] bits = new long[(w * h + 63) >>> 6], seen = new long[bits.length];
+        int[] queue = new int[256];
+        int head = 0, tail = 0, count = 0;
+        double depthSum = 0, depthMax = 0;
+        int deep = 0;
+        for (long k : interior) {
+            int a = m.x(k) - x0, b = m.z(k) - z0, i = a + w * b;
+            double t = m.terrain.at(m.x(k), m.z(k));
+            if (excluded[i] || t > level) continue;
+            if ((seen[i >>> 6] & (1L << (i & 63))) != 0) continue;
+            seen[i >>> 6] |= 1L << (i & 63);
+            bits[i >>> 6] |= 1L << (i & 63);
+            count++;
+            double dep = level + 0.5 - t; depthSum += dep; depthMax = Math.max(depthMax, dep); if (dep >= 1.5) deep++;
+            if (tail == queue.length) queue = Arrays.copyOf(queue, queue.length * 2);
+            queue[tail++] = i;
+        }
+        if (tail == 0) return HydroLakes.FAILED;
+        while (head < tail) {
+            int i = queue[head++], a = i % w, b = i / w;
+            int x = a + x0, z = b + z0;
+            if (m.ocean(HydroModel.nodeAt(x, z)) && m.terrain.at(x, z) < HydroModel.SEA_LEVEL) return HydroLakes.FAILED;
+            for (int d = 0; d < 4; d++) {
+                int na = a + (d == 0 ? 1 : d == 1 ? -1 : 0), nb = b + (d == 2 ? 1 : d == 3 ? -1 : 0);
+                if (na < 0 || nb < 0 || na >= w || nb >= h) return HydroLakes.FAILED;
+                int ni = na + w * nb;
+                if ((seen[ni >>> 6] & (1L << (ni & 63))) != 0) continue;
+                double t = m.terrain.at(na + x0, nb + z0);
+                if (t > level) continue;
+                seen[ni >>> 6] |= 1L << (ni & 63);
+                if (!excluded[ni]) {
+                    bits[ni >>> 6] |= 1L << (ni & 63);
+                    count++;
+                    double dep = level + 0.5 - t; depthSum += dep; depthMax = Math.max(depthMax, dep); if (dep >= 1.5) deep++;
+                }
+                if (tail == queue.length) queue = Arrays.copyOf(queue, Math.min(w * h, queue.length * 2));
+                queue[tail++] = ni;
+            }
+        }
+        return new HydroLakes.Mask(x0, z0, w, h, level, bits, count, depthMax, depthSum / count, deep);
+    }
+
+    /** The window fill (one search over a box: corners read once, sea flags per node, prefetch into the window) gives the
+     * mask of the column-by-column fill, alone and when one search fills its box at many levels in any order; the
+     * window height is the terrain height everywhere in the box (negative coordinates, cell borders). */
+    @Test void windowFillIsTheColumnByColumnFill() {
+        List<HydroModelTest.Field> fields = new ArrayList<>();
+        for (long seed : new long[]{3, 42}) { fields.add(HydroModelTest.rugged(seed)); fields.add(floats(HydroModelTest.rugged(seed))); }
+        fields.add(HydroModelTest.pitPlane(0, 0.15));
+        fields.add(floats(HydroModelTest.island(0, 0.1)));
+        int boxes = 0, fills = 0, held = 0, failed = 0;
+        for (int fi = 0; fi < fields.size(); fi++) {
+            HydroModel m = new HydroModel(fields.get(fi), 31 + fi);
+            Set<Long> seenPits = new HashSet<>();
+            Random random = new Random(100 + fi);
+            for (int j = -24; j <= 24; j += 8) for (int i = -24; i <= 24; i += 8) {
+                long pit = m.terminal(HydroModel.node(i, j));
+                if (pit == HydroModel.OCEAN_ID || pit == HydroModel.NONE || !seenPits.add(pit)) continue;
+                HydroModel.Group g = m.group(pit);
+                if (g == null || g.interior.length == 0 || g.flood.region.length > 4000) continue;
+                int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+                for (long k : g.flood.region) { minX = Math.min(minX, m.x(k)); maxX = Math.max(maxX, m.x(k)); minZ = Math.min(minZ, m.z(k)); maxZ = Math.max(maxZ, m.z(k)); }
+                int x0 = minX - HydroLakes.MARGIN, z0 = minZ - HydroLakes.MARGIN;
+                int w = maxX - minX + 2 * HydroLakes.MARGIN + 1, h = maxZ - minZ + 2 * HydroLakes.MARGIN + 1;
+                int bottom = (int) Math.floor(m.h(g.deepest)), rim = (int) Math.ceil(g.flood.level) - 1;
+                boolean[] none = new boolean[w * h], excluded = new boolean[w * h];
+                for (int k = 0; k < excluded.length; k++) excluded[k] = random.nextInt(7) == 0;
+                // One search for the whole box, levels in a shuffled order: its window and sea flags carry over.
+                HydroLakes.Search shared = new HydroLakes.Search(m, x0, z0, w, h);
+                List<Integer> levels = new ArrayList<>();
+                for (int level = bottom - 1; level <= rim + 12; level++) levels.add(level);
+                Collections.shuffle(levels, random);
+                for (int level : levels) for (boolean[] ex : new boolean[][]{none, excluded}) {
+                    HydroLakes.Mask want = referenceFill(m, g.interior, level, ex, x0, z0, w, h);
+                    assertSameMask(want, HydroLakes.fill(shared, g.interior, level, ex), "field " + fi + " pit " + pit + " level " + level + " shared");
+                    assertSameMask(want, HydroLakes.fill(m, g.interior, level, ex, x0, z0, w, h), "field " + fi + " pit " + pit + " level " + level + " own");
+                    if (want == HydroLakes.FAILED) failed++; else held++;
+                    fills++;
+                }
+                // The window height is at() at every column of the box (and past the cell borders of negative corners).
+                BaseTerrain.Window window = m.terrain.window(x0, z0, w, h);
+                for (int k = 0; k < 400; k++) {
+                    int a = random.nextInt(w), b = random.nextInt(h);
+                    assertEquals(Double.doubleToRawLongBits(m.terrain.at(x0 + a, z0 + b)), Double.doubleToRawLongBits(window.at(a, b)), "window " + (x0 + a) + "," + (z0 + b));
+                }
+                boxes++;
+            }
+        }
+        System.out.println("LAKE_WINDOW boxes " + boxes + " fills " + fills + " held " + held + " failed " + failed);
+        assertTrue(boxes > 20 && held > 100 && failed > 100, "both outcomes covered: boxes " + boxes + " held " + held + " failed " + failed);
+    }
+
     @Test void cornerTableReturnsTheInputHeightEverywhere() {
         // Float heights (the table) and double heights (the record cache), far coordinates, slot conflicts.
         java.util.function.ToDoubleBiFunction<Integer, Integer> f = (x, z) -> 70 + 40 * Math.sin(x * 0.0137) * Math.cos(z * 0.0091) + (x ^ z) % 7 * 0.125;

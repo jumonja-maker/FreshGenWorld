@@ -171,7 +171,22 @@ public final class KarstCaveCompiler {
         // upper level: reaching it does not depend on the local noise amplitude.
         String rampD = g.node("ramp_depth", cache(clamp(mul(sub(abs(noise("ramp_cross", 0)), RAMP_FLAT), RAMP_DROP), 0, 400)));
         String rampY = g.node("ramp_centre", max(lU, sub(sub(H, 3), rampD)));
-        String ramp = g.node("ramp", add(max(add(add(square(mul(gaU, 1 / (UPPER_W * 1.5))), square(mul(sub(Y, rampY), 1 / RAMP_HALF))), sub(rough, 1)),
+        // User's world 28.11 (seed -7619043456018333048 X-1580 Z3958): where the passage runs across a steep slope its
+        // roof followed the surface of each column - 1-4 blocks of earth over 12 blocks of void, broken open sideways on
+        // the downhill side into a crescent overhang. Where the roof would be thinner than RAMP_ROOF_MIN the passage is open
+        // to the sky (the gorge goes on, as a collapsed roof would leave it); the covered tunnel begins with at least that
+        // roof, a natural portal. The floor (H - 3 - RAMP_HALF - depth) is the same in both forms.
+        JsonElement covered = square(mul(sub(Y, rampY), 1 / RAMP_HALF));
+        // Half height of the open section (3 + RAMP_HALF + RAMP_OPEN_TOP + depth) / 2, its inverse as a spline over the depth.
+        double[][] inverseHalf = new double[9][];
+        for (int i = 0; i <= 8; i++) {
+            double d = i * (3 + RAMP_ROOF_MIN) / 8, half = (3 + RAMP_HALF + RAMP_OPEN_TOP + d) / 2;
+            inverseHalf[i] = new double[]{d, 1 / half, -.5 / (half * half)};
+        }
+        JsonElement open = square(mul(sub(Y, sub(sub(H, (3 + RAMP_HALF - RAMP_OPEN_TOP) / 2), mul(.5, rampD))), spline(rampD, inverseHalf)));
+        JsonElement vertical = obj("type", "minecraft:range_choice", "input", rampD, "min_inclusive", -1.0e6,
+                "max_exclusive", 3 + RAMP_ROOF_MIN, "when_in_range", open, "when_out_of_range", covered);
+        String ramp = g.node("ramp", add(max(add(add(square(mul(gaU, 1 / (UPPER_W * 1.5))), vertical), sub(rough, 1)),
                 // The gate relaxes as the passage deepens, so a descent that started inside
                 // the entrance field is not cut off before it reaches the upper level.
                 mul(5, sub(sub(RAMP_GATE, clamp(mul(rampD, 1 / 250.0), 0, .35)), rampN))), penalty));

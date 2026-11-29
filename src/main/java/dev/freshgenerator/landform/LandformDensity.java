@@ -115,6 +115,23 @@ public record LandformDensity(DensityFunction height) implements DensityFunction
             java.util.List<Object> c = candidates(x, z);
             return !c.isEmpty() && (Landforms.sink(Landforms.touching(c, x, z), x, z) || !Double.isNaN(lavaAt(x, z)));
         }
+        /** Blocks from the outer edge of the walls of the rift (x, z) lies in, +inf outside every rift (HydroInputs.sinkInside). */
+        public double sinkInside(int x, int z) {
+            java.util.List<Object> c = candidates(x, z);
+            if (c.isEmpty()) return Double.POSITIVE_INFINITY;
+            double in = Landforms.riftInside(Landforms.touching(c, x, z), x, z);
+            return Double.isNaN(in) ? Double.POSITIVE_INFINITY : in;
+        }
+        /** Share of volcanic rock at the surface at (x, z) (Landforms.volcanicGround): no karst entrance opens there. */
+        public double volcanicGround(int x, int z) {
+            java.util.List<Object> c = candidates(x, z);
+            return c.isEmpty() ? 0 : Landforms.volcanicGround(Landforms.touching(c, x, z), x, z);
+        }
+        /** Share of the rain soaking into the ground at (x, z): the young cones of volcanoes (Landforms.infiltration). */
+        public double infiltration(int x, int z) {
+            java.util.List<Object> c = candidates(x, z);
+            return c.isEmpty() ? 0 : Landforms.infiltration(Landforms.touching(c, x, z), x, z);
+        }
         /** Whether (x, z) lies inside a rift (its floor and walls). */
         public boolean inRift(int x, int z) {
             java.util.List<Object> c = candidates(x, z);
@@ -214,6 +231,17 @@ public record LandformDensity(DensityFunction height) implements DensityFunction
         Sampler(World world, DensitySampler height) { this.world = world; this.height = height; }
         public World world() { return world; }
         @Override public float sampleValue(SamplerContext context, int x, int y, int z) {
+            // A grid node asked for again in the same surface pass and sampling context (LandformSurfaceScope.Corners).
+            if (y == 0 && ((x | z) & 3) == 0) {
+                LandformSurfaceScope.Corners memo = LandformSurfaceScope.corners(world, context);
+                if (memo != null) {
+                    float known = memo.get(x, z);
+                    if (known == known) return known;
+                    float value = (float) world.apply(x, z, height.sampleValue(context, x, y, z));
+                    memo.put(x, z, value);
+                    return value;
+                }
+            }
             return (float) world.apply(x, z, height.sampleValue(context, x, y, z));
         }
         @Override public void sampleVolume(SamplerContext context, DensityBuffer output, DensityVolume volume) {

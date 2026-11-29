@@ -35,6 +35,11 @@ public final class KarstModel {
     /** Inclined entrance: gate threshold, flat roofless gorge, blocks of descent per unit of
      * |cross| (~0.9 down per block where the slow cross noise has its usual gradient), half height. */
     public static final double RAMP_GATE = .58, RAMP_FLAT = .05, RAMP_DROP = 300, RAMP_HALF = 6;
+    /** Inclined entrance: thinnest roof of the covered passage (thinner, and it is an open gorge) and the height of the open
+     * gorge's section above the surface. The cave body is interpolated on 4-block cells: with the section ending 2 blocks
+     * over the ground the next corner stayed rock and the interpolation left a skin of one block at the surface (seed
+     * -898318321639059211 X-1575 Z3972); 6 clears that corner. */
+    public static final double RAMP_ROOF_MIN = 5, RAMP_OPEN_TOP = 6;
     /** Doline: noise threshold (constant with depth, so a bowl always has its shaft). */
     public static final double DOLINE_TOP = .76, DOLINE_FUNNEL = 26;
     public static final double POTHOLE = .78;

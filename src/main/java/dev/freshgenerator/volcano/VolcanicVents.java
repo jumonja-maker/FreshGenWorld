@@ -134,7 +134,9 @@ public record VolcanicVents() implements Feature {
             if (code == VolcanicVent.NONE) continue;
             int x = x0 + dx, z = z0 + dz;
             int g = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
-            long salt = 1000L + vent.index(dx, dz);
+            // Materials in clumps of a few blocks (a die per block read as static): the salt of a 2 x 2 cell shifted by
+            // the cell hash, so the clumps differ from vent to vent.
+            long salt = 1000L + (long) Math.floorDiv(dx + (int) (cell & 1), 2) * 131 + Math.floorDiv(dz + (int) ((cell >> 1) & 1), 2);
             double d = vent.distance(dx, dz);
             if (kind == VolcanicVent.Kind.CONE) cone(level, at, vent, code, x, z, g, ground, dx, dz, d, cell, salt);
             else pit(level, at, vent, code, x, z, g, ground, dx, dz, d, cell, salt);
@@ -224,6 +226,8 @@ public record VolcanicVents() implements Feature {
     private static BlockState shell(long cell, long salt, double d) {
         double u = VolcanicVent.unit(cell, salt);
         if (d < 0.55 && u < 0.15) return Blocks.MAGMA_BLOCK.defaultBlockState();
+        // Oxidized red-brown scoria round the crater rim, dark scoria and spatter below.
+        if (d < 0.62 && u > 0.55) return Blocks.DYED_TERRACOTTA.pick(net.minecraft.world.item.DyeColor.BROWN).defaultBlockState();
         return (u < 0.5 ? Blocks.BASALT : u < 0.75 ? Blocks.BLACKSTONE : u < 0.9 ? Blocks.TUFF : Blocks.SMOOTH_BASALT).defaultBlockState();
     }
     private static BlockState rock(long cell, long salt) {

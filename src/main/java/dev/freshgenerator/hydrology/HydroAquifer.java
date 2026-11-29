@@ -27,6 +27,11 @@ public final class HydroAquifer implements Aquifer {
     private static final double DOME_DRY = 1.35;
     /** Band beyond DOME_DRY where a fluid block touching the dry zone is sealed (|grad q| is at most about 1/9 per block). */
     private static final double DOME_SEAL = 0.15;
+    /** Conduit density ((distance / radius)^2 - 1) below which a conduit of a chamber is dry (the tube and the margin the
+     * 4-block interpolation of the cave graph opens round it: distance up to 1.25 radii), and below which a fluid block
+     * touching that dry tube is sealed: a face neighbour lies up to sqrt 3 blocks farther, (1.25 + 1.8 / 2.8)^2 - 1 for the
+     * thinnest conduit (a band of 1.0 let four sources stand open against the tube: X-910 Y2..5 Z-415 on the seed above). */
+    private static final double CONDUIT_DRY = 0.5625, CONDUIT_SEAL = 2.6;
     private final dev.freshgenerator.landform.CaveRoomDensity.Model rooms;
     private final int deepLava;
     private dev.freshgenerator.core.CaveRooms.Room room;
@@ -139,11 +144,18 @@ public final class HydroAquifer implements Aquifer {
             if (room != null && y > deepLava && y < ground - 8) {
                 double q = room.q(x, y, z);
                 if (q < DOME_DRY) { ours = true; schedule = false; return AIR; }
+                // So are the conduits leaving its walls: past the dome the native aquifer gave a conduit its cells' levels,
+                // water in one part and air in the next with a barrier block between them - the end of the conduit was a
+                // closed pocket (audit 28.11 caves: seed -869037079925913110, chamber X250 Y-49 Z-1066, conduit 13 dry to
+                // q 1.32, water to q 1.72, deepslate at X203 Y-56 Z-1096, a closed pocket of 381 blocks of air beyond; 17 of
+                // 55 conduits of that chamber not reachable from it).
+                double cd = q > 0.85 ? room.conduitDensity(x, y, z, CONDUIT_SEAL) : CONDUIT_SEAL;
+                if (cd < CONDUIT_DRY) { ours = true; schedule = false; return AIR; }
                 // Its border is sealed: the native aquifer cut there gave water or lava standing open against the dry air,
                 // and it poured down the dome walls - 772 open sources round one chamber against 63 before, 1586 blocks
                 // of water and lava in 15 s (audit 27.11 Opus N-1, code KO-01: seed 7391827364 X1182 Y-40 Z1094). A fluid
                 // block with a face on the dry zone becomes rock; fluid farther out keeps its native barriers.
-                if (q < DOME_DRY + DOME_SEAL) {
+                if (q < DOME_DRY + DOME_SEAL || cd < CONDUIT_SEAL) {
                     BlockState native_ = nativeAquifer.computeSubstance(x, y, z, density);
                     if (native_ != null && !native_.getFluidState().isEmpty() && touchesDryDome(x, y, z)) {
                         ours = true; schedule = false; return null;
@@ -166,7 +178,9 @@ public final class HydroAquifer implements Aquifer {
     private boolean touchesDryDome(int x, int y, int z) {
         for (int d = 0; d < 6; d++) {
             int nx = x + (d == 0 ? 1 : d == 1 ? -1 : 0), ny = y + (d == 2 ? 1 : d == 3 ? -1 : 0), nz = z + (d == 4 ? 1 : d == 5 ? -1 : 0);
-            if (ny > deepLava && room.q(nx, ny, nz) < DOME_DRY) return true;
+            if (ny <= deepLava) continue;
+            double q = room.q(nx, ny, nz);
+            if (q < DOME_DRY || (q > 0.85 && room.conduitDensity(nx, ny, nz, CONDUIT_DRY) < CONDUIT_DRY)) return true;
         }
         return false;
     }

@@ -39,7 +39,7 @@ class KarstCaveTest {
         var before = new TreeMap<>(WorldgenCatalog.compileTerrain(new VanillaAssets()));
         SurfaceOnlyCompiler.apply(before); LandscapeTerrainCompiler.apply(before); LandscapeBiomeCompiler.apply(before);
         LandscapeSurfaceCompiler.apply(before); TerrainRealismCompiler.apply(before); BiomeReliefCompiler.apply(before); ClimateNicheCompiler.apply(before);
-        TerrainRepairCompiler.apply(before); HighlandClimateCompiler.apply(before); SnowMassifCompiler.apply(before); MountainRangeCompiler.apply(before); DesertCompiler.applyRelief(before); OceanFloorCompiler.apply(before); OceanStructureCompiler.apply(before, new VanillaAssets()); VillageStructureCompiler.apply(before, new VanillaAssets()); VolcanicVentCompiler.apply(before); DryLandCompiler.apply(before); LandformCompiler.apply(before); ClimateShapeCompiler.apply(before); DesertCompiler.applyClimate(before); EcotoneBorderCompiler.apply(before); HydrologyCompiler.apply(before); DeepWorldCompiler.apply(before, new VanillaAssets()); DefaultWorldCompiler.apply(before);
+        TerrainRepairCompiler.apply(before); HighlandClimateCompiler.apply(before); SnowMassifCompiler.apply(before); SnowLandsCompiler.apply(before); MountainRangeCompiler.apply(before); DesertCompiler.applyRelief(before); ReliefShapeCompiler.apply(before); OceanFloorCompiler.apply(before); OceanStructureCompiler.apply(before, new VanillaAssets()); VillageStructureCompiler.apply(before, new VanillaAssets()); VolcanicVentCompiler.apply(before); DryLandCompiler.apply(before); LandformCompiler.apply(before); ClimateShapeCompiler.apply(before); DesertCompiler.applyClimate(before); EcotoneBorderCompiler.apply(before); HydrologyCompiler.apply(before); DeepWorldCompiler.apply(before, new VanillaAssets()); DefaultWorldCompiler.apply(before);
         var changed = new TreeSet<String>();
         before.forEach((k, val) -> { if (!val.equals(pack.get(k))) changed.add(k); });
         // The speleo layer adds the debug label of the chamber density to the noise settings (the aquifer finds the
@@ -137,6 +137,21 @@ class KarstCaveTest {
         assertTrue(body(v, 108) > 0, "covered further from the mouth");
         v.put("noise:" + K + "ramp_cross", 1.); assertTrue(body(v, KarstModel.UPPER_C) < 0, "joins the upper level");
         v.put("noise:" + K + "ramp", -1.); v.put("noise:" + K + "ramp_cross", 0.); assertTrue(body(v, 108) > 0, "outside the entrance region");
+    }
+    @Test void inclinedEntranceHasNoThinRoof() {
+        // User's world 28.11 (X-1580 Z3958): 1-4 blocks of earth over 12 blocks of void on a slope. Every depth of the
+        // entrance either opens to the sky or keeps at least RAMP_ROOF_MIN blocks of roof over the passage.
+        for (double h : new double[]{90, 110, 140}) for (double depth = 0; depth <= 40; depth += .5) {
+            var v = world(h); plan(v, 0); v.put("noise:" + K + "ramp", 1.);
+            v.put("noise:" + K + "ramp_cross", KarstModel.RAMP_FLAT + depth / KarstModel.RAMP_DROP);
+            double floorY = h - 3 - KarstModel.RAMP_HALF - depth;
+            if (floorY + 2 < KarstModel.UPPER_C) continue; // joined the upper level
+            assertTrue(body(v, floorY + 2) < 0, "passage at h=" + h + " depth=" + depth);
+            int topAir = (int) Math.floor(floorY + 2);
+            while (topAir + 1 < h && body(v, topAir + 1) < 0) topAir++;
+            double roof = h - 1 - topAir;
+            assertTrue(roof <= .5 || roof >= KarstModel.RAMP_ROOF_MIN - 1, "roof " + roof + " at h=" + h + " depth=" + depth);
+        }
     }
     @Test void potholesOnlyOnHighPlateaus() {
         var v = world(160); plan(v, 0); v.put("noise:" + K + "pothole", 1.); v.put("noise:" + K + "plan_b", 0.);

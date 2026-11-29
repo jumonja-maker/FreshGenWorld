@@ -37,12 +37,18 @@ public record LandformSurfaceRule(DensityFunction height, boolean top) implement
         return new RuleEvaluator() {
             int lastX = Integer.MIN_VALUE, lastZ = Integer.MIN_VALUE;
             List<Object> sites = List.of();
+            boolean lava;
             @Override public BlockState tryApply(int x, int y, int z) {
-                if (x != lastX || z != lastZ) { sites = world.near(x, z); lastX = x; lastZ = z; }
+                if (x != lastX || z != lastZ) {
+                    sites = world.near(x, z); lastX = x; lastZ = z;
+                    lava = !sites.isEmpty() && !Double.isNaN(world.lavaAt(x, z));
+                }
                 if (sites.isEmpty()) return null;
                 // Also under snow: the rock and ash of an upper cone carry no forest; the snow layer is laid on top later.
-                // Under water only seamounts and the drowned flanks of volcanic islands take a cover.
-                return block(LandformMaterials.pick(sites, x, y, z, top, c.waterHeight() > y, seed, patch));
+                // Under water only seamounts and the drowned flanks of volcanic islands take a cover. The fluid of an
+                // active crater is its lava lake, not water: its floor is the crater's rock (audit 28.11 P-01: dirt under
+                // 63 of 63 open lava columns in three of four craters, seed -869037079925913110 X4869 Y201 Z-18860).
+                return block(LandformMaterials.pick(sites, x, y, z, top, !lava && c.waterHeight() > y, seed, patch));
             }
         };
     }
@@ -60,6 +66,8 @@ public record LandformSurfaceRule(DensityFunction height, boolean top) implement
             case MAGMA -> Blocks.MAGMA_BLOCK.defaultBlockState();
             case OBSIDIAN -> Blocks.OBSIDIAN.defaultBlockState();
             case STONE -> Blocks.STONE.defaultBlockState();
+            // Oxidized scoria round vents and on quiet summits (red-brown, Mauna Kea's cones, SP Crater).
+            case OXIDIZED -> Blocks.DYED_TERRACOTTA.pick(net.minecraft.world.item.DyeColor.BROWN).defaultBlockState();
         };
     }
 }

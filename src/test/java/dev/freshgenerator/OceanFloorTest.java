@@ -60,7 +60,8 @@ class OceanFloorTest {
         ridge.put("noise:" + O + "ridge", 0.);
         assertEquals(OceanFloor.RIDGE - OceanFloor.RIFT, relief(ridge), 1e-6, "central rift");
         var mount = site(-.6, 35); mount.put("noise:" + O + "mount", 1.); mount.put("noise:" + O + "swell", 0.); mount.put("noise:" + O + "province", 0.);
-        double r = relief(mount); assertTrue(r > 15 && 35 + r < OceanFloor.CEILING, "seamount stays submerged: " + r);
+        double r = relief(mount), floor = eval(new JsonPrimitive(O + "abyss"), mount);
+        assertTrue(r > 15 && floor + r < OceanFloor.CEILING, "seamount stays submerged: " + r + " over " + floor);
         mount.put("noise:" + O + "size", -1.);
         double small = relief(mount); assertTrue(small < r - 8 && small > 6, "seamounts differ in height: " + small + " / " + r);
         mount.put("noise:" + O + "size", .5); mount.put("noise:" + O + "mount", .9);
@@ -68,6 +69,36 @@ class OceanFloorTest {
         assertTrue(relief(mount) - shoulder > .5, "summit is domed, not a flat top hat");
         var shelf = site(-.3, 48); shelf.put("noise:" + O + "mount", 1.); shelf.put("noise:" + O + "province", 1.);
         assertEquals(0, relief(shelf), 1e-9, "sedimentary shelf unchanged");
+    }
+    /** Floor before the soft ceiling at continentalness c over a root height (no province relief: noises at their mean). */
+    static double floor(double c, double nativeH, double base) {
+        var v = site(c, nativeH); v.put(O + "base", base);
+        for (String n : List.of("province", "ridge", "mount", "swell", "trench", "size")) v.put("noise:" + O + n, 0.);
+        v.put("noise:" + O + "ridge", 1.); v.put("noise:" + O + "trench", 1.); v.put("noise:" + O + "province", -1.);
+        return eval(new JsonPrimitive(O + "raw"), v);
+    }
+    @Test void deepOceanFallsFromTheShelfToAnAbyssAndNeverRises() {
+        // Shelf at the coast, a continental slope, an abyssal plain far below the old plateaus (user request 29.11).
+        assertEquals(48.16, floor(-.195, 48.16, 48.16), 1.0, "shelf at the coast");
+        assertTrue(floor(-.32, 48.16, 48.16) < 25, "continental slope: " + floor(-.32, 48.16, 48.16));
+        for (double c = -.5; c >= -.85; c -= .05) {
+            double f = floor(c, c < -.455 ? 35.1 : 48.16, c < -.455 ? 35.1 : 48.16);
+            assertTrue(f <= -5 && f >= -30, "abyssal plain at c=" + c + ": " + f);
+        }
+        double previous = 1e9;
+        for (double c = -.19; c >= -.7; c -= .005) {
+            double f = floor(c, c < -.455 ? 35.1 : 48.16, c < -.455 ? 35.1 : 48.16);
+            assertTrue(f <= previous + 1e-6, "deeper away from the coast at c=" + c); previous = f;
+        }
+        // Never raised; islands and shoals of the root keep their height; continuous at both branch edges.
+        for (double c = -.99; c < -.19; c += .01) for (double b : new double[]{20, 35.1, 48.16, 56, 59, 62, 70, 120})
+            assertTrue(floor(c, 48.16, b) <= b + 1e-9, "never raised at c=" + c + " b=" + b);
+        assertEquals(70, floor(-.6, 35.1, 70), 1e-9, "island root above the sea untouched");
+        assertEquals(120, floor(-.6, 35.1, 120), 1e-9);
+        // Native heights at the branch edges: the shelf (48.16) at the coast, the deep floor (35.1) next to the mushroom
+        // islands (the native spline is flat at H35 from C -1.02 to -0.51).
+        assertEquals(floor(OceanFloor.C_OPEN + 1e-6, 48.16, 48.16), floor(OceanFloor.C_OPEN - 1e-6, 48.16, 48.16), .05, "continuous at the coast");
+        assertEquals(floor(OceanFloor.C_MUSHROOM + 1e-6, 35.1, 35.1), floor(OceanFloor.C_MUSHROOM - 1e-6, 35.1, 35.1), .05, "continuous at the mushroom islands");
     }
     @Test void seabedPaletteFollowsSlopeDepthAndClimate() {
         assertEquals(LandscapeMaterials.Cover.NATIVE, LandscapeMaterials.seabed(60, 63, 2, 0, 0, 0), "shoreline reach stays coastal");

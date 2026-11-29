@@ -15,6 +15,9 @@ public interface HydroInputs {
     /** A position inside a sink - a rift or an active lava crater: no lake fills its basin, the rivers that reach it end
      * on its floor. */
     default boolean sink(int x, int z) { return false; }
+    /** How far a position of a sink lies inside it: blocks from the outer edge of a rift's walls, +inf inside a sink with
+     * no wall edge to fade toward (a lava crater, synthetic sinks). Read only where sink(x, z) holds. */
+    default double sinkInside(int x, int z) { return Double.POSITIVE_INFINITY; }
     /** Whether ground below the sea level at (x, z) holds no sea water: the native fill is off there (a rift and the
      * band beside its walls, a crater bowl closed above the sea level) and only the drainage model's water stands. */
     default boolean seaFree(int x, int z) { return false; }
@@ -24,4 +27,7 @@ public interface HydroInputs {
     /** Where the node of the lattice cell centred on (cx, cz) stands instead of its jittered point: on the floor of a
      * sink narrower than the lattice spacing that crosses the cell (within half blocks of the centre), or null. */
     default int[] snap(int cx, int cz, int half) { return null; }
+    /** Share of the rain at (x, z) that soaks into the ground instead of running off, 0..1: the young cones of volcanoes
+     * (scoria, ash and broken lava take the rain; their water comes out in springs at the foot). */
+    default double infiltration(int x, int z) { return 0; }
 }

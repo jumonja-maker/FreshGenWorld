@@ -52,6 +52,28 @@ class LandformSitesTest {
         assertTrue(checked > 0, "lava lakes were found");
     }
 
+    /** Karst needs soluble rock: the edifice of a volcano is volcanic rock from its summit to its foot and gates no cave
+     * entrance (a doline 95 blocks deep stood on the flank of a stratovolcano, seed 31337 X-2930 Z-7581). */
+    @Test void volcanoesAreVolcanicGroundWithoutKarstEntrances() {
+        Landforms.Ground flat = (x, z) -> 90;
+        int found = 0;
+        for (long seed = 1; seed <= 6 && found < 6; seed++) {
+            Landforms m = new Landforms(seed);
+            var cache = new Landforms.MapCache();
+            for (int j = -6; j < 6; j++) for (int i = -6; i < 6; i++) {
+                var v = m.volcano(i, j, flat);
+                if (v == null || v.kind == Landforms.Kind.CINDER) continue;
+                found++;
+                assertEquals(1.0, Landforms.volcanicGround(m.near(v.x, v.z, flat, cache), v.x, v.z), 1e-9, "the summit");
+                int flank = (int) Math.round(v.x + 0.6 * v.radius);
+                assertEquals(1.0, Landforms.volcanicGround(m.near(flank, v.z, flat, cache), flank, v.z), 1e-9, "the flank");
+                int far = (int) Math.ceil(v.x + v.reach() + 200);
+                assertEquals(0.0, Landforms.volcanicGround(m.near(far, v.z, flat, cache), far, v.z), 1e-9, "beyond the volcano");
+            }
+        }
+        assertTrue(found > 0, "volcanoes were found");
+    }
+
     @Test void hotGroundAndNoBuildZonesBelongToTheLandforms() {
         Landforms.Ground flat = (x, z) -> 70;
         Landforms m = new Landforms(3);
@@ -68,15 +90,16 @@ class LandformSitesTest {
                 List<Object> away = m.near(far, v.z, flat, cache);
                 assertFalse(LandformMaterials.hot(away, far, v.z));
                 assertFalse(LandformMaterials.noBuild(away, far, v.z));
-                // Hot ground is the crater and narrow flows, not the whole cone.
+                // Hot ground is the crater, its ash fan and the narrow live flows, not the whole cone (the live flow is
+                // still on its way: it reaches a quarter of the radius, not always the middle flanks).
                 int hot = 0, all = 0;
                 for (int k = 0; k < 720; k++) {
-                    double a = k * Math.PI / 360, r = v.radius * 0.5;
+                    double a = k * Math.PI / 360, r = v.radius * 0.25;
                     int px = (int) Math.round(v.x + Math.cos(a) * r), pz = (int) Math.round(v.z + Math.sin(a) * r);
                     all++;
                     if (LandformMaterials.hot(m.near(px, pz, flat, cache), px, pz)) hot++;
                 }
-                assertTrue(hot > 0 && hot < all * 0.5, "flows streak the middle flanks: " + hot + " of " + all);
+                assertTrue(hot > 0 && hot < all * 0.5, "live flows streak the upper flanks: " + hot + " of " + all);
             }
         }
         assertTrue(found > 0, "an active volcano was found");

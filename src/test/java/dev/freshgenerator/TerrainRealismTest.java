@@ -79,7 +79,10 @@ class TerrainRealismTest {
         var full=WorldgenCatalog.compile(new VanillaAssets());
         var floor=full.get(TerrainRealismCompiler.path(L+"coastal_floor")).getAsJsonObject().getAsJsonObject("input").getAsJsonObject("spline");
         assertEquals(L+"native_height",floor.get("coordinate").getAsString());
-        assertPoints(CoastalRelief.FLOOR_POINTS,floor.getAsJsonArray("points"));
+        // 29.11: the deep ocean lowers the sea part of the floor (OceanFloor.COASTAL_FLOOR); the land part from H60 up is
+        // the reference spline itself.
+        assertPoints(dev.freshgenerator.core.OceanFloor.COASTAL_FLOOR,floor.getAsJsonArray("points"));
+        for(double h=60;h<=90;h+=.25)assertEquals(CoastalRelief.floorValue(h),CoastalRelief.spline(dev.freshgenerator.core.OceanFloor.COASTAL_FLOOR,h),1e-9,"land part at H"+h);
         var height=full.get(TerrainRealismCompiler.path(L+"height_raw")).getAsJsonObject().getAsJsonObject("input");
         assertEquals(L+"coastal_floor",height.get("left").getAsString());
         var guard=height.getAsJsonObject("right").getAsJsonObject("spline");

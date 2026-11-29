@@ -47,6 +47,21 @@ public final class BaseTerrain {
         return hashed(x, z);
     }
 
+    /** Whether the input at a grid node is already cached (computes nothing; false may be stale, never wrong). */
+    public boolean cached(int x, int z) {
+        if (((x | z) & (CELL - 1)) == 0) {
+            int i = x >> 2, j = z >> 2, ti = i >> SLOT_BITS, tj = j >> SLOT_BITS;
+            if (ti >= TAG_MIN && ti <= TAG_MAX && tj >= TAG_MIN && tj <= TAG_MAX) {
+                int slot = (i & SLOT_MASK) | (j & SLOT_MASK) << SLOT_BITS;
+                int tag = VALID | (ti & TAG_MASK) << TAG_BITS | (tj & TAG_MASK);
+                if ((int) ((long) SLOT.getOpaque(grid, slot) >>> 32) == tag) return true;
+            }
+        }
+        int hash = x * 0x9E3779B1 ^ Integer.rotateLeft(z * 0x85EBCA6B, 13);
+        Corner entry = corners.get((hash ^ (hash >>> 15)) & (CACHE - 1));
+        return entry != null && entry.x == x && entry.z == z;
+    }
+
     private double hashed(int x, int z) {
         int hash = x * 0x9E3779B1 ^ Integer.rotateLeft(z * 0x85EBCA6B, 13);
         int index = (hash ^ (hash >>> 15)) & (CACHE - 1);
@@ -74,4 +89,80 @@ public final class BaseTerrain {
     }
 
     public HydroInputs inputs() { return inputs; }
+
+    /** A window over the columns [x0, x0 + w) x [z0, z0 + h) (lake searches). */
+    Window window(int x0, int z0, int w, int h) { return new Window(x0, z0, w, h); }
+
+    /** The heights of one box of columns: the grid corners the box touches are read from this terrain's cache once and
+     * kept in an array (one lake search fills its box up to a dozen times, and each fill read four corners through the
+     * cache per column it looked at: 18% of the samples of a fresh lake district, bench 29.11). The interpolation is the
+     * arithmetic of at(int, int), so every value is that of at(). One thread reads it; prefetch helpers write disjoint
+     * slots and finish before the reader continues (HydroParallel.run). */
+    final class Window {
+        final int x0, z0, w, h;
+        /** Corner grid: index of the first corner (in CELL units) and its size. */
+        private final int gx0, gz0, gw;
+        private final double[] corners;
+        private final long[] requested;
+        private Window(int x0, int z0, int w, int h) {
+            this.x0 = x0; this.z0 = z0; this.w = w; this.h = h;
+            gx0 = Math.floorDiv(x0, CELL); gz0 = Math.floorDiv(z0, CELL);
+            gw = Math.floorDiv(x0 + w - 1, CELL) + 2 - gx0;
+            int gh = Math.floorDiv(z0 + h - 1, CELL) + 2 - gz0;
+            corners = new double[gw * gh];
+            java.util.Arrays.fill(corners, Double.NaN);
+            requested = new long[(corners.length + 63) >>> 6];
+        }
+        /** Height of the column (x0 + a, z0 + b): the value of at(x0 + a, z0 + b). */
+        double at(int a, int b) {
+            int x = x0 + a, z = z0 + b;
+            int cx = Math.floorDiv(x, CELL), cz = Math.floorDiv(z, CELL);
+            int xg = cx * CELL, zg = cz * CELL;
+            double tx = (x - xg) / (double) CELL, tz = (z - zg) / (double) CELL;
+            int i = (cx - gx0) + gw * (cz - gz0);
+            double ca = get(i), cb = get(i + 1), cc = get(i + gw), cd = get(i + gw + 1);
+            return (ca + (cb - ca) * tx) * (1 - tz) + (cc + (cd - cc) * tx) * tz;
+        }
+        private double get(int i) {
+            double v = corners[i];
+            if (v != v) corners[i] = v = load(i);
+            return v;
+        }
+        private double load(int i) { return corner((gx0 + i % gw) * CELL, (gz0 + i / gw) * CELL); }
+        /** Index of the lower corner of the cell holding the column (x0 + a, z0 + b); the others are +1, +gw, +gw + 1. */
+        int cell(int a, int b) { return (Math.floorDiv(x0 + a, CELL) - gx0) + gw * (Math.floorDiv(z0 + b, CELL) - gz0); }
+        int gridWidth() { return gw; }
+        /** Whether a corner still has to be read and nobody asked for it yet (marks it asked). */
+        boolean claim(int i) {
+            if (corners[i] == corners[i]) return false;
+            long bit = 1L << (i & 63);
+            if ((requested[i >>> 6] & bit) != 0) return false;
+            requested[i >>> 6] |= bit;
+            return true;
+        }
+        /** Takes back a claim that was not handed to other cores (a later wave may ask for the corner again). */
+        void release(int i) { requested[i >>> 6] &= ~(1L << (i & 63)); }
+        /** Whether the corner is in the terrain's cache already (reading it costs a lookup, not a field evaluation). */
+        boolean cachedCorner(int i) { return cached((gx0 + i % gw) * CELL, (gz0 + i / gw) * CELL); }
+        /** Reads a corner into the window (prefetch helpers: each slot by one thread). */
+        void fetch(int i) { corners[i] = load(i); }
+    }
+
+    /** Smallest set of missing nodes worth handing to other cores, and the batch a helper takes. */
+    private static final int PREFETCH_MIN = 24, PREFETCH_BATCH = 8;
+    /** Computes on free cores the grid nodes xz[0..n) (packed x << 32 | z, multiples of CELL) that are not cached yet:
+     * only the cache of pure values is filled, so a caller that reads them afterwards gets the same heights. Does
+     * nothing for a handful of nodes or without helpers. */
+    public void prefetch(long[] xz, int n) {
+        if (n < PREFETCH_MIN || !HydroParallel.active()) return;
+        long[] want = new long[n];
+        int u = 0;
+        for (int k = 0; k < n; k++) if (!cached((int) (xz[k] >> 32), (int) xz[k])) want[u++] = xz[k];
+        if (u < PREFETCH_MIN) return;
+        final int count = u;
+        HydroParallel.run((count + PREFETCH_BATCH - 1) / PREFETCH_BATCH, batch -> {
+            for (int k = batch * PREFETCH_BATCH, e = Math.min(count, k + PREFETCH_BATCH); k < e; k++)
+                corner((int) (want[k] >> 32), (int) want[k]);
+        });
+    }
 }
