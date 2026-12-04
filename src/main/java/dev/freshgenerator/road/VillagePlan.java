@@ -14,7 +14,7 @@ import java.util.List;
 /** A village as the road planner sees it: its buildings (roads keep off them), its streets and street ends (where a
  * road starts), its centre and its kind. Plain data of the village the world really builds (the same Structure.generate,
  * the same water rule). */
-record VillagePlan(int x, int z, int y, String type, int[][] buildings, int[][] streets, List<RoadRouter.Exit> exits) {
+record VillagePlan(int x, int z, int y, String type, int[][] buildings, int[][] streets, List<RoadRouter.Exit> exits, int[] box) {
     /** Street ends are the preferred starts; other street pieces cost a little more. */
     static final double STREET_BIAS = 12;
 
@@ -41,7 +41,8 @@ record VillagePlan(int x, int z, int y, String type, int[][] buildings, int[][] 
         int named = structureId.indexOf("village_");
         String type = named >= 0 ? structureId.substring(named + "village_".length()) : structureId; // a datapack's village keeps its id
         return new VillagePlan((all.minX() + all.maxX()) / 2, (all.minZ() + all.maxZ()) / 2, y, type,
-                buildings.toArray(new int[0][]), streets.toArray(new int[0][]), List.copyOf(exits));
+                buildings.toArray(new int[0][]), streets.toArray(new int[0][]), List.copyOf(exits),
+                new int[]{all.minX(), all.minZ(), all.maxX(), all.maxZ()});
     }
 
     /** Whether a column is inside a building (with a margin). */
@@ -54,6 +55,13 @@ record VillagePlan(int x, int z, int y, String type, int[][] buildings, int[][] 
         if (building(x, z, margin)) return true;
         for (int[] b : streets) if (x >= b[0] - margin && x <= b[2] + margin && z >= b[1] - margin && z <= b[3] + margin) return true;
         return false;
+    }
+    /** Whether a road between two other villages keeps off a column: inside the box of this village's pieces, or within
+     * margin blocks of one of them. */
+    boolean keepsOff(int x, int z, int margin) {
+        if (x < box[0] - margin || x > box[2] + margin || z < box[1] - margin || z > box[3] + margin) return false;
+        if (x >= box[0] && x <= box[2] && z >= box[1] && z <= box[3]) return true;
+        return near(x, z, margin);
     }
     /** Whether a column is inside any piece of the village (roads are not drawn there). */
     boolean inside(int x, int z) {

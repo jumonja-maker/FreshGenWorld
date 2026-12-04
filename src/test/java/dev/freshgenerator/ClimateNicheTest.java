@@ -12,7 +12,8 @@ class ClimateNicheTest {
     @BeforeAll static void compile() throws Exception { pack = WorldgenCatalog.compile(new VanillaAssets()); KarstCaveTest.pack = pack; }
 
     static double lookupMoisture(double t, double m) {
-        var v = new HashMap<String, Double>(Map.of(C + "surface_temperature", t, C + "biome_moisture", m));
+        // The zone at the height of its lowland: zone temperature = lookup temperature (03.12: the cap also reads the zone).
+        var v = new HashMap<String, Double>(Map.of(C + "surface_temperature", t, C + "zone_temperature", t, C + "biome_moisture", m));
         return KarstCaveTest.eval(new JsonPrimitive(C + "lookup_moisture"), v);
     }
     static double erosion(double e, double h) {

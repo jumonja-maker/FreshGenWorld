@@ -34,20 +34,30 @@ public final class GlacialIce {
         if(seaLevel< -50||seaLevel>270)throw new IllegalArgumentException("Unsupported sea level");
         if(coldSuitability<=.35||seaFloor>=seaLevel-5)return NO_OCEAN;
         double climate=smooth(.35,.85,coldSuitability);int bottom=seaLevel,top=seaLevel-1,snow=0;boolean blue=false;
-        // Independent scales and jitter avoid rows of equally sized objects.
-        for(int scale=0;scale<3;scale++){
-            int cell=scale==0?48:scale==1?192:384;
+        // Independent scales and jitter avoid rows of equally sized objects. Bergs drift in fields (audit 01.12: an even
+        // dotting of bergs of one size over a cold coast): calving zones a few kilometres across hold most of them, open
+        // water between holds few; most bergs are small pieces, few are big, and the big ones are often tabular. The
+        // field is read at the centre of each berg, so a berg is whole or absent.
+        // Giants shrink to nothing toward warmer water through the same continuous climate factor as every berg (a
+        // threshold on the coldness of the column would cut a giant along the contour).
+        double giantClimate=climate*smooth(GIANT_COLD_FROM,GIANT_COLD_FULL,coldSuitability);
+        for(int scale=0;scale<4;scale++){
+            if(scale==3&&giantClimate<=0)break;
+            int cell=CELLS[scale];
             int cx=Math.floorDiv(x,cell),cz=Math.floorDiv(z,cell);
             for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++){
                 long id=hash(seed^((scale+1)*0x52C90A17L),cx+dx,cz+dz);
-                double chance=scale==0?.78:scale==1?.30:.16;
-                if(unit(id)>chance)continue;
+                double roll=unit(id);
+                if(roll>CHANCES[scale])continue;
                 double centerX=(cx+dx+random(id,1))*cell;
                 double centerZ=(cz+dz+random(id,2))*cell;
-                double radius=scale==0?2.5+7.5*random(id,3):scale==1?10+10*random(id,3):23+20*random(id,3);
+                if(roll>CHANCES[scale]*DRIFT_FLOOR[scale]+CHANCES[scale]*(1-DRIFT_FLOOR[scale])*drift(seed,centerX,centerZ))continue;
+                // Sizes lean to the small end of each scale (calving gives many fragments, few big blocks).
+                double size=Math.pow(random(id,3),SIZE_SKEW[scale]);
+                double radius=scale==0?2.5+7.5*size:scale==1?10+10*size:scale==2?23+20*size:40+20*size;
                 // Early bounds matter when sampled for every column of a region.
                 if(Math.abs(x-centerX)>radius*1.55||Math.abs(z-centerZ)>radius*1.55)continue;
-                OceanColumn column=iceberg(id,x,z,centerX,centerZ,radius,scale,seaLevel,seaFloor,climate);
+                OceanColumn column=iceberg(id,x,z,centerX,centerZ,radius,scale,seaLevel,seaFloor,scale==3?giantClimate:climate);
                 if(!column.present())continue;
                 bottom=Math.min(bottom,column.baseY());
                 if(column.topY()>top){top=column.topY();snow=column.snowDepth();blue=column.blue();}
@@ -80,17 +90,49 @@ public final class GlacialIce {
             lobes=Math.max(lobes,peak*(.70+.30*random(id,23+p*4)));
         }
         double style=random(id,13),profile=edge*(.22+.78*Math.max(lobes,(1-style)*rounded+style*angular));
-        double maximum=scale==0?3+9*random(id,14):scale==1?10+13*random(id,14):20+25*random(id,14);
+        double maximum=scale==0?3+9*random(id,14):scale==1?10+13*random(id,14):scale==2?20+25*random(id,14):10+8*random(id,14);
+        // Tabular bergs (broken from an ice shelf or a floating tongue): a flat top a little domed, sheer sides - every
+        // giant, a third of the big ones, a fifth of the middle ones. Lower than the pinnacled ones of their size.
+        if(random(id,30)<TABULAR[scale]){
+            profile=edge*(.90+.10*rounded);
+            if(scale<3)maximum*=.55;
+        }
         int exposed=Math.max(1,(int)Math.floor(maximum*Math.sqrt(climate)*profile));
         int weather=unit(hash(id^0xD0A9L,x,z))>.88&&q>.60?1:0;
         exposed=Math.max(1,exposed-weather);
         // Draft is constrained by the available water column/world floor.
         int draft=Math.max(3,(int)Math.ceil(maximum*(2.4+2.0*random(id,15))*Math.sqrt(Math.max(0,1-q*q))));
+        // A berg floats (user report 30.11: "almost all of them go down to the floor like pillars"): its keel keeps clear
+        // of the floor over deep water - the ocean of the current world is ~85 blocks deep, less than the keel of a big
+        // berg in proportion - and only in shallow water does it run aground.
+        // Code audit 01.12 (06 2.5): the clearance grows continuously with the water depth - aground (1 block) up to 12
+        // blocks of water, 8 blocks from 24 (and 20% of the depth beyond, as before). The former switch at 16 blocks
+        // (aground at 15, 8 blocks up at 16) cut the underside of a berg on the shelf into a step along the isobath.
+        int water=sea-floor,keel=water-(int)Math.round(keelClearance(water));
+        draft=Math.min(draft,Math.max(3,keel));
         int base=Math.max(Math.max(-63,floor+1),sea-draft);
         if(base>=sea-1)return NO_OCEAN;
         int top=sea+exposed;
         int snow=1+(int)Math.floor(2*smooth(.3,.9,profile)*random(id,16));
         return new OceanColumn(base,top,snow,random(id,17)>.68&&q<.85);
+    }
+
+    /** Cells, base chances, how much of a chance remains outside the drift fields, size skew and tabular share of the four
+     * scales of bergs: fragments, middle, big and giant tabular (only in the coldest water). */
+    private static final int[] CELLS={48,192,384,768};
+    private static final double[] CHANCES={.78,.30,.16,.10},DRIFT_FLOOR={.12,.25,.45,.30},SIZE_SKEW={2.2,1.6,1.6,1},TABULAR={0,.2,.35,1};
+    /** Coldness over which giant tabular bergs grow in (polar seas off ice shelves). */
+    static final double GIANT_COLD_FROM=.75,GIANT_COLD_FULL=.95;
+    /** Drift fields of bergs 0..1: two octaves of a slow noise (about 700 and 260 blocks). */
+    static double drift(long seed,double x,double z){
+        return smooth(-.15,.45,.7*noise(seed^0x6C1A55L,x/700.0,z/700.0)+.3*noise(seed^0x2F4D19L,x/260.0,z/260.0));
+    }
+
+    /** Clearance (blocks) between the keel of a floating berg and the floor, continuous in the water depth. */
+    public static double keelClearance(int water){
+        if(water<=12)return 1;
+        if(water>=24)return Math.max(8,Math.ceil(.2*water));
+        return 1+7*smooth(12,24,water);
     }
 
     /** Mountain ice accumulates in sufficiently cold, supplied, sheltered terrain.

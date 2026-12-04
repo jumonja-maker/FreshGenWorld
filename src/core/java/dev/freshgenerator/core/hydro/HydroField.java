@@ -13,8 +13,10 @@ public final class HydroField {
     /** The drainage model. Replaced by a fresh one (same inputs and seed) when it grows past MAX_MODEL_TILES: its
      * values are pure functions of the seed only as a whole - forgetting part of the derived state left a depression
      * half registered, and the next query described the same land as two basins with contradicting routes (a flow
-     * cycle, five times the catchment, a stream moved over 800 blocks: code audit 24.11 F-1, seed 20261124). Query
-     * tiles built from the old model stay valid (the same values). */
+     * cycle, five times the catchment, a stream moved over 800 blocks: code audit 24.11 F-1, seed 20261124). The query
+     * tiles go with it: their values would stay valid, but a tile of the old model counted as ready while the fresh model
+     * held none of its nodes, and the server thread built the model behind every ready check (audit 01.12 B-2); the old
+     * tiles also held the whole old model in memory. */
     private volatile HydroModel model;
     private final ConcurrentHashMap<Long, Tile> tiles = new ConcurrentHashMap<>();
     /** Query tiles being built: one thread builds a tile, the others wait for it (code audit 24.11 F-3: 42% of the
@@ -26,17 +28,33 @@ public final class HydroField {
     private final java.util.concurrent.atomic.AtomicInteger builds = new java.util.concurrent.atomic.AtomicInteger();
     static final int MIN_BUILDS = 1024;
 
-    public HydroField(HydroModel model) { this.model = model; }
+    public HydroField(HydroModel model) { this.model = model; this.grottoes = new SeaGrottoes(this, model.seed); }
+    /** Sea caves at the foot of the cliffs of the coast (cut by the noise fill). */
+    private final SeaGrottoes grottoes;
+    public SeaGrottoes grottoes() { return grottoes; }
     public HydroModel model() { return model; }
-    /** Whether the query tile of a column is built (a read that does not compute the model). */
-    public boolean ready(int x, int z) { return tiles.containsKey(HydroModel.hashed(HydroModel.node(Math.floorDiv(x, QUERY), Math.floorDiv(z, QUERY)))); }
+    /** Whether the query tile of a column is built by the current model (a read that does not compute the model): then
+     * the model tiles round it are built too, and the column itself computes nothing new - but its neighbours across the
+     * tile's edge and the sea floor of an open-sea column (canyons, guyots: seaColumn) may. After a renewal the query tiles
+     * of the old model stay valid for the columns, but the fresh model holds none of their nodes: a tile of the old model
+     * counted as ready made the server thread build the model (HydroIce, CaveBiomes, the spare resolver - audit 01.12 B-2). */
+    public boolean ready(int x, int z) {
+        Tile t = tiles.get(HydroModel.hashed(HydroModel.node(Math.floorDiv(x, QUERY), Math.floorDiv(z, QUERY))));
+        return t != null && t.generation == model.generation;
+    }
 
     static final class Tile {
         volatile long used;
         final HydroReach[] reaches;
         final HydroModel.Group[] lakes;
+        /** Dry basins of the arid climates whose floor is a salt flat (HydroModel.playa). */
+        final HydroModel.Group[] pans;
         final HydroOutlet[] outlets;
-        Tile(HydroReach[] reaches, HydroModel.Group[] lakes, HydroOutlet[] outlets) { this.reaches = reaches; this.lakes = lakes; this.outlets = outlets; }
+        /** HydroModel.generation of the model that built the tile. */
+        final int generation;
+        Tile(HydroReach[] reaches, HydroModel.Group[] lakes, HydroModel.Group[] pans, HydroOutlet[] outlets, int generation) {
+            this.reaches = reaches; this.lakes = lakes; this.pans = pans; this.outlets = outlets; this.generation = generation;
+        }
     }
 
     /** Mutable column result. */
@@ -58,6 +76,9 @@ public final class HydroField {
         public int nearWater = HydroModel.NO_WATER;
         /** Ground below the sea level here holds no sea water (HydroInputs.seaFree): rifts and closed crater bowls. */
         public boolean seaFree;
+        /** Flood level of the salt flat whose floor this dry column is (the lowest flat of a dry basin of an arid climate,
+         * HydroModel.playa), or NO_WATER. */
+        public int playa = HydroModel.NO_WATER;
         /** 0 next to water, 1 from 28 blocks away (cave entrances keep clear of rivers and lakes). */
         public double dryBanks() { return HydroClimate.smooth(12, 28, wetDistance); }
         public boolean wet() { return water != HydroModel.NO_WATER && terrain <= water; }
@@ -74,7 +95,8 @@ public final class HydroField {
         int qx = Math.floorDiv(x, QUERY), qz = Math.floorDiv(z, QUERY);
         long key = HydroModel.hashed(HydroModel.node(qx, qz));
         Tile t = tiles.get(key);
-        if (t == null) t = buildOnce(key, qx, qz);
+        // A tile the old model finished after a renewal is built again by the current one.
+        if (t == null || t.generation != model.generation) t = buildOnce(key, qx, qz);
         long now = clock;
         if (t.used != now) t.used = now;
         return t;
@@ -83,7 +105,9 @@ public final class HydroField {
         java.util.concurrent.CompletableFuture<Tile> mine = new java.util.concurrent.CompletableFuture<>();
         java.util.concurrent.CompletableFuture<Tile> other = building.putIfAbsent(key, mine);
         if (other != null) {
-            try { return other.join(); }
+            // Without helping (core.Waits): a join here ran other chunks' tasks on this thread, and a task needing what this
+            // thread computes further down its stack (a road plan, a lake) waited for it - a ring of waits.
+            try { return dev.freshgenerator.core.Waits.await(other); }
             catch (java.util.concurrent.CompletionException e) {
                 if (e.getCause() instanceof RuntimeException r) throw r;
                 if (e.getCause() instanceof Error r) throw r;
@@ -92,7 +116,7 @@ public final class HydroField {
         }
         try {
             Tile t = tiles.get(key);
-            if (t == null) {
+            if (t == null || t.generation != model.generation) {
                 t = build(qx, qz);
                 builds.incrementAndGet();
                 if (tiles.size() > MAX_TILES) trimTiles();
@@ -150,21 +174,28 @@ public final class HydroField {
             list.add(r);
         }
         ArrayList<HydroModel.Group> lakes = new ArrayList<>();
+        ArrayList<HydroModel.Group> pans = new ArrayList<>();
+        for (HydroModel.Group g : model.pansNear(i0 + MARGIN / 2, j0 + MARGIN / 2, i1 - MARGIN / 2, j1 - MARGIN / 2))
+            if (g.playa.intersects(bx0, bz0, bx1, bz1)) pans.add(g);
         ArrayList<HydroOutlet> outlets = new ArrayList<>();
         for (HydroModel.Group g : model.lakesNear(i0 + MARGIN / 2, j0 + MARGIN / 2, i1 - MARGIN / 2, j1 - MARGIN / 2)) {
             // The shore distance reaches DIST_CAP beyond the mask: a lake just outside the tile still guards its bank
             // inside it (audit 23.11: seed 8675309 X1569 Z-4225 saw no lake 19 blocks away - cave mouths allowed).
             int d = HydroLakes.DIST_CAP + 1;
-            if (g.mask != null && g.mask.intersects(bx0 - d, bz0 - d, bx1 + d, bz1 + d)) lakes.add(g);
+            // A lake's shore cut (HydroShore) may reach farther than its water.
+            if (g.mask != null && (g.mask.intersects(bx0 - d, bz0 - d, bx1 + d, bz1 + d)
+                    || (g.mask.shore != null && g.mask.shore.intersects(bx0, bz0, bx1, bz1)))) lakes.add(g);
             HydroOutlet o = model.outlet(g);
             if (o != null && o.intersects(bx0, bz0, bx1, bz1)) outlets.add(o);
         }
-        return new Tile(list.toArray(new HydroReach[0]), lakes.toArray(new HydroModel.Group[0]), outlets.toArray(new HydroOutlet[0]));
+        return new Tile(list.toArray(new HydroReach[0]), lakes.toArray(new HydroModel.Group[0]), pans.toArray(new HydroModel.Group[0]),
+                outlets.toArray(new HydroOutlet[0]), model.generation);
     }
-    /** Replaces a full model by a fresh one (once, whichever thread sees it first). */
+    /** Replaces a full model by a fresh one (once, whichever thread sees it first) and forgets the query tiles of the old
+     * one: the worker threads build them again from the fresh model, the server thread sees them as not ready. */
     HydroModel renew(HydroModel full) {
         synchronized (this) {
-            if (model == full) { model = full.fresh(); builds.set(0); }
+            if (model == full) { model = full.fresh(); builds.set(0); tiles.clear(); }
             return model;
         }
     }
@@ -200,6 +231,55 @@ public final class HydroField {
         return best;
     }
 
+    /** The mouth of a ponor's swallow hole (Landforms.Ponor with its bottom at px, pz) as the drainage model sees it:
+     * {x, z, width of the stream there (0: a dry doline)}, or null when the model has no ponor there - the lattice node on
+     * the bottom is no pit (a doline on a valley floor steeper than its depth), or the pit lies in a bigger basin. A hole
+     * cut regardless let a river that runs on through the doline drain into the karst for ever (code review 30.11). The
+     * mouth lies where the stream ends (the meanders of its channel move the end a few blocks off the node). */
+    public double[] ponorHole(int px, int pz) {
+        long node = HydroModel.nodeAt(px, pz), pit = model.terminal(node);
+        if (pit != node || model.x(pit) != px || model.z(pit) != pz) return null;
+        HydroModel.Group g = model.group(pit);
+        if (!g.ponor || g.deepest != pit) return null;
+        double best = PONOR_REACH, bx = px + 0.5, bz = pz + 0.5, width = 0;
+        for (HydroReach r : reachesIn(px - 48, pz - 48, px + 48, pz + 48)) {
+            if (!r.wet || r.to != pit) continue;
+            double[] e = r.pointAt(r.length);
+            double d = Math.hypot(e[0] - (px + 0.5), e[1] - (pz + 0.5));
+            if (d < best) { best = d; bx = e[0]; bz = e[1]; width = r.width(r.length); }
+        }
+        return new double[]{bx, bz, width};
+    }
+    /** Whether (x, z) is open sea (an ocean node of the lattice, sea floor deep enough for the canyons and guyots, no dry
+     * bowl): told without evaluating the column, whose sea floor builds the canyons of the area. The ground's tile must be
+     * built (ready). */
+    public boolean seaColumn(int x, int z) {
+        return model.ocean(HydroModel.nodeAt(x, z)) && model.terrain.at(x, z) < HydroModel.SEA_LEVEL - SeaCanyons.FADE_NONE && !model.inputs.seaFree(x, z);
+    }
+    /** Farthest a stream's end may lie from a ponor's bottom node and still pour into its swallow hole. */
+    public static final double PONOR_REACH = 8;
+    /** The spring pools round a chunk (springsIn over the chunk and 24 blocks round it: their flooded passages reach that
+     * far), memoized by chunk in a direct-mapped table: every noise fill of the chunk asks, and so does every height query
+     * of a column there (structure starts, /locate - code review 30.11). A pure memo. */
+    public java.util.List<double[]> springsNearChunk(int cx0, int cz0) {
+        int slot = ((cx0 >> 4) & 31) | ((cz0 >> 4) & 31) << 5;
+        ChunkSprings e = chunkSprings.getOpaque(slot);
+        if (e != null && e.cx == cx0 && e.cz == cz0) return e.list;
+        java.util.List<double[]> list = java.util.List.copyOf(springsIn(cx0 - 24, cz0 - 24, cx0 + 39, cz0 + 39));
+        chunkSprings.setOpaque(slot, new ChunkSprings(cx0, cz0, list));
+        return list;
+    }
+    private record ChunkSprings(int cx, int cz, java.util.List<double[]> list) { }
+    private final java.util.concurrent.atomic.AtomicReferenceArray<ChunkSprings> chunkSprings = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << 10);
+    /** Karst springs whose pools lie within the box: {centre x, centre z, radius, water level, direction x, z} each. */
+    public java.util.List<double[]> springsIn(int x0, int z0, int x1, int z1) {
+        java.util.List<double[]> out = new java.util.ArrayList<>();
+        for (HydroReach r : reachesIn(x0 - 8, z0 - 8, x1 + 8, z1 + 8)) {
+            double[] sp = r.resurgence(model);
+            if (sp != null && sp[0] + sp[2] >= x0 && sp[0] - sp[2] <= x1 && sp[1] + sp[2] >= z0 && sp[1] - sp[2] <= z1) out.add(sp);
+        }
+        return out;
+    }
     /** Reaches whose influence box meets a block box (debug and audits). */
     public java.util.List<HydroReach> reachesIn(int x0, int z0, int x1, int z1) {
         java.util.LinkedHashSet<HydroReach> out = new java.util.LinkedHashSet<>();
@@ -308,14 +388,14 @@ public final class HydroField {
     }
     private static void copy(Column a, Column b) {
         b.base = a.base; b.terrain = a.terrain; b.water = a.water; b.kind = a.kind; b.channelDistance = a.channelDistance; b.wetDistance = a.wetDistance; b.width = a.width;
-        b.hold = a.hold; b.nearWater = a.nearWater; b.seaFree = a.seaFree;
+        b.hold = a.hold; b.nearWater = a.nearWater; b.seaFree = a.seaFree; b.playa = a.playa;
     }
 
     private void evaluate(int x, int z, Column out, Scratch scratch) {
         HydroModel model = this.model;
         double h0 = model.terrain.at(x, z);
         out.base = h0; out.terrain = h0; out.water = HydroModel.NO_WATER; out.kind = NONE; out.channelDistance = Double.POSITIVE_INFINITY;
-        out.wetDistance = Double.POSITIVE_INFINITY; out.width = 0; out.nearWater = HydroModel.NO_WATER;
+        out.wetDistance = Double.POSITIVE_INFINITY; out.width = 0; out.nearWater = HydroModel.NO_WATER; out.playa = HydroModel.NO_WATER;
         out.seaFree = model.inputs.seaFree(x, z);
         Tile t = tile(x, z);
         double[] tmp = scratch.tmp, pr = scratch.pr, ev = scratch.ev;
@@ -444,6 +524,15 @@ public final class HydroField {
         // MOUTH_FADE blocks below the sea surface: a submerged mouth bar instead of a canal.
         if (owned && ownerWet && water != HydroModel.NO_WATER && water <= HydroModel.SEA_WATER && h0 < HydroModel.SEA_LEVEL && terrain < h0)
             terrain = h0 - (h0 - terrain) * HydroClimate.smooth(HydroModel.SEA_LEVEL - MOUTH_FADE, HydroModel.SEA_LEVEL, h0);
+        // Lake shores drawn into the valleys of their slopes (HydroShore): the lake's water was filled over this cut ground,
+        // so every column of the shore is lowered by the same cut - the water stands on it, the dry slopes beside the coves
+        // come down to it. A river's own channel keeps its bed (the cut keeps away from rivers anyway).
+        if (!(owned && ownerWet)) for (HydroModel.Group g : t.lakes) {
+            HydroShore sh = g.mask.shore;
+            if (sh == null) continue;
+            double cut = sh.incision(x, z, h0);
+            if (cut > 0) terrain = Math.min(terrain, h0 - cut);
+        }
         // Closed pockets below a held channel's water are ponds at that level (HydroReach.pocketLevel).
         if (!owned) for (int q = 0; q < count; q++) {
             int level = found[q].pocketLevel(model, x, z);
@@ -473,6 +562,21 @@ public final class HydroField {
                 break;
             }
         }
+        // Karst springs (HydroReach.resurgence): the head of a stream in the karst rises from a deep round pool at the
+        // stream's own level; the flooded passage at its bottom is cut by the noise fill (HydroAquifer).
+        for (int q = 0; q < count; q++) {
+            double[] sp = found[q].resurgence(model);
+            if (sp == null) continue;
+            double d = Math.hypot(x + 0.5 - sp[0], z + 0.5 - sp[1]);
+            if (d >= sp[2]) continue;
+            double u = d / sp[2], bed = sp[3] - HydroReach.SPRING_RIM - (HydroReach.SPRING_CENTRE - HydroReach.SPRING_RIM) * (1 - u * u);
+            terrain = Math.min(terrain, bed);
+            // A dry hollow running into the spring pool is under its water: a pool column, not a dry bed with water in it
+            // (audit 01.12 M-2).
+            if (water == HydroModel.NO_WATER || water < sp[3]) { water = (int) sp[3]; hold = water; kind = owned && ownerWet ? kind : POOL; }
+            out.wetDistance = 0; out.nearWater = (int) sp[3];
+            break;
+        }
         // Exact (chamfer) distance to every nearby lake: no shore shape slips between probes.
         if (out.wetDistance > 0) for (HydroModel.Group g : t.lakes) {
             double dd = g.mask.distance(x, z);
@@ -488,10 +592,23 @@ public final class HydroField {
         // it, Y54): the native fill raised it to Y62 and it ran over its banks into the rift (77 blocks in 15 s at
         // X2826 Z-8328). Its own level stands.
         if (!out.seaFree && water != HydroModel.NO_WATER && water < HydroModel.SEA_WATER && model.inputs.riftShore(x, z)) out.seaFree = true;
+        // Submarine canyons cut the edge of the shelf and the continental slope (SeaCanyons), guyots rise from the abyssal
+        // plain (SeaGuyots): the sea floor only (HydroModel.seaFloor). A canyon lowers the column, a guyot raises it: a min
+        // over both dropped every guyot from the world while the monuments still read the floor with them and stood on a
+        // pedestal over the real floor (audit 01.12 K-1, seed 2882621773566059 X-4782 Z-3424: plateau Y24, field Y-31).
+        if (h0 < HydroModel.SEA_LEVEL - SeaCanyons.FADE_NONE && !out.seaFree) {
+            double floor = model.seaFloor(x, z, h0);
+            terrain = floor > h0 ? floor : Math.min(terrain, floor);
+        }
         out.terrain = terrain;
         out.water = water;
         out.kind = kind;
         out.hold = hold;
+        // The salt flat of a dry basin: its floor up to the flood level, where no river or pool holds water.
+        if (water == HydroModel.NO_WATER) for (HydroModel.Group g : t.pans) {
+            HydroLakes.Mask p = g.playa;
+            if (p != null && p.contains(x, z)) { out.playa = p.level; break; }
+        }
     }
 
 

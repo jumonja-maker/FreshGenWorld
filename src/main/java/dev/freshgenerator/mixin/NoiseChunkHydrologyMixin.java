@@ -34,8 +34,12 @@ abstract class NoiseChunkHydrologyMixin {
     private void freshgenerator$surfaceWater(RandomState state, Beardifier beard, NoiseGeneratorSettings settings,
                                              Aquifer.FluidPicker picker, Blender blender, DensityVolume volume, CallbackInfo callback) {
         HydroField field = HydrologyDensity.field(state, settings);
-        if (field != null) aquifer = new HydroAquifer(aquifer, field, dev.freshgenerator.landform.LandformDensity.world(state, settings),
-                dev.freshgenerator.landform.CaveRoomDensity.model(state, settings), settings.noiseSettings().minY() + 10);
+        if (field != null) {
+            var landforms = dev.freshgenerator.landform.LandformDensity.world(state, settings);
+            aquifer = new HydroAquifer(aquifer, field, landforms, dev.freshgenerator.landform.CaveRoomDensity.model(state, settings),
+                    settings.noiseSettings().minY() + 10, dev.freshgenerator.underground.UnderLayers.of(state.seed(), landforms))
+                    .halls(dev.freshgenerator.landform.CaveHallDensity.model(state, settings));
+        }
     }
 
     @WrapOperation(method = "<init>", at = @At(value = "INVOKE", ordinal = 0,

@@ -39,19 +39,21 @@ class KarstCaveTest {
         var before = new TreeMap<>(WorldgenCatalog.compileTerrain(new VanillaAssets()));
         SurfaceOnlyCompiler.apply(before); LandscapeTerrainCompiler.apply(before); LandscapeBiomeCompiler.apply(before);
         LandscapeSurfaceCompiler.apply(before); TerrainRealismCompiler.apply(before); BiomeReliefCompiler.apply(before); ClimateNicheCompiler.apply(before);
-        TerrainRepairCompiler.apply(before); HighlandClimateCompiler.apply(before); SnowMassifCompiler.apply(before); SnowLandsCompiler.apply(before); MountainRangeCompiler.apply(before); DesertCompiler.applyRelief(before); ReliefShapeCompiler.apply(before); OceanFloorCompiler.apply(before); OceanStructureCompiler.apply(before, new VanillaAssets()); VillageStructureCompiler.apply(before, new VanillaAssets()); VolcanicVentCompiler.apply(before); DryLandCompiler.apply(before); LandformCompiler.apply(before); ClimateShapeCompiler.apply(before); DesertCompiler.applyClimate(before); EcotoneBorderCompiler.apply(before); HydrologyCompiler.apply(before); DeepWorldCompiler.apply(before, new VanillaAssets()); DefaultWorldCompiler.apply(before);
+        TerrainRepairCompiler.apply(before); HighlandClimateCompiler.apply(before); SnowMassifCompiler.apply(before); SnowLandsCompiler.apply(before); MountainRangeCompiler.apply(before); DesertCompiler.applyRelief(before); ReliefShapeCompiler.apply(before); OceanFloorCompiler.apply(before); OceanStructureCompiler.apply(before, new VanillaAssets()); VillageStructureCompiler.apply(before, new VanillaAssets()); VolcanicVentCompiler.apply(before); DryLandCompiler.apply(before); LandformCompiler.apply(before); ClimateShapeCompiler.apply(before); DesertCompiler.applyClimate(before); EcotoneBorderCompiler.apply(before); HydrologyCompiler.apply(before); DeepWorldCompiler.apply(before, new VanillaAssets()); UndergroundCompiler.apply(before, new VanillaAssets()); LandBiomeCompiler.apply(before, new VanillaAssets()); DefaultWorldCompiler.apply(before);
         var changed = new TreeSet<String>();
         before.forEach((k, val) -> { if (!val.equals(pack.get(k))) changed.add(k); });
-        // The speleo layer adds the debug label of the chamber density to the noise settings (the aquifer finds the
-        // chamber model through it: dry domes) - nothing else of the settings changes.
+        // The speleo layer adds the debug labels of the chamber density and of the halls of the cave biomes to the noise
+        // settings (the aquifer finds the chamber model through it: dry domes; the cave biomes find the halls) - nothing
+        // else of the settings changes.
         var expected = new TreeSet<>(KarstCaveCompiler.REPLACED);
         expected.add(SurfaceOnlyCompiler.SETTINGS);
         assertEquals(expected, changed);
         var settings = pack.get(SurfaceOnlyCompiler.SETTINGS).deepCopy().getAsJsonObject();
         var debug = settings.getAsJsonArray("debug_functions");
         for (int i = debug.size() - 1; i >= 0; i--)
-            if (debug.get(i).getAsJsonObject().get("label").getAsString().equals(SpeleoCaveCompiler.ROOM_LABEL)) debug.remove(i);
-        assertEquals(before.get(SurfaceOnlyCompiler.SETTINGS), settings, "only the chamber label is added to the settings");
+            if (debug.get(i).getAsJsonObject().get("label").getAsString().equals(SpeleoCaveCompiler.ROOM_LABEL)
+                    || debug.get(i).getAsJsonObject().get("label").getAsString().equals(SpeleoCaveCompiler.HALL_LABEL)) debug.remove(i);
+        assertEquals(before.get(SurfaceOnlyCompiler.SETTINGS), settings, "only the chamber and hall labels are added to the settings");
         for (String k : pack.keySet()) if (!before.containsKey(k)) assertTrue(k.contains("/highlands_v2/karst/"), k);
         assertFalse(pack.keySet().stream().anyMatch(k -> k.contains("/cave_network/")), "Old network is not installed");
         assertEquals("minecraft:beardifier", pack.get(SurfaceOnlyCompiler.FINAL_DENSITY).getAsJsonObject().getAsJsonObject("right").get("type").getAsString());
@@ -252,11 +254,16 @@ class KarstCaveTest {
         }
         var o = n.getAsJsonObject(); String t = o.get("type").getAsString();
         switch (t) {
-            case "minecraft:cache", "minecraft:interpolated", "freshgenerator:lattice": return eval(o.get("input"), v);
+            case "minecraft:cache", "minecraft:interpolated": return eval(o.get("input"), v);
+            case "freshgenerator:lattice": {
+                double value = eval(o.get("input"), v);
+                return o.has("level") ? value > o.get("level").getAsDouble() ? 4096 : -4096 : value;
+            }
             // Layers of 26.11 over the terrain and caves: no landform, dune or great chamber at a test point.
             case "freshgenerator:landforms": return eval(o.get("height"), v);
             case "freshgenerator:dunes": return 0;
             case "freshgenerator:cave_rooms": return "shell".equals(o.get("output").getAsString()) ? 0 : 2;
+            case "freshgenerator:cave_halls": return 2;
             case "minecraft:sqrt": return Math.sqrt(Math.max(0, eval(o.get("input"), v)));
             case "minecraft:abs": return Math.abs(eval(o.get("input"), v));
             case "minecraft:lerp": { double a = eval(o.get("alpha"), v), f = eval(o.get("first"), v); return f + a * (eval(o.get("second"), v) - f); }

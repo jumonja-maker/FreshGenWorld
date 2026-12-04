@@ -5,7 +5,7 @@ package dev.freshgenerator.core;
  * <ul>
  * <li><b>Wind.</b> One prevailing direction per world (from the seed): crests run across it, as in the transverse and
  * barchanoid dune fields of the Sahara, Namib or Rub' al Khali (Bagnold 1941; Lancaster 1995).</li>
- * <li><b>Profile.</b> Asymmetric: a long gentle windward (stoss) slope up to the crest at 72% of the spacing and a
+ * <li><b>Profile.</b> Asymmetric: a long gentle windward (stoss) slope up to the crest at 60% of the spacing and a
  * short steep slip face beyond it (the lee side stands near the angle of repose of dry sand, ~32 degrees).</li>
  * <li><b>Plan.</b> A two-scale warp of the across-wind coordinate bends crests, joins and splits them (Y-junctions,
  * terminations); crest height changes along the crest, and where it drops low the ridge breaks into separate

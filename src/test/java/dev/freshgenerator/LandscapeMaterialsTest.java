@@ -142,6 +142,9 @@ class LandscapeMaterialsTest {
   // elsewhere, and under water it covers only submarine volcanoes (the rule decides, no deep-water guard).
   for(int k=0;k<2;k++)assertEquals("freshgenerator:landform_surface",current.getAsJsonArray("sequence").get(k).getAsJsonObject()
     .getAsJsonObject("then_run").get("type").getAsString());
+  // 03.12: the ground profiles of the land biomes of the mod (LandBiomeCompiler) follow them; set aside like the rest.
+  assertTrue(current.getAsJsonArray("sequence").get(2).toString().contains("freshgenerator:cold_steppe"));
+  current.getAsJsonArray("sequence").remove(2);
   JsonObject floor=current.getAsJsonArray("sequence").get(2).getAsJsonObject();
   assertEquals("minecraft:on_floor",floor.get("if_true").getAsString());
   JsonObject wooded=floor.getAsJsonObject("then_run").getAsJsonArray("sequence").get(0).getAsJsonObject();

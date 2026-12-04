@@ -2,19 +2,31 @@ package dev.freshgenerator.core.road;
 
 import java.util.List;
 
-/** A planned road: its centre line every block, the half width and paint density along it (gaps are density 0), and
- * its bridges. Immutable; drawn per chunk from the same plan, so a road is continuous over chunk borders. */
+/** A planned road: its centre line every block, the half width and paint density along it (gaps are density 0), the
+ * ground class of each point (by the water, on a slope: the painter's mix of native blocks) and its bridges. Immutable;
+ * drawn per chunk from the same plan, so a road is continuous over chunk borders. */
 public final class RoadLine {
+    /** Ground classes of a point (bits of {@link #surface}): within a few blocks of river or lake water, on a slope. */
+    public static final int WET = 1, STEEP = 2;
+    /** Distance of a column from the centre line up to which it is the axis of the path: painted without holes where its
+     * stretch is painted (code audit 01.12: white-noise holes on the axis read as a dashed line, and trees grew in them;
+     * the holes went to the edges). */
+    public static final double AXIS = 0.71;
+    /** The lowest paint level of a stretch: an axis column of a painted stretch is always painted, the fades into a gap
+     * keep their share. */
+    static final double FULL = 0.75;
     public final long id;
     public final double[] x, z;
     public final float[] half, density;
+    /** Ground class of each point (WET, STEEP bits). */
+    public final byte[] surface;
     public final List<Bridge> bridges;
     public final int minX, minZ, maxX, maxZ;
     /** Straight distance between the ends and the largest grade over 16 blocks (statistics, audits). */
     public final double span, maxGrade;
 
-    RoadLine(long id, double[] x, double[] z, float[] half, float[] density, List<Bridge> bridges, double span, double maxGrade) {
-        this.id = id; this.x = x; this.z = z; this.half = half; this.density = density; this.bridges = List.copyOf(bridges);
+    RoadLine(long id, double[] x, double[] z, float[] half, float[] density, byte[] surface, List<Bridge> bridges, double span, double maxGrade) {
+        this.id = id; this.x = x; this.z = z; this.half = half; this.density = density; this.surface = surface; this.bridges = List.copyOf(bridges);
         this.span = span; this.maxGrade = maxGrade;
         int x0 = Integer.MAX_VALUE, z0 = Integer.MAX_VALUE, x1 = Integer.MIN_VALUE, z1 = Integer.MIN_VALUE;
         for (int i = 0; i < x.length; i++) {
@@ -48,8 +60,19 @@ public final class RoadLine {
     public int painted() { int n = 0; for (float d : density) if (d > 0) n++; return n; }
 
     public interface ColumnSink {
-        /** A column the road covers: the chance of a path block there (0..1) and the nearest centre point. */
-        void column(int x, int z, double chance, int point);
+        /** A column the road covers: the chance of a path block there (0..1), the nearest centre point and the distance
+         * of the column's centre from it (blocks; up to AXIS it is the axis of the path). */
+        void column(int x, int z, double chance, int point, double distance);
+    }
+
+    /** Chance of a path block in a column at a distance from the centre line, by the half width and paint density of the
+     * nearest point: the axis has no holes in a painted stretch, the band inside the half width a few, the fringe half. */
+    public static double chance(double distance, double half, double density) {
+        if (density <= 0) return 0;
+        if (distance <= AXIS) return Math.min(1, density / FULL);
+        if (distance <= half) return 0.9 * density;
+        if (distance <= half + 0.5) return 0.45 * density;
+        return 0;
     }
 
     /** The columns of a 16x16 chunk (min corner x0, z0) the road covers, bridge footprints excluded. */
@@ -75,13 +98,11 @@ public final class RoadLine {
         for (int k = 0; k < 256; k++) {
             if (best[k] == Float.POSITIVE_INFINITY) continue;
             int i = near[k], cx = x0 + (k & 15), cz = z0 + (k >> 4);
-            double h = half[i], d = best[k];
-            double chance = d <= h ? 0.93 : d <= h + 0.5 ? 0.5 : 0;
-            chance *= density[i];
+            double chance = chance(best[k], half[i], density[i]);
             if (chance <= 0) continue;
             boolean onBridge = false;
             for (Bridge b : bridges) if (b.contains(cx, cz)) { onBridge = true; break; }
-            if (!onBridge) out.column(cx, cz, chance, i);
+            if (!onBridge) out.column(cx, cz, chance, i, best[k]);
         }
     }
 }

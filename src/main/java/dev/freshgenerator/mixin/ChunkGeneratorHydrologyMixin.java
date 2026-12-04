@@ -27,7 +27,8 @@ abstract class ChunkGeneratorHydrologyMixin {
             if (field != null) resolver = HydroBiomes.wrap(resolver, field, generator.getBiomeSource(),
                     net.minecraft.core.QuartPos.fromBlock(chunk.getMinY() + chunk.getHeight() - 1),
                     dev.freshgenerator.landform.IslandBiomes.of(state, generator.generatorSettings().value(), generator.getBiomeSource()),
-                    dev.freshgenerator.hydrology.CoastBiomes.of(state, generator.generatorSettings().value(), generator.getBiomeSource(), field));
+                    dev.freshgenerator.hydrology.CoastBiomes.of(state, generator.generatorSettings().value(), generator.getBiomeSource(), field),
+                    dev.freshgenerator.underground.CaveBiomes.of(state, generator.generatorSettings().value(), generator.getBiomeSource(), field));
         }
         original.call(chunk, resolver);
     }

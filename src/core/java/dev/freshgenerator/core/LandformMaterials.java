@@ -4,12 +4,14 @@ import java.util.List;
 
 /** Ground cover of the rare landforms ({@link Landforms}): volcanic rock on the upper cones, lava flows radiating down
  * the flanks (fresh, dark and glowing on active volcanoes, with a burnt strip of ash beside them), scoria cones, ash,
- * basalt and glowing vents on seamounts, the breccia, melt and ejecta of fresh impact craters, and talus on the floor of
- * rifts. Lower volcano slopes and old crater floors keep the biome's own soil (forests climb the lower flanks; old crater
- * floors are sediment). */
+ * basalt and glowing vents on seamounts, the breccia, melt and ejecta of fresh impact craters, talus on the floor of
+ * gorges, bare rock on the fault scarps of grabens, and the rock of fissures - basalt in a lava field, sandstone or the
+ * clay bands of badlands on a dry plateau. Lower volcano slopes, old crater floors and graben floors keep the biome's own
+ * soil (forests climb the lower flanks; old crater floors and graben floors are sediment). */
 public final class LandformMaterials {
     private LandformMaterials() { }
-    public enum Cover { NATIVE, BASALT, SMOOTH_BASALT, BLACKSTONE, TUFF, ANDESITE, GRAVEL, COARSE_DIRT, MAGMA, OBSIDIAN, STONE, OXIDIZED }
+    public enum Cover { NATIVE, BASALT, SMOOTH_BASALT, BLACKSTONE, TUFF, ANDESITE, GRAVEL, COARSE_DIRT, MAGMA, OBSIDIAN, STONE, OXIDIZED,
+        SANDSTONE, SMOOTH_SANDSTONE, RED_SANDSTONE, /** the clay band of the badlands at the block's height */ BAND }
 
     /** Cover at (x, y, z); top = the floor block (else the few blocks under it); wet = under water (only seamounts and
      * the drowned flanks of volcanic islands take a cover there). */
@@ -20,7 +22,11 @@ public final class LandformMaterials {
             if (o instanceof Landforms.Volcano v) c = wet && !v.ocean ? Cover.NATIVE : wet ? submarine(v, x, z, top, seed, patch) : volcano(v, x, y, z, top, seed, patch);
             else if (wet) c = Cover.NATIVE;
             else if (o instanceof Landforms.Crater k) c = crater(k, x, z, top, seed, patch);
-            else if (o instanceof Landforms.Rift r) c = rift(r, x, y, z, top, seed, patch);
+            else if (o instanceof Landforms.Rift r) c = switch (r.kind) {
+                case GORGE -> rift(r, x, y, z, top, seed, patch);
+                case GRABEN -> graben(r, x, y, z, top, patch);
+                case FISSURE -> lavaField(r, x, z, top, patch);
+            };
             else c = Cover.NATIVE;
             if (c != Cover.NATIVE) best = c;
         }
@@ -256,17 +262,81 @@ public final class LandformMaterials {
         return Cover.NATIVE;
     }
 
-    /** The floor of a rift: talus of fallen blocks (gravel, stone, andesite, coarse soil) in patches and fans; the benches
+    /** The floor of a gorge: talus of fallen blocks (gravel, stone, andesite, coarse soil) in patches and fans; the benches
      * and the upper scree keep bare rock and the soil of their ground. Its walls take the cliff rock of the native rules. */
     static Cover rift(Landforms.Rift rf, int x, int y, int z, boolean top, long seed, GradientNoise patch) {
         double[] n = new double[3];
-        if (!rf.nearest(x, z, n) || n[0] > rf.half(n[1], n[2])) return Cover.NATIVE;
+        if (!rf.nearest(x, z, n) || rf.edgeAt(n[0] * n[2], n[1]) > 0) return Cover.NATIVE;
         double mid = patch.value(x / 9.0 + 3.1, z / 9.0 - 8.2), fine = patch.value(x / 3.2 - 6.6, z / 3.2 + 2.9);
         double floor = Math.max(Landforms.RIFT_FLOOR_MIN, rf.floorAt(n[1]) + rf.relief(n[1]));
         // High on the wall (a bench, the top of a slide): rock and the native ground of the bench.
         if (y > floor + 14) return !top ? Cover.STONE : mid > 0.15 ? Cover.NATIVE : fine > 0 ? Cover.STONE : Cover.ANDESITE;
         if (!top) return mid > -0.2 ? Cover.STONE : Cover.ANDESITE;
         return mid > 0.22 ? Cover.GRAVEL : fine > 0.25 ? Cover.STONE : fine < -0.25 ? Cover.ANDESITE : mid < -0.3 ? Cover.COARSE_DIRT : fine > 0 ? Cover.TUFF : Cover.GRAVEL;
+    }
+
+    /** The fault scarps of a graben: bare rock in beds a few blocks thick (andesite, stone, tuff) on the steep face, talus
+     * (gravel, andesite, coarse soil) in fans at its foot. The benches between the scarps and the floor keep their soil. */
+    static Cover graben(Landforms.Rift rf, int x, int y, int z, boolean top, GradientNoise patch) {
+        double[] n = new double[3];
+        if (!rf.nearest(x, z, n)) return Cover.NATIVE;
+        double[] sc = rf.scarp(n[0] * n[2], n[1]);
+        if (sc == null) return Cover.NATIVE;
+        double mid = patch.value(x / 11.0 - 4.4, z / 11.0 + 6.1), fine = patch.value(x / 3.4 + 9.2, z / 3.4 - 1.7);
+        double rel = sc[0] + 0.12 * mid;
+        // The face: from just above the brink to the foot.
+        if (rel > -0.55 && rel < 0.42) {
+            int bed = Math.floorMod((int) Math.floor((y + 3 * mid + 1.5 * fine) / 4.0), 5);
+            if (top && fine > 0.42 && bed != 2) return Cover.GRAVEL;
+            return bed == 0 || bed == 3 ? Cover.ANDESITE : bed == 2 ? Cover.TUFF : Cover.STONE;
+        }
+        // The talus apron below the face: fans of debris, wider where the scarp is higher.
+        if (top && rel >= 0.42 && rel < 0.42 + Math.min(1.4, sc[1] / 14.0) * (0.6 + 0.5 * mid))
+            return fine > 0.2 ? Cover.GRAVEL : fine < -0.3 ? Cover.COARSE_DIRT : Cover.ANDESITE;
+        return Cover.NATIVE;
+    }
+
+    /** The lava field round a fissure of a volcanic province: an old lava plain in a band 18-45 blocks wide each side of
+     * its cracks with a ragged edge - sheets of basalt and smooth basalt, blackstone, scoria - its soil and plants taking
+     * it in patches, more toward its edge (the moss-grown lava of Thingvellir). A fissure of a dry plateau keeps the
+     * plateau's own ground. */
+    static Cover lavaField(Landforms.Rift rf, int x, int z, boolean top, GradientNoise patch) {
+        if (!rf.volcanic) return Cover.NATIVE;
+        double e = rf.crackEdge(x + 0.5, z + 0.5);
+        if (e > 52) return Cover.NATIVE;
+        double big = patch.value(x / 47.0 + 5.5, z / 47.0 - 9.9), mid = patch.value(x / 13.0 + 1.3, z / 13.0 + 8.8), fine = patch.value(x / 3.6 - 2.2, z / 3.6 - 4.4);
+        double band = 31 + 14 * big + 6 * mid;
+        if (e > band) return Cover.NATIVE;
+        // Soil and plants: patches growing toward the band's edge.
+        if (mid + 0.35 * big + 0.8 * Landforms.smooth(0.35 * band, band, e) > 0.45 + 0.2 * fine) return Cover.NATIVE;
+        if (!top) return Cover.BASALT;
+        return fine > 0.3 ? Cover.SMOOTH_BASALT : mid > 0.15 ? Cover.BLACKSTONE : fine < -0.35 ? Cover.TUFF : fine < -0.1 ? Cover.COARSE_DIRT : Cover.BASALT;
+    }
+
+    /** Biome classes of the rock of a crack: the clay bands of badlands, the sandstone of deserts, other ground. */
+    public static final int CRACK_OTHER = 0, CRACK_DESERT = 1, CRACK_BADLANDS = 2;
+    /** The rock lining the walls of a crack (its sides from its floor up to a block under the ground, LandformSurfaceRule):
+     * the columnar basalt of a lava field (smooth basalt and blackstone in beds), the clay bands of badlands, the sandstone
+     * of a dry plateau. None (NATIVE) for the cracks at the ends of a gorge: those are shallow, in the rock of their gorge.
+     * Neither basalt, sandstone nor terracotta is rock the springs of the game or of the wet caves set into. */
+    public static Cover crackWall(Landforms.Rift rf, int x, int y, int z, int biome, GradientNoise patch) {
+        if (rf.kind != Landforms.RiftKind.FISSURE) return Cover.NATIVE;
+        double mid = patch.value(x / 9.0 - 2.7, z / 9.0 + 5.5);
+        int bed = Math.floorMod((int) Math.floor((y + 2.5 * mid) / 3.0), 7);
+        if (rf.volcanic) return bed == 2 ? Cover.SMOOTH_BASALT : bed == 5 && mid > -0.1 ? Cover.BLACKSTONE : Cover.BASALT;
+        if (biome == CRACK_BADLANDS) return Cover.BAND;
+        return bed == 1 || bed == 4 ? Cover.SMOOTH_SANDSTONE : Cover.SANDSTONE;
+    }
+    /** The floor of a crack (top: the floor block, else the blocks under it): rubble of its walls - basalt, scoria and
+     * tuff in a lava field, sandstone or clay in the dry country, stone and coarse soil in the cracks at the ends of a
+     * gorge. No sand or gravel: a cave may run under the floor. */
+    public static Cover crackFloor(Landforms.Rift rf, int x, int y, int z, boolean top, int biome, GradientNoise patch) {
+        double mid = patch.value(x / 7.0 + 13.3, z / 7.0 - 2.1), fine = patch.value(x / 2.9 - 8.8, z / 2.9 + 3.6);
+        if (rf.kind != Landforms.RiftKind.FISSURE) return !top ? Cover.STONE : fine > 0.25 ? Cover.STONE : mid > 0.2 ? Cover.ANDESITE : Cover.COARSE_DIRT;
+        if (rf.volcanic) return !top ? Cover.BASALT : fine > 0.3 ? Cover.TUFF : mid > 0.15 ? Cover.BLACKSTONE : fine < -0.3 ? Cover.COARSE_DIRT : Cover.BASALT;
+        if (biome == CRACK_BADLANDS) return !top || fine < 0.2 ? Cover.BAND : mid > 0 ? Cover.RED_SANDSTONE : Cover.COARSE_DIRT;
+        if (biome == CRACK_DESERT) return !top ? Cover.SANDSTONE : fine > 0.25 ? Cover.SMOOTH_SANDSTONE : Cover.SANDSTONE;
+        return !top ? Cover.SANDSTONE : fine > 0.3 ? Cover.STONE : mid > 0.1 ? Cover.COARSE_DIRT : Cover.SANDSTONE;
     }
 
     /** Share of trees left standing at (x, z): fresh impact craters burn and fell the forest (0 inside the crater and
@@ -347,7 +417,16 @@ public final class LandformMaterials {
                 double u = Math.hypot(x - k.x, z - k.z) / k.radius;
                 if (k.age == Landforms.Age.FRESH ? u < 1.5 : k.age == Landforms.Age.OLD && u > 0.6 && u < 1.15) return true;
             } else if (o instanceof Landforms.Rift rf) {
-                if (rf.nearest(x, z, n) && n[0] < rf.half(n[1], n[2]) + 14) return true;
+                // A gorge and its brink; the cracks of a fissure (or at the ends of a gorge) and their rims, along all
+                // their length - also where the water keeps them shut; the scarps of a graben (its floor is fine land).
+                if (rf.edge(x, z) < 14 || rf.crackEdge(x + 0.5, z + 0.5) < 8) return true;
+                if (rf.kind == Landforms.RiftKind.GRABEN && rf.nearest(x, z, n)) {
+                    double[] sc = rf.scarp(n[0] * n[2], n[1]);
+                    if (sc != null && Math.abs(sc[0]) * sc[2] < 0.5 * sc[2] + 8) return true;
+                }
+            } else if (o instanceof Landforms.Ponor p) {
+                // A ponor's doline and a margin round it: no house stands over a swallow hole.
+                if (Math.hypot(x - p.x, z - p.z) < p.radius * 2) return true;
             }
         }
         return false;
@@ -372,12 +451,16 @@ public final class LandformMaterials {
         return 0.4;
     }
 
-    /** Whether the native eroded-badlands pillar is left out at (x, z): in and beside a rift, in the bowl of an impact
-     * crater (not an ancient one: it is only a low ring), in a summit crater and in a caldera. The pillars rise to an
-     * absolute height and are filled down to the ground: in a deep bowl they stood as fins from its floor. */
+    /** Whether the native eroded-badlands pillar is left out at (x, z): in and beside a gorge or a crack, in a graben, in
+     * the bowl of an impact crater (not an ancient one: it is only a low ring), in a summit crater and in a caldera. The
+     * pillars rise to an absolute height and are filled down to the ground: in a deep bowl they stood as fins from its
+     * floor, in a crack as a plug of clay. */
     public static boolean noPillar(List<Object> sites, int x, int z) {
         if (Landforms.nearRift(sites, x, z, 3)) return true;
+        double[] n = new double[3];
         for (Object o : sites) {
+            if (o instanceof Landforms.Rift rf && rf.kind == Landforms.RiftKind.GRABEN && rf.nearest(x, z, n)
+                    && Math.abs(n[0] * n[2]) < rf.faults.half() && rf.grabenDrop(n[0] * n[2], n[1]) > 3) return true;
             if (o instanceof Landforms.Crater k) {
                 if (k.age != Landforms.Age.ANCIENT && Math.hypot(x - k.x, z - k.z) < k.radius * 1.15) return true;
             } else if (o instanceof Landforms.Volcano v && v.kind != Landforms.Kind.CINDER) {

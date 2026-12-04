@@ -48,7 +48,10 @@ public final class HydroClimate {
         WADI     (0.0,   0.0,  1.5,  0.80, 0.010),
         /** River mouths: a broad low valley opening to the sea instead of a slot cut through the coastal plain
          * (audit 23.11 B-6: a desert stream 4-5 blocks below the plain 150 blocks from the sea). */
-        ESTUARY  (5.0,   1.5,  0.6,  0.12, 0.002);
+        ESTUARY  (5.0,   1.5,  0.6,  0.12, 0.002),
+        /** The gorge below a big waterfall (HydroModel.bigFall): a narrow floor and steep walls the retreating fall cut
+         * into the ground, not the open valley of the slope around it. */
+        GORGE    (0.5,   0.15, 1.5,  1.20, 0.015);
 
         public final double fpAbs, fpW, bank, s1, s2;
         Valley(double fpAbs, double fpW, double bank, double s1, double s2) {

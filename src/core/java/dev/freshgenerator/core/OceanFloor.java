@@ -34,9 +34,15 @@ public final class OceanFloor {
      * C_MUSHROOM stays native). The floor never rises: the cut is native height minus the target, at least 0. Ground
      * above KEEP_LOW (shoals, islands of the input) keeps its height, fully from KEEP_HIGH. */
     public static final double[][] ABYSS = {
-            {-1.0, 36, -700.0}, {-0.94, -6, -437.5}, {-0.86, -20, -37.5}, {-0.7, -22, 0.0}, {-0.55, -16, 60.0},
-            {-0.45, -8, 125.7}, {-0.38, 4, 194.0}, {-0.32, 17, 248.3}, {-0.27, 31, 297.1}, {-0.235, 42, 294.6},
-            {-0.215, 47.5, 227.5}, {-0.19, 52, 180.0}};
+            {-1.0, 36, -700.0}, {-0.94, -6, -437.5}, {-0.86, -20, -37.5}, {-0.7, -22, 0.0}, {-0.53, -18, 50.0},
+            {-0.46, -12.5, 120.0}, {-0.41, -4, 230.0}, {-0.37, 7, 330.0}, {-0.335, 19, 350.0}, {-0.30, 31, 320.0},
+            {-0.275, 38.5, 250.0}, {-0.25, 44, 171.0}, {-0.22, 48, 133.0}, {-0.19, 52, 133.0}};
+    /* The shape of the margin (user request 30.11, docs/underworld-ocean-1.0.md section 8): the continental shelf - a
+     * nearly flat floor 11-25 blocks under the sea - out to its break near C -0.275, the continental slope down to about
+     * C -0.45 (50 blocks of fall), a gentle continental rise and the abyssal plain near Y-20 with its provinces. Before it
+     * fell in one even ramp from the coast to the abyss. The slope of the first build fell 42 blocks over C 0.055 (dY/dC
+     * up to 765): the fine detail of the continentalness made a wall there, 16 blocks over 4 and 34 over 16 (audit 30.11,
+     * seeds 8675309 X355 Z64, 123456789 X2665 Z-996); now the steepest part is 350, the old floor about 300. */
     public static final double KEEP_LOW = 56, KEEP_HIGH = 62;
     /** The coastal floor of 0.8.2 (CoastalRelief: added relief may not drown native dry land) with its sea part lowered.
      * Below native H60 it went on with slope 1 (floor = native - 40: Y8 under the shelf, Y-5 under the native deep

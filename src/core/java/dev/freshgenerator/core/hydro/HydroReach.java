@@ -41,11 +41,11 @@ public final class HydroReach {
         from = to = HydroModel.NONE; wet = false; mainstem = false; end = TERMINAL; px = pz = s = bankCeil = center = bend = new double[0];
         length = w0 = w1 = fp = influence = minX = minZ = maxX = maxZ = bankCeilMin = 0; d0 = d1 = 0; valley = null;
         fpA = fpB = bankA = bankB = s1A = s1B = s2A = s2B = 0;
-        widthSeed = 0; terraced = false; headRun = 0;
+        widthSeed = 0; terraced = false; headRun = 0; big = 0; lipWidth = 0; spread = 1; spreadEnd = 0;
     }
 
     private HydroReach(long from, long to, boolean wet, boolean mainstem, int end, double[] px, double[] pz, double w0, double w1, int d0, int d1,
-                       HydroClimate.Valley valley, HydroClimate.Valley valleyB, BaseTerrain terrain, long seed, boolean spring) {
+                       HydroClimate.Valley valley, HydroClimate.Valley valleyB, BaseTerrain terrain, long seed, boolean spring, int big) {
         this.from = from; this.to = to; this.wet = wet; this.mainstem = mainstem; this.end = end; this.px = px; this.pz = pz;
         this.w0 = w0; this.w1 = w1; this.d0 = d0; this.d1 = d1; this.valley = valley;
         fpA = valley.floodplain(w0); fpB = valleyB.floodplain(w1); bankA = valley.bank; bankB = valleyB.bank;
@@ -57,6 +57,15 @@ public final class HydroReach {
         length = Math.max(1e-6, s[n - 1]);
         headRun = spring ? Math.min(HEAD_RUN, 0.6 * length) : 0;
         widthSeed = HydroModel.hash(seed ^ 0x3D1D7L, HydroModel.ni(from), HydroModel.nj(from));
+        // A big waterfall (HydroModel.bigFall): the river spreads over the cap rock toward the lip. Geometry only (the lip
+        // itself is placed by the water profile, within the spread).
+        this.big = big;
+        if (big > 0) {
+            double lipW = HydroClimate.clamp(w0 * lipSpread(big), LIP_MIN_WIDTH, LIP_MAX), wb = Math.max(w0, w1);
+            lipWidth = lipW;
+            spread = Math.max(1, lipW / (wb * (1 + variation(wb))));
+            spreadEnd = Math.max(Math.min(LIP_MIN, 0.5 * length), Math.min(0.6 * length, length - POOL_ROOM * bigPoolRadius(lipW, big) - 2));
+        } else { lipWidth = 0; spread = 1; spreadEnd = 0; }
         double wmax = maxWidth();
         fp = Math.max(fpA, fpB);
         double reach = valley == HydroClimate.Valley.CANYON && valleyB == HydroClimate.Valley.CANYON ? 40 : HydroClimate.Valley.REACH;
@@ -163,9 +172,18 @@ public final class HydroReach {
         if (end == INTO_SEA) valley = valleyB = HydroClimate.Valley.ESTUARY;
         else if (end == INTO_CHANNEL && m.down(to) == HydroModel.OCEAN_ID) valleyB = HydroClimate.Valley.ESTUARY;
         boolean mainstem = end == INTO_CHANNEL && m.mainDonor(to) == key;
+        // A big waterfall on this reach, and the gorge below one: steep walls instead of the open valley of the slope (the
+        // river runs up to the fall's height below its node level there, HydroModel.gorgeDepth).
+        int big = wet && end == INTO_CHANNEL && m.channel(to) == 2 ? m.bigFall(key) : 0;
+        if (wet && end == INTO_CHANNEL && m.channel(to) == 2) {
+            if (big == 0 && m.gorgeDepth(key) >= GORGE_MIN) valley = HydroClimate.Valley.GORGE;
+            if (big > 0 || m.gorgeDepth(to) >= GORGE_MIN) valleyB = HydroClimate.Valley.GORGE;
+        }
         return new HydroReach(key, to, wet, mainstem, end, px, pz, w0, w1, d0, d1, valley, valleyB, m.terrain, m.seed,
-                wet && m.springHead(key));
+                wet && m.springHead(key), big);
     }
+    /** Depth below the natural node level from which a reach runs in the gorge of a big waterfall (blocks). */
+    static final double GORGE_MIN = 3;
 
     /** Meanders (audit 23.11 B-8: reaches were straight between lattice nodes). A smooth seeded displacement field
      * with a wavelength of ~11 channel widths (Leopold & Wolman 1960) moves the centreline of wide rivers on flat
@@ -246,10 +264,27 @@ public final class HydroReach {
         double t = Math.min(1, Math.max(0, arc / length)), base = w0 + (w1 - w0) * t;
         double amp = variation(base) * HydroClimate.clamp((14 - base) / 8, 0.3, 1) * Math.sin(Math.PI * t);
         double w = Math.max(MIN_ARC_WIDTH, base * (1 + amp * noise1(arc / 18.0)));
+        if (big > 0) w += (lipWidth - w) * spreadAt(arc);
         // A spring starts as a trickle and widens with the water it gathers (audit 28.11: the first section of a stream
         // was 3-4 blocks of water at once).
         return arc < headRun ? HEAD_WIDTH + (w - HEAD_WIDTH) * HydroClimate.smooth(0, headRun, arc) : w;
     }
+    /** Planned big waterfall on this reach (its height, HydroModel.bigFall) or 0. */
+    final int big;
+    /** Width of the curtain of a big waterfall (the channel at its lip), the bound it sets on maxWidth (as a factor of the
+     * widest base width) and the last arc of the full spread (the lip lies at or before it). */
+    final double lipWidth, spread, spreadEnd;
+    /** Weight of the spread over the cap rock: from 0 at the node to 1 over SPREAD_RISE blocks, back to 0 over SPREAD_FADE
+     * blocks past spreadEnd (the plunge pool is wider there anyway); the channel blends to lipWidth by it. */
+    double spreadAt(double arc) {
+        return HydroClimate.smooth(0, SPREAD_RISE, arc) * (1 - HydroClimate.smooth(spreadEnd, spreadEnd + SPREAD_FADE, arc));
+    }
+    /** Width factor of a river over the cap rock above a big waterfall of a given height: wide and shallow on rock it cannot
+     * cut (the Zambezi above the Victoria Falls, the Niagara above the Horseshoe): 2 to 2.6 times its width. */
+    static double lipSpread(int height) { return 2.0 + 0.6 * HydroClimate.smooth(BIG_LOW, 24, height); }
+    /** Plunge pool radius of a big waterfall from the width of its curtain and its height. */
+    static double bigPoolRadius(double lipWidth, int height) { return HydroClimate.clamp(lipWidth / 2 + 2 + height / 6.0, 4, BIG_POOL_R); }
+    static final double LIP_MAX = 22, LIP_MIN_WIDTH = 10, LIP_MIN = 8, SPREAD_RISE = 10, SPREAD_FADE = 8, POOL_ROOM = 2.4, BIG_POOL_R = 15, BIG_LOW = 8;
     /** Width of a spring's water at its very start and the run over which it widens to the stream's own width. Every
      * cell the centreline crosses lies within 0.71 of it; the channel floor (bed + 1.4 u^2 for a 1-deep creek, u =
      * distance / half width) stays under the water there only for a half width of 0.84 and more - at 1.5 a column on
@@ -289,7 +324,7 @@ public final class HydroReach {
     int waterLevel(HydroModel m, double arc) { return wet ? profile(m).waterAt(arc) : HydroModel.NO_WATER; }
     /** Bank ceiling at the start of the reach (the node level may not stand above it: no step at the node). */
     double startCeiling() { return bankCeil[0]; }
-    public double maxWidth() { double w = Math.max(w0, w1); return w * (1 + variation(w)); }
+    public double maxWidth() { double w = Math.max(w0, w1); return w * (1 + variation(w)) * spread; }
     public double[] xs() { return px.clone(); }
     public double[] zs() { return pz.clone(); }
     public int falls(HydroModel m) { return wet ? profile(m).fallArcs.length : 0; }
@@ -299,6 +334,10 @@ public final class HydroReach {
         Profile p = profile(m);
         return p.fallTop[i] - p.poolLevel[i];
     }
+    /** Whether a waterfall is a big one at the head of its gorge (HydroModel.bigFall). */
+    public boolean bigFall(HydroModel m, int i) { Profile p = profile(m); return i < p.big.length && p.big[i]; }
+    /** Width of the curtain of a waterfall (the channel at its lip). */
+    public double fallWidth(HydroModel m, int i) { return width(profile(m).fallArcs[i]); }
 
     // ---------------------------------------------------------------- projection
 
@@ -344,40 +383,56 @@ public final class HydroReach {
         final double[] bed;     // bed height per arc block
         double[] floor;         // smooth valley-floor reference (>= the water 8 blocks upstream)
         double[] ramp;          // continuous water progress (top - drop * terrain-weighted progress)
-        /** Waterfalls: arc of each lip, plunge pool centre/radius/depth and the pool level below it. */
-        final double[] fallArcs, poolX, poolZ, poolR, poolDepth;
+        /** Waterfalls: arc of each lip, plunge pool centre/radius/depth and the pool level below it; the direction of the
+         * stream at the pool (unit vector downstream). */
+        final double[] fallArcs, poolX, poolZ, poolR, poolDepth, poolUx, poolUz;
         final int[] poolLevel, fallTop;
         final int drop;
         /** Highest water block within REF_BACK blocks upstream (the level flowing water from a riffle can reach). */
         double[] hold;
         /** Per kept fall: a knickpoint (capped drop) rather than a cliff in the ground. */
         boolean[] knick = new boolean[0];
-        Profile(int[] water, double[] bed, double[] fallArcs, double[] poolX, double[] poolZ, double[] poolR, double[] poolDepth, int[] poolLevel,
-                int[] fallTop, int drop) {
+        /** Per kept fall: a big waterfall at the head of its gorge (HydroModel.bigFall). */
+        boolean[] big = new boolean[0];
+        Profile(int[] water, double[] bed, double[] fallArcs, double[] poolX, double[] poolZ, double[] poolR, double[] poolDepth,
+                double[] poolUx, double[] poolUz, int[] poolLevel, int[] fallTop, int drop) {
             this.water = water; this.bed = bed; this.fallArcs = fallArcs;
-            this.poolX = poolX; this.poolZ = poolZ; this.poolR = poolR; this.poolDepth = poolDepth; this.poolLevel = poolLevel;
-            this.fallTop = fallTop; this.drop = drop;
+            this.poolX = poolX; this.poolZ = poolZ; this.poolR = poolR; this.poolDepth = poolDepth; this.poolUx = poolUx; this.poolUz = poolUz;
+            this.poolLevel = poolLevel; this.fallTop = fallTop; this.drop = drop;
         }
         Profile withFloor(double[] floor, double[] hold) {
-            Profile p = new Profile(water, bed, fallArcs, poolX, poolZ, poolR, poolDepth, poolLevel, fallTop, drop);
-            p.ramp = ramp; p.floor = floor; p.hold = hold; p.knick = knick;
+            Profile p = new Profile(water, bed, fallArcs, poolX, poolZ, poolR, poolDepth, poolUx, poolUz, poolLevel, fallTop, drop);
+            p.ramp = ramp; p.floor = floor; p.hold = hold; p.knick = knick; p.big = big;
             return p;
         }
         double holdAt(double arc) { return hold[Math.min(hold.length - 1, Math.max(0, (int) Math.floor(arc)))]; }
         boolean fall() { return fallArcs.length > 0; }
-        /** Index of the plunge pool containing a column (below its lip, above the next lip), or -1. */
+        /** Index of the plunge pool containing a column (below its lip, above the next lip, where the stream still stands
+         * at the pool's level - the pool never runs out over a riffle below it), or -1. */
         int pool(double x, double z, double arc) {
             for (int i = 0; i < fallArcs.length; i++) {
                 if (arc <= fallArcs[i] + 0.25 || (i + 1 < fallArcs.length && arc >= fallArcs[i + 1] - 0.5)) continue;
+                // Beyond the farthest rim (1.25 radius, stretched downstream): no trigonometry for the columns far away.
+                double dx = x - poolX[i], dz = z - poolZ[i], far = 1.25 * POOL_STRETCH * poolR[i];
+                if (dx * dx + dz * dz >= far * far) continue;
+                if (water.length > 0 && water[Math.min(water.length - 1, Math.max(0, (int) Math.floor(arc)))] < poolLevel[i]) continue;
                 if (poolDistance(i, x, z) < 1) return i;
             }
             return -1;
         }
-        /** Distance from the pool centre relative to its irregular rim (scoured bowls are not circles). */
+        /** Distance from the pool centre relative to its irregular rim (scoured bowls are not circles). The pool runs out
+         * downstream: the deep scour under the lip and a longer tail - round pools strung on a stream read as saucers
+         * (audit 01.12). */
         double poolDistance(int i, double x, double z) {
             double dx = x - poolX[i], dz = z - poolZ[i], th = Math.atan2(dz, dx), ph = poolX[i] * 0.37 + poolZ[i] * 0.61;
             double rim = poolR[i] * (1 + 0.16 * Math.sin(3 * th + ph) + 0.09 * Math.sin(5 * th + 2.3 * ph));
-            return Math.hypot(dx, dz) / rim;
+            return stretched(i, dx, dz) / rim;
+        }
+        /** Distance from the pool centre with the downstream half shortened by POOL_STRETCH. */
+        double stretched(int i, double dx, double dz) {
+            double along = dx * poolUx[i] + dz * poolUz[i], across = -dx * poolUz[i] + dz * poolUx[i];
+            if (along > 0) along /= POOL_STRETCH;
+            return Math.hypot(along, across);
         }
         int waterAt(double arc) { return water[Math.min(water.length - 1, Math.max(0, (int) Math.floor(arc)))]; }
         double floorAt(double arc) {
@@ -554,7 +609,14 @@ public final class HydroReach {
         double[][] faceWindows = null;
         double drop = wf - wt;
         double[] extra = neighbourCeilings(m, bottom);
-        if (k >= 3) {
+        // A big waterfall (HydroModel.bigFall): the river below runs in its gorge, so this reach loses at least the fall's
+        // height; it keeps its level on the cap rock up to the lip and falls there as one curtain into the plunge pool.
+        double perched = -1;
+        if (big > 0 && k >= HydroModel.BIG_APPLY) {
+            perched = bigLip(top, extra);
+            fallArcs = new double[]{perched}; fallDrop = new double[]{Math.min(drop, big)}; fallKnick = new boolean[1];
+        }
+        else if (k >= 3) {
             int bi = -1, bj = -1; double bestDrop = 0;
             for (int i = 0; i < center.length; i++) for (int j = i + 1; j < center.length && s[j] - s[i] <= 6; j++) {
                 double d = center[i] - center[j];
@@ -631,14 +693,15 @@ public final class HydroReach {
         // so riffles fall where the ramp crosses whole levels and the water never stands above the ramp. The drop not
         // taken by falls is spread by the terrain-weighted progress.
         double[] ramp = new double[blocks];
+        // Above a big waterfall the river holds its level on the cap rock: the drop the fall does not take runs as riffles
+        // below the lip only.
+        double lipProg = perched < 0 ? 0 : progress(cumDrop, totalDrop, perched);
         for (int b = 0; b < blocks; b++) {
-            double arc = Math.min(length, b), prog;
-            if (totalDrop < 1e-6) prog = arc / length;
-            else {
-                int i = 1;
-                while (i < s.length - 1 && s[i] < arc) i++;
-                double f = s[i] - s[i - 1] < 1e-9 ? 1 : (arc - s[i - 1]) / (s[i] - s[i - 1]);
-                prog = (cumDrop[i - 1] + (cumDrop[i] - cumDrop[i - 1]) * Math.max(0, Math.min(1, f))) / totalDrop;
+            double arc = Math.min(length, b), prog = progress(cumDrop, totalDrop, arc);
+            if (perched >= 0) {
+                if (arc < perched) prog = 0;
+                else if (1 - lipProg < 1e-6) prog = (arc - perched) / Math.max(1e-6, length - perched);
+                else prog = (prog - lipProg) / (1 - lipProg);
             }
             double r = wf - rest * prog;
             for (int f = 0; f < fallArcs.length; f++) if (arc >= fallArcs[f]) r -= fallDrop[f];
@@ -676,26 +739,63 @@ public final class HydroReach {
         }
         double[] arcs = java.util.Arrays.copyOf(keptArcs, nf);
         double[] poolX = new double[nf], poolZ = new double[nf], poolR = new double[nf], poolDepth = new double[nf];
+        double[] poolUx = new double[nf], poolUz = new double[nf];
         int[] poolLevel = java.util.Arrays.copyOf(lows, nf), fallTop = java.util.Arrays.copyOf(tops, nf);
         // The scour of a plunge pool grows with the discharge of the jet much more than with the drop (Veronese: depth ~
         // H^0.23 q^0.54): the drop term is scaled by the stream's size, full from a channel of POOL_FULL_WIDTH blocks.
         // A thin mountain stream falling 30 blocks dug a round pool 16 blocks across (audit 29.11, seed 314159265
         // jagged peaks); it now digs one of about 9, a river the same as before.
         double jet = Math.min(1, Math.sqrt(maxWidth() / POOL_FULL_WIDTH));
+        boolean[] keptBig = new boolean[nf];
         for (int f = 0; f < nf; f++) {
             int height = fallTop[f] - poolLevel[f];
-            poolR[f] = Math.min(10, Math.max(3, maxWidth() / 2 + 2 + jet * height / 6.0));
-            poolDepth[f] = Math.min(7, Math.max(2, 2 + jet * height / 4.0));
+            keptBig[f] = perched >= 0 && arcs[f] == perched;
+            if (keptBig[f]) {
+                // The pool of a big waterfall: as wide as its curtain and deeper (a river's plunge pool, a small lake).
+                double lipW = width(arcs[f]);
+                poolR[f] = bigPoolRadius(lipW, height);
+                poolDepth[f] = HydroClimate.clamp(2 + height / 4.0 + lipW / 8, 3, BIG_POOL_DEPTH);
+            } else {
+                poolR[f] = Math.min(10, Math.max(3, maxWidth() / 2 + 2 + jet * height / 6.0));
+                poolDepth[f] = Math.min(7, Math.max(2, 2 + jet * height / 4.0));
+            }
             // The rim is irregular (down to 0.75 of the radius): the centre sits closer than the smallest rim, so the
             // pool always reaches the lip - no wall left between the lip and the pool for the falling water to spill
             // around (seed 42 gorge after the alpine streams of audit 23.11 B-6).
             double arc = Math.min(length, arcs[f] + 0.72 * poolR[f] - 1);
             double[] at = pointAt(arc); poolX[f] = at[0]; poolZ[f] = at[1];
+            double[] a = pointAt(Math.max(0, arc - 2)), b = pointAt(Math.min(length, arc + 2));
+            double ux = b[0] - a[0], uz = b[1] - a[1], ul = Math.hypot(ux, uz);
+            if (ul < 1e-6) { ux = 1; uz = 0; ul = 1; }
+            poolUx[f] = ux / ul; poolUz[f] = uz / ul;
         }
-        Profile result = new Profile(water, bed, arcs, poolX, poolZ, poolR, poolDepth, poolLevel, fallTop, k);
-        result.ramp = ramp; result.knick = java.util.Arrays.copyOf(keptKnick, nf);
+        Profile result = new Profile(water, bed, arcs, poolX, poolZ, poolR, poolDepth, poolUx, poolUz, poolLevel, fallTop, k);
+        result.ramp = ramp; result.knick = java.util.Arrays.copyOf(keptKnick, nf); result.big = keptBig;
         return result;
     }
+    /** Terrain-weighted progress of the drop at an arc: the share of the ground's descent along the centreline up to it
+     * (linear when the ground does not descend). */
+    private double progress(double[] cumDrop, double totalDrop, double arc) {
+        if (totalDrop < 1e-6) return arc / length;
+        int i = 1;
+        while (i < s.length - 1 && s[i] < arc) i++;
+        double f = s[i] - s[i - 1] < 1e-9 ? 1 : (arc - s[i - 1]) / (s[i] - s[i - 1]);
+        return (cumDrop[i - 1] + (cumDrop[i] - cumDrop[i - 1]) * Math.max(0, Math.min(1, f))) / totalDrop;
+    }
+    /** Lip of a big waterfall: the farthest arc up to spreadEnd at which the banks (the running minimum of the bank and
+     * confluence ceilings) still hold the water within LIP_LOSS blocks of the upstream level - it may come down a riffle
+     * or two on the cap rock, as the banks fall with the ground, and drops the rest in one fall at the lip; at least a
+     * block into the reach. */
+    private double bigLip(int top, double[] extra) {
+        double run = Double.POSITIVE_INFINITY, limit = length;
+        for (int i = 0; i < s.length; i++) {
+            run = Math.min(run, Math.min(bankCeil[i], extra[i]));
+            if (Math.floor(run) < top - LIP_LOSS) { limit = s[i]; break; }
+        }
+        return Math.max(Math.min(1, length / 2), Math.min(spreadEnd, limit - 1.5));
+    }
+    static final double BIG_POOL_DEPTH = 9;
+    static final int LIP_LOSS = 2;
     /** Highest ground the water can follow along the centreline: the natural ground, but never more than a block over
      * the lowest bank or neighbour ceiling met so far (the water profile never rises above that running minimum).
      * A face of the natural ground below a receiving valley's carved side is no face for the water: the stream runs
@@ -860,8 +960,53 @@ public final class HydroReach {
         int blocks = (int) Math.ceil(length) + 1;
         double[] bed = new double[blocks];
         for (int b = 0; b < blocks; b++) bed[b] = b0 + (b1 - b0) * Math.min(1, b / length);
-        return new Profile(new int[blocks], bed, new double[0], new double[0], new double[0], new double[0], new double[0], new int[0], new int[0], 0);
+        return new Profile(new int[blocks], bed, new double[0], new double[0], new double[0], new double[0], new double[0], new double[0], new double[0], new int[0], new int[0], 0);
     }
+
+    /** A karst spring (user request 30.11, docs/underworld-ocean-1.0.md section 7): the head of a stream in the karst
+     * rises from a spring pool - a round pool deeper than the stream, with a flooded passage going down into the rock at
+     * its bottom (a Vauclusian spring: the Blautopf, the Krupa, the springs of the Dinaric karst). The underground river
+     * comes out there. Only at a spring head in the karst, off the frozen and dry lands, for RESURGENCE_SHARE of the
+     * heads, and only where the ground round the pool stands a block above its water but on the side the stream leaves by (the
+     * bank rule of the channels; no bank is built). {centre x, centre z, radius, water level, direction into the rock x, z}, or null. */
+    public double[] resurgence(HydroModel m) {
+        double[] r = resurgence;
+        if (r == null) {
+            r = NO_POOL;
+            if (wet && headRun > 0 && length > 8) {
+                double[] p0 = pointAt(0), p1 = pointAt(Math.min(8, length));
+                long h = HydroModel.hash(widthSeed ^ 0x5E5047CEL, HydroModel.ni(from), HydroModel.nj(from));
+                HydroClimate.Setting set = m.setting(from);
+                double k = m.inputs.karst((int) Math.floor(p0[0]), (int) Math.floor(p0[1]));
+                if ((h >>> 11) * 0x1.0p-53 < RESURGENCE_SHARE && k >= RESURGENCE_KARST && set != HydroClimate.Setting.ARCTIC
+                        && set != HydroClimate.Setting.DESERT && set != HydroClimate.Setting.BADLANDS) {
+                    double dx = p0[0] - p1[0], dz = p0[1] - p1[1], dl = Math.hypot(dx, dz);
+                    int level = waterLevel(m, 0);
+                    if (dl > 1e-6 && level != HydroModel.NO_WATER) {
+                        dx /= dl; dz /= dl;
+                        double rad = 3 + 2 * ((HydroModel.hash(h, 1, 2) >>> 11) * 0x1.0p-53);
+                        double cx = p0[0] + dx * rad * 0.45, cz = p0[1] + dz * rad * 0.45;
+                        // Natural banks round the pool, but toward the stream: the ground a block and a half beyond its rim
+                        // stands above its water (the containment rule never raises natural ground into a bank).
+                        boolean held = true;
+                        for (int a = 0; a < 24 && held; a++) {
+                            double t = a * Math.PI / 12, ux = Math.cos(t), uz = Math.sin(t);
+                            if (ux * -dx + uz * -dz > 0.5) continue;
+                            held = m.terrain.at(cx + ux * (rad + 1.5), cz + uz * (rad + 1.5)) > level + 1;
+                        }
+                        if (held) r = new double[]{cx, cz, rad, level, dx, dz};
+                    }
+                }
+            }
+            resurgence = r;
+        }
+        return r.length == 0 ? null : r;
+    }
+    private volatile double[] resurgence;
+    /** Share of the karst spring heads that rise from a spring pool, and the least karst field there. */
+    static final double RESURGENCE_SHARE = 0.8, RESURGENCE_KARST = dev.freshgenerator.core.Landforms.KARST + 0.03;
+    /** Depth of a spring pool under its water at the rim and at the centre. */
+    public static final double SPRING_RIM = 1.5, SPRING_CENTRE = 6;
 
     double[] pointAt(double arc) {
         int i = 0;
@@ -945,6 +1090,8 @@ public final class HydroReach {
 
     /** Channel width from which a waterfall digs its plunge pool by the full drop term. */
     static final double POOL_FULL_WIDTH = 6;
+    /** How much longer a plunge pool runs downstream than its radius across. */
+    static final double POOL_STRETCH = 1.7;
 
     /** Wall slope of the inner gorge at a column (blocks per block): NOTCH, gentler round the plunge pool of a waterfall
      * below its lip - an amphitheatre opening downward instead of a slot with near-vertical walls (audit 26.11 Opus N-8;
@@ -953,7 +1100,7 @@ public final class HydroReach {
         double notch = NOTCH;
         for (int f = 0; f < p.fallArcs.length; f++) {
             if (arc < p.fallArcs[f] + 0.5) continue;
-            double dx = x - p.poolX[f], dz = z - p.poolZ[f], dist = Math.hypot(dx, dz);
+            double dx = x - p.poolX[f], dz = z - p.poolZ[f], dist = p.stretched(f, dx, dz);
             int height = p.fallTop[f] - p.poolLevel[f];
             double wander = 1 + 0.18 * Math.sin(3 * Math.atan2(dz, dx) + p.poolX[f] * 0.37);
             double reach = (p.poolR[f] + Math.max(4, AMPH_SHARE * height)) * wander;

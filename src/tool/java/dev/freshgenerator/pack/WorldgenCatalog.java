@@ -55,6 +55,11 @@ public final class WorldgenCatalog {
   HydrologyCompiler.apply(out);
   // 0.10 (user request 26.11): the world reaches 48 blocks deeper (Y-112).
   DeepWorldCompiler.apply(out, vanilla);
+  // 0.10 (user request 30.11): the underground and the ocean - ores by geology, cave biomes, underground water.
+  UndergroundCompiler.apply(out, vanilla);
+  // 0.10 (user request 03.12): transitional land biomes from vanilla blocks - volcanic fields, cold steppe, semi-desert,
+  // salt flats, the belts of warm mountains (LandBiomeRules).
+  LandBiomeCompiler.apply(out, vanilla);
   DefaultWorldCompiler.apply(out);
   return Collections.unmodifiableMap(out);
  }

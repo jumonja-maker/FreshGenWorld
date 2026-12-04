@@ -37,10 +37,11 @@ public record VolcanicVents() implements Feature {
     static final int CELL = 32;
     static final double CHANCE = 0.12;
     /** Deserts (user request 26.11: "at least 2-3"): cones on their own grid of 16 x 16 chunks. About four in five desert
-     * chunks are dry and flat (seed 8675309: 13581 of 17001), so this gives some 1.2 cones per square kilometre of desert -
-     * two or three in a desert of the usual size; the picked chunk keeps 5 chunks between the cones of two cells. */
+     * chunks are dry and flat (seed 8675309: 13581 of 17001), so this gives some 0.6 cones per square kilometre of desert -
+     * still two or three in a desert of the usual size; the picked chunk keeps 5 chunks between the cones of two cells.
+     * At 0.10 a player met a cone nearly every kilometre (audit 01.12: 36 cones on 67 km2 of a hot seed). */
     static final int DESERT_CELL = 16;
-    static final double DESERT_CHANCE = 0.10;
+    static final double DESERT_CHANCE = 0.05;
 
     @Override public MapCodec<VolcanicVents> codec() { return CODEC; }
 
@@ -54,7 +55,10 @@ public record VolcanicVents() implements Feature {
         long badlandsCell = picked(level.getSeed(), cx, cz, CELL, 1, CHANCE, 0x76A7C4L);
         if (desertCell == 0 && badlandsCell == 0) return false;
         int x0 = (cx << 4) + 8, z0 = (cz << 4) + 8;
-        int ground = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x0, z0) - 1;
+        // The decision reads the ground the noise builds, not the blocks: the neighbours of the chunk may be decorated or
+        // not yet (cacti, trees, structures in the height map), and the vent depended on the order of generation (audit
+        // 01.12 M-8).
+        int ground = noise.getBaseHeight(x0, z0, Heightmap.Types.OCEAN_FLOOR_WG, level, state) - 1;
         var biome = level.getBiome(new BlockPos(x0, ground + 1, z0));
         VolcanicVent.Kind kind;
         long cell;
@@ -69,15 +73,19 @@ public record VolcanicVents() implements Feature {
         field.column(x0, z0, c);
         if (c.wetDistance < r + 8 || c.terrain < 64) return false;
         // Even ground: within three blocks of the plane fitted through the footprint (a gentle slope is fine: hilly badlands
-        // never passed a test against the centre height - code audit 26.11 KO-09), the slope gentle, no water on it.
+        // never passed a test against the centre height - code audit 26.11 KO-09), the slope gentle, no water on it. A pit
+        // only on nearly level ground: on a slope its upper wall cut the slope in a sheer face (audit 01.12). Sampled every
+        // other block on the ground of the noise.
+        boolean pit = kind == VolcanicVent.Kind.PIT;
+        double maxSlope = pit ? PIT_MAX_SLOPE : MAX_SLOPE, maxOff = pit ? 2 : 3;
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         int n = 0;
         double sx = 0, sz = 0, sg = 0, sxx = 0, szz = 0, sxz = 0, sxg = 0, szg = 0;
         int[] gs = new int[(2 * r + 1) * (2 * r + 1)];
-        for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
+        for (int dz = -r; dz <= r; dz += 2) for (int dx = -r; dx <= r; dx += 2) {
             if (vent.distance(dx, dz) >= 1.05) continue;
-            int g = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x0 + dx, z0 + dz) - 1;
-            at.set(x0 + dx, g, z0 + dz);
+            int g = noise.getBaseHeight(x0 + dx, z0 + dz, Heightmap.Types.OCEAN_FLOOR_WG, level, state) - 1;
+            at.set(x0 + dx, g + 1, z0 + dz);
             if (!level.getBlockState(at).getFluidState().isEmpty()) return false;
             gs[(dz + r) * (2 * r + 1) + dx + r] = g;
             n++; sx += dx; sz += dz; sg += g; sxx += dx * dx; szz += dz * dz; sxz += dx * dz; sxg += dx * g; szg += dz * g;
@@ -85,18 +93,19 @@ public record VolcanicVents() implements Feature {
         double[] plane = plane(n, sx, sz, sg, sxx, szz, sxz, sxg, szg);
         // The steepest slope of the plane, whatever its direction: the two axis slopes apart let a plane of 0.49 through
         // diagonally (code audit 27.11 OpenAI K-08).
-        if (plane == null || Math.hypot(plane[1], plane[2]) > MAX_SLOPE) return false;
-        for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
+        if (plane == null || Math.hypot(plane[1], plane[2]) > maxSlope) return false;
+        for (int dz = -r; dz <= r; dz += 2) for (int dx = -r; dx <= r; dx += 2) {
             if (vent.distance(dx, dz) >= 1.05) continue;
-            if (Math.abs(gs[(dz + r) * (2 * r + 1) + dx + r] - (plane[0] + plane[1] * dx + plane[2] * dz)) > 3) return false;
+            if (Math.abs(gs[(dz + r) * (2 * r + 1) + dx + r] - (plane[0] + plane[1] * dx + plane[2] * dz)) > maxOff) return false;
         }
         if (nearVillageOrRoad(level, noise, state, field, x0, z0, r) || nearStructure(level, x0, z0, r, ground)) return false;
-        build(level, vent, cell, x0, z0, ground);
+        build(level, vent, cell, x0, z0, ground, pit ? 0 : plane[1], pit ? 0 : plane[2]);
         return true;
     }
 
-    /** Steepest accepted slope of the plane through a vent's footprint (blocks per block). */
-    static final double MAX_SLOPE = 0.35;
+    /** Steepest accepted slope of the plane through a vent's footprint (blocks per block); a pit's: about two blocks of
+     * fall across it. */
+    static final double MAX_SLOPE = 0.35, PIT_MAX_SLOPE = 0.13;
 
     /** Least-squares plane g = a + b dx + c dz through the footprint samples: {a, b, c}, or null when degenerate. */
     static double[] plane(int n, double sx, double sz, double sg, double sxx, double szz, double sxz, double sxg, double szg) {
@@ -125,7 +134,10 @@ public record VolcanicVents() implements Feature {
     }
 
     /** Lays a vent around (x0, z0) on the ground at its centre (package-private: lab views). */
-    static void build(WorldGenLevel level, VolcanicVent vent, long cell, int x0, int z0, int ground) {
+    static void build(WorldGenLevel level, VolcanicVent vent, long cell, int x0, int z0, int ground) { build(level, vent, cell, x0, z0, ground, 0, 0); }
+    /** The same on a slope (sx, sz blocks per block): the crater keeps the level of the centre (its lava is held by its
+     * rim), the lower flanks and the foot follow the slope - a cone set level on a slope cut the slope above it. */
+    static void build(WorldGenLevel level, VolcanicVent vent, long cell, int x0, int z0, int ground, double sx, double sz) {
         int r = vent.r;
         VolcanicVent.Kind kind = vent.kind;
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
@@ -138,7 +150,10 @@ public record VolcanicVents() implements Feature {
             // the cell hash, so the clumps differ from vent to vent.
             long salt = 1000L + (long) Math.floorDiv(dx + (int) (cell & 1), 2) * 131 + Math.floorDiv(dz + (int) ((cell >> 1) & 1), 2);
             double d = vent.distance(dx, dz);
-            if (kind == VolcanicVent.Kind.CONE) cone(level, at, vent, code, x, z, g, ground, dx, dz, d, cell, salt);
+            if (kind == VolcanicVent.Kind.CONE) {
+                int follow = (int) Math.round(smooth(0.5, 1.0, d) * (sx * dx + sz * dz));
+                cone(level, at, vent, code, x, z, g, ground + follow, dx, dz, d, cell, salt);
+            }
             else pit(level, at, vent, code, x, z, g, ground, dx, dz, d, cell, salt);
         }
     }
@@ -146,15 +161,19 @@ public record VolcanicVents() implements Feature {
     private static void cone(WorldGenLevel level, BlockPos.MutableBlockPos at, VolcanicVent vent, int code, int x, int z, int g, int ground,
                              int dx, int dz, double d, long cell, long salt) {
         if (code == VolcanicVent.SCATTER) { recolour(level, at, x, g, z, scoria(cell, salt)); return; }
+        boolean hot = !vent.extinct;
         int t = ground + vent.top(dx, dz);
-        for (int y = g; y <= t; y++) set(level, at, x, y, z, y == t ? shell(cell, salt, d) : rock(cell, salt + y));
-        if (t < g) recolour(level, at, x, g, z, shell(cell, salt, d));
+        for (int y = g; y <= t; y++) set(level, at, x, y, z, y == t ? shell(cell, salt, d, hot) : rock(cell, salt + y));
+        int lavaTop = vent.lava(dx, dz) == VolcanicVent.NO_LAVA ? Integer.MIN_VALUE : ground + vent.lava(dx, dz);
         if (code == VolcanicVent.CRATER) {
-            set(level, at, x, t, z, Blocks.OBSIDIAN.defaultBlockState());
-            int lava = ground + vent.lava(dx, dz);
-            for (int y = t + 1; y <= lava; y++) set(level, at, x, y, z, Blocks.LAVA.defaultBlockState());
+            // A live crater: an obsidian floor under the lava; an extinct one: a dish of tephra.
+            set(level, at, x, t, z, hot ? Blocks.OBSIDIAN.defaultBlockState() : (VolcanicVent.unit(cell, salt + 5) < 0.5 ? Blocks.TUFF : Blocks.BLACKSTONE).defaultBlockState());
+            for (int y = t + 1; y <= lavaTop; y++) set(level, at, x, y, z, Blocks.LAVA.defaultBlockState());
         }
-        for (int y = Math.max(t, ground + vent.lava(dx, dz)) + 1; y <= g + 2; y++) set(level, at, x, y, z, Blocks.AIR.defaultBlockState());
+        for (int y = Math.max(t, lavaTop) + 1; y <= g + 2; y++) set(level, at, x, y, z, Blocks.AIR.defaultBlockState());
+        // Where the planned top lies under the ground (up a slope) the ground is cut down to it; the top then takes the
+        // shell - set before the cut, the colour was cut away with the ground (audit 01.12 M-6).
+        if (t < g && code != VolcanicVent.CRATER) set(level, at, x, t, z, shell(cell, salt, d, hot));
     }
 
     private static void pit(WorldGenLevel level, BlockPos.MutableBlockPos at, VolcanicVent vent, int code, int x, int z, int g, int ground,
@@ -173,7 +192,7 @@ public record VolcanicVents() implements Feature {
             set(level, at, x, t, z, Blocks.MAGMA_BLOCK.defaultBlockState());
             int lava = ground + vent.lava(dx, dz);
             for (int y = t + 1; y <= lava; y++) set(level, at, x, y, z, Blocks.LAVA.defaultBlockState());
-        } else if (d < 0.8) set(level, at, x, t, z, shell(cell, salt, d));
+        } else if (d < 0.8) set(level, at, x, t, z, shell(cell, salt, d, true));
     }
 
     /** No vent within reach of a village piece or a road (they are kept off lava as well). */
@@ -187,10 +206,17 @@ public record VolcanicVents() implements Feature {
         }
         RoadNetwork roads = RoadNetwork.of(level.getLevel(), noise, state);
         if (roads == null) return false;
-        for (int cx = (x0 - reach) >> 4; cx <= (x0 + reach) >> 4; cx++)
-            for (int cz = (z0 - reach) >> 4; cz <= (z0 + reach) >> 4; cz++)
-                for (RoadNetwork.Road road : roads.roadsAt(state, field, cx, cz))
-                    if (road.line().crosses(x0 - reach, z0 - reach, x0 + reach, z0 + reach)) return true;
+        // A failed road plan keeps the vent off (as if a road were there) instead of failing the feature step: an error of
+        // the planner task came here as a CompletionException and crashed the chunk (audit 01.12, code review 05 M-6).
+        try {
+            for (int cx = (x0 - reach) >> 4; cx <= (x0 + reach) >> 4; cx++)
+                for (int cz = (z0 - reach) >> 4; cz <= (z0 + reach) >> 4; cz++)
+                    for (RoadNetwork.Road road : roads.roadsAt(state, field, cx, cz))
+                        if (road.line().crosses(x0 - reach, z0 - reach, x0 + reach, z0 + reach)) return true;
+        } catch (RuntimeException e) {
+            dev.freshgenerator.core.Diagnostics.broken("vent-roads", "FreshGenerator: road plan near a vent failed: " + e);
+            return true;
+        }
         return false;
     }
 
@@ -223,9 +249,9 @@ public record VolcanicVents() implements Feature {
         return false;
     }
 
-    private static BlockState shell(long cell, long salt, double d) {
+    private static BlockState shell(long cell, long salt, double d, boolean hot) {
         double u = VolcanicVent.unit(cell, salt);
-        if (d < 0.55 && u < 0.15) return Blocks.MAGMA_BLOCK.defaultBlockState();
+        if (hot && d < 0.55 && u < 0.15) return Blocks.MAGMA_BLOCK.defaultBlockState();
         // Oxidized red-brown scoria round the crater rim, dark scoria and spatter below.
         if (d < 0.62 && u > 0.55) return Blocks.DYED_TERRACOTTA.pick(net.minecraft.world.item.DyeColor.BROWN).defaultBlockState();
         return (u < 0.5 ? Blocks.BASALT : u < 0.75 ? Blocks.BLACKSTONE : u < 0.9 ? Blocks.TUFF : Blocks.SMOOTH_BASALT).defaultBlockState();
@@ -246,6 +272,10 @@ public record VolcanicVents() implements Feature {
             level.setBlock(at, s, 2);
     }
     private static void recolour(WorldGenLevel level, BlockPos.MutableBlockPos at, int x, int y, int z, Block b) { recolour(level, at, x, y, z, b.defaultBlockState()); }
+    private static double smooth(double a, double b, double v) {
+        double t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+        return t * t * (3 - 2 * t);
+    }
     private static void set(WorldGenLevel level, BlockPos.MutableBlockPos at, int x, int y, int z, BlockState s) {
         at.set(x, y, z);
         level.setBlock(at, s, 2);

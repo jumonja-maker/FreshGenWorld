@@ -370,6 +370,9 @@ class HydroModelTest {
             renewed.renew(before);
             assertNotSame(before, renewed.model(), "a fresh model replaces the full one");
             assertEquals(0, renewed.model().tilesCached(), "the fresh model starts empty");
+            // Audit 01.12 B-2: a query tile of the old model is not ready - the server thread would build the fresh model
+            // behind every ready check.
+            assertFalse(renewed.ready(-400, -400), "a tile of the old model counts as ready for the fresh one");
             // A new thread: its column memo is empty, every column is evaluated again.
             ExecutorService pool = Executors.newSingleThreadExecutor();
             try {
@@ -386,6 +389,7 @@ class HydroModelTest {
                 System.out.println("RENEWED seed " + seed + " differing columns " + result[0] + " wet " + result[1]);
                 assertTrue(result[1] > 300, "water in the window: " + result[1]);
                 assertEquals(0, result[0], "columns differing from a fresh session after the renewal");
+                assertTrue(renewed.ready(-400, -400), "the tile read again is ready for the fresh model");
             } finally { pool.shutdown(); }
             assertEquals(List.of(), renewed.model().cycles(-25, -25, 25, 25, 10), "flow cycles in the renewed model");
         }
@@ -398,9 +402,12 @@ class HydroModelTest {
         // SWAP_BLEND blocks, the ridge toward a separate valley rises at most to the natural ground and fades with that
         // valley's influence, a fading strand hands over to the separate one, and the valley side follows the blended
         // arc on the inner side of bends (before these, seed 42 here: 167 steps of 6+ blocks, worst 18.5).
-        // Measured here: steps between dry neighbours beyond the native step.
+        // Measured here: steps between dry neighbours beyond the native step. The head of the gorge of a big waterfall
+        // (HydroModel.bigFall) is a cliff by design - the rock face beside the lip and the amphitheatre round its pool - and
+        // is left out (HydroShapesTest checks those falls).
         for (long seed : new long[]{1, 42}) {
-            HydroField field = new HydroField(new HydroModel(rugged(seed), seed));
+            HydroModel model = new HydroModel(rugged(seed), seed);
+            HydroField field = new HydroField(model);
             HydroField.Column c = new HydroField.Column();
             int n = 512, x0 = -700, z0 = -256;
             double[] terrain = new double[n * n], base = new double[n * n];
@@ -410,12 +417,25 @@ class HydroModelTest {
                 int i = a + n * b;
                 terrain[i] = c.terrain; base[i] = c.base; wet[i] = c.wetIncludingSea();
             }
+            java.util.List<double[]> heads = new java.util.ArrayList<>();
+            for (HydroReach r : field.reachesIn(x0, z0, x0 + n, z0 + n)) {
+                if (!r.wet) continue;
+                HydroReach.Profile p = r.profile(model);
+                for (int f = 0; f < p.fallArcs.length; f++) if (p.big[f]) {
+                    double[] lip = r.pointAt(p.fallArcs[f]);
+                    int h = p.fallTop[f] - p.poolLevel[f];
+                    heads.add(new double[]{lip[0], lip[1], 2.5 * p.poolR[f] + Math.max(4, HydroReach.AMPH_SHARE * h) + r.maxWidth() / 2 + h / HydroReach.AMPH_NOTCH});
+                }
+            }
             int pairs = 0, over6 = 0, over12 = 0; double worst = 0; String where = null;
             for (int b = 0; b < n; b++) for (int a = 0; a < n; a++) for (int d = 0; d < 2; d++) {
                 int a2 = a + (d == 0 ? 1 : 0), b2 = b + (d == 1 ? 1 : 0);
                 if (a2 >= n || b2 >= n) continue;
                 int i = a + n * b, j = a2 + n * b2;
                 if (wet[i] || wet[j]) continue;
+                boolean head = false;
+                for (double[] hd : heads) head |= Math.hypot(x0 + a - hd[0], z0 + b - hd[1]) < hd[2];
+                if (head) continue;
                 pairs++;
                 double excess = Math.abs(terrain[i] - terrain[j]) - Math.abs(base[i] - base[j]);
                 if (excess >= 6) over6++;

@@ -34,12 +34,19 @@ public final class MonumentFloor {
         // for 60 ms and built the drainage tiles round it while the other workers waited on its structure start.
         var field = dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value());
         if (field == null) return 0;
-        var ground = field.model().terrain();
+        var model = field.model();
+        var ground = model.terrain();
         int x0 = context.chunkPos().getMinBlockX() - OFFSET, z0 = context.chunkPos().getMinBlockZ() - OFFSET;
         int[] floor = new int[9];
         int n = 0;
-        for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++)
-            floor[n++] = (int) Math.floor(ground.at(x0 + 4 + i * (SIZE - 9) / 2, z0 + 4 + j * (SIZE - 9) / 2)) + 1;
+        // With the canyons and guyots of the sea floor (HydroModel.seaFloor, as the noise fill builds it): a monument on a
+        // guyot's province stood at the plain under the plateau, inside the edifice (code review 30.11).
+        for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
+            int x = x0 + 4 + i * (SIZE - 9) / 2, z = z0 + 4 + j * (SIZE - 9) / 2;
+            double h = ground.at(x, z);
+            if (h < dev.freshgenerator.core.hydro.HydroModel.SEA_LEVEL - dev.freshgenerator.core.hydro.SeaCanyons.FADE_NONE) h = model.seaFloor(x, z, h);
+            floor[n++] = (int) Math.floor(h) + 1;
+        }
         return offset(floor, context.heightAccessor().getMinY());
     }
 

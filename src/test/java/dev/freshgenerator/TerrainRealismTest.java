@@ -119,7 +119,10 @@ class TerrainRealismTest {
         assertTrue(full.entrySet().stream().filter(e->!e.getKey().equals(TerrainRealismCompiler.path(detail)))
             .noneMatch(e->e.getValue().toString().contains("\""+detail+"\"")),"rock relief became active unexpectedly");
         for(String name:List.of("regional_temperature","regional_vegetation")){
-            var noise=full.get(TerrainRealismCompiler.path(C+name)).getAsJsonObject();double scale=noise.get("xz_scale").getAsDouble();
+            var noise=full.get(TerrainRealismCompiler.path(C+name)).getAsJsonObject();
+            // Code audit 01.12 (ClimateShapeCompiler): the shifted noise is read through a cache.
+            if("minecraft:cache".equals(noise.get("type").getAsString()))noise=noise.getAsJsonObject("input");
+            double scale=noise.get("xz_scale").getAsDouble();
             for(String axis:List.of("x","z")){
                 // 0.10 (ClimateShapeCompiler) adds further warp layers on top: find the 0.8.2 bend in the add chain.
                 var shift=noise.getAsJsonObject("shift_"+axis);boolean found=false;

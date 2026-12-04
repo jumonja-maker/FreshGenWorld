@@ -398,4 +398,116 @@ class RoadRouterTest {
         for (int i = 0; i < 2000; i++) if (RoadGraph.rolled(SEED, new RoadGraph.Site(i, 0, 0, 64), new RoadGraph.Site(i + 5000, 400, 0, 64))) rolled++;
         assertTrue(rolled > 1150 && rolled < 1450, "about the base chance (0.65): " + rolled);
     }
+    /** Audit 01.12 (seed 1691630830430811 X7700-7712 Z-3172..-3158): a painted path ran into a collapse doline. The holes
+     * the noise cuts through the ground are walked round, and the finished line never enters one; a hole across the whole
+     * corridor leaves the pair without a road. */
+    @Test void aHoleInTheGroundIsWalkedRound() {
+        RoadTerrain flat = land((x, z) -> 64.2);
+        RoadRouter.Blocked hole = (x, z) -> Math.hypot(x - 200, z - 10) < 24;
+        for (long id = 1; id <= 4; id++) {
+            RoadRouter router = new RoadRouter(flat, NONE, NONE, NONE, hole);
+            RoadLine r = router.plan(id, SEED, List.of(new RoadRouter.Exit(0, 0, 0)), List.of(new RoadRouter.Exit(400, 20, 0)), 0, 0, 400, 20,
+                    RoadGraph.FACTOR * Math.hypot(400, 20) + 2 * RoadGraph.REACH);
+            assertNotNull(r, router.outcome);
+            for (int k = 0; k < r.length(); k++) assertFalse(hole.test((int) Math.floor(r.x[k]), (int) Math.floor(r.z[k])), "in the hole at " + k);
+        }
+        RoadRouter.Blocked wall = (x, z) -> x >= 196 && x <= 204;
+        assertNull(new RoadRouter(flat, NONE, NONE, NONE, wall).plan(1, SEED, List.of(new RoadRouter.Exit(0, 0, 0)),
+                List.of(new RoadRouter.Exit(400, 0, 0)), 0, 0, 400, 0, 700), "no road across a hole");
+    }
+
+    /** Code audit 01.12 V-6: a detour round the rough points of a line that finds no way keeps the line, with its rough
+     * points left as gaps (a step in the only gate through a wall). */
+    @Test void aFailedDetourKeepsTheRoadWithItsGaps() {
+        RoadTerrain step = land((x, z) -> x < 200 ? 64.0 : 65.1);
+        RoadRouter.Blocked gate = (x, z) -> x >= 186 && x <= 214 && Math.abs(z) > 4;
+        RoadRouter router = new RoadRouter(step, gate);
+        RoadLine r = router.plan(5, SEED, List.of(new RoadRouter.Exit(0, 0, 0)), List.of(new RoadRouter.Exit(400, 0, 0)), 0, 0, 400, 0, 700);
+        assertNotNull(r, router.outcome);
+        assertTrue(router.outcome.contains("gaps"), router.outcome);
+        assertNoPaintedStep(r, step);
+    }
+
+    /** Code audit 01.12: roads over level ground ran like a ruler (26-36% of the 96-block windows within 1.5 blocks of their
+     * chord, stretches of 552 blocks dead straight). They bend now; and a bend never carries the path onto the water of a
+     * creek beside it. */
+    @Test void aRoadOverLevelGroundBends() {
+        int windows = 0, straight = 0;
+        for (long id = 1; id <= 8; id++) {
+            RoadLine r = plan(id, land((x, z) -> 64.3), 0, 0, 800, 0);
+            assertNotNull(r);
+            for (int s = 48; s + 96 < r.length() - 48; s += 24) {
+                double x0 = r.x[s], z0 = r.z[s], x1 = r.x[s + 96], z1 = r.z[s + 96], len = Math.hypot(x1 - x0, z1 - z0), dev = 0;
+                for (int k = s; k <= s + 96; k++) dev = Math.max(dev, Math.abs((r.x[k] - x0) * (z1 - z0) - (r.z[k] - z0) * (x1 - x0)) / len);
+                windows++;
+                if (dev < 1.5) straight++;
+            }
+        }
+        assertTrue(straight < 0.15 * windows, "ruler-straight windows: " + straight + " of " + windows);
+        RoadTerrain.Sample s = new RoadTerrain.Sample();
+        for (long id = 1; id <= 4; id++) {
+            RoadLine along = plan(id, CREEK, 0, 0, 600, 8);
+            assertNotNull(along);
+            for (int k = 0; k < along.length(); k++) {
+                CREEK.sample((int) Math.floor(along.x[k]), (int) Math.floor(along.z[k]), s);
+                assertEquals(RoadTerrain.DRY, s.kind, "the road walks in the creek at " + k);
+            }
+        }
+    }
+
+    /** Audit 01.12 (seed 656023301501852 X-3521 Z-7774..-7770): a ford whose bank column lay two blocks below the ground
+     * beyond it - a walker could not climb out of it. A stone is set on such a bank. */
+    @Test void aFordIsLeftOverItsBank() {
+        RoadTerrain t = (x, z, s) -> {
+            boolean river = x >= 100 && x < 103;
+            s.ground = river ? 61.5 : x == 99 ? 63.0 : x < 99 ? 65.0 : 63.2;
+            s.kind = river ? RoadTerrain.RIVER : RoadTerrain.DRY; s.water = river ? 62 : RoadTerrain.NO_WATER; s.width = river ? 3 : 0;
+        };
+        RoadTerrain.Sample g = new RoadTerrain.Sample();
+        int fords = 0;
+        for (long seed = 0; seed < 300; seed++) {
+            Bridge b = Bridge.plan(t, 101.5, 0, 1, 0.1, seed, RoadRouter.MAX_BRIDGE);
+            assertNotNull(b);
+            if (b.state == Bridge.State.RUINED) continue;
+            if (b.type == Bridge.Type.STEPPING) fords++;
+            t.sample(96, b.centre, g);
+            int prev = top(g.ground);
+            for (int x = 97; x <= 106; x++) {
+                boolean water = x >= 100 && x < 103;
+                t.sample(x, b.centre, g);
+                int[] best = {water ? Integer.MIN_VALUE : top(g.ground)};
+                b.column(x, b.centre, (y, role, variant, dir, links) -> {
+                    if (role == Bridge.DECK || role == Bridge.STAIR || role == Bridge.LOG || role == Bridge.STEP || role == Bridge.SUPPORT)
+                        best[0] = Math.max(best[0], y);
+                });
+                if (best[0] == Integer.MIN_VALUE) { assertEquals(Bridge.Type.STEPPING, b.type); continue; }
+                assertTrue(Math.abs(best[0] - prev) <= 1, "a step from Y" + prev + " to Y" + best[0] + " at x " + x + ": " + b);
+                prev = best[0];
+            }
+        }
+        assertTrue(fords > 20, "fords are still built there: " + fords);
+    }
+
+    /** Code audit 01.12: no stone bridge on 65 km of roads (crossings are found where rivers are narrow); a small stone
+     * arch over a stream of 4-7 blocks, and posts and pillars spaced by bridge, not by one stamp. */
+    @Test void smallStoneArchesAndPostsOfTheirOwnSpacing() {
+        Set<String> seen = new TreeSet<>();
+        for (long seed = 0; seed < 200; seed++) {
+            Bridge b = Bridge.plan(banks(5, 60, 64.2, 64.2, 0), 102.5, 0, 1, 0.1, seed, RoadRouter.MAX_BRIDGE);
+            if (b != null) seen.add(b.type.toString());
+        }
+        assertTrue(seen.contains("STONE") && seen.contains("WOOD") && seen.contains("BOARDWALK"), seen.toString());
+        Set<Integer> gaps = new TreeSet<>();
+        for (long seed = 0; seed < 200; seed++) {
+            Bridge b = Bridge.plan(banks(13, 60, 64.2, 64.2, 0), 106.5, 0, 1, 0.1, seed, RoadRouter.MAX_BRIDGE);
+            if (b == null || b.type != Bridge.Type.WOOD || b.state != Bridge.State.INTACT) continue;
+            List<Integer> posts = new ArrayList<>();
+            for (int x = b.lo; x <= b.hi; x++) {
+                final int fx = x;
+                b.column(x, b.c0, (y, role, variant, dir, links) -> { if (role == Bridge.PILLAR && !posts.contains(fx)) posts.add(fx); });
+            }
+            for (int k = 1; k < posts.size(); k++) if (posts.get(k) != b.hi) gaps.add(posts.get(k) - posts.get(k - 1));
+        }
+        assertTrue(gaps.size() >= 2 && gaps.stream().allMatch(g -> g >= 3 && g <= 5), "post spacing per bridge: " + gaps);
+    }
 }

@@ -13,7 +13,7 @@ class HighlandClimateTest {
     @BeforeAll static void compile() throws Exception { pack = WorldgenCatalog.compile(new VanillaAssets()); KarstCaveTest.pack = pack; }
 
     static double moisture(double t, double m, double h) {
-        var v = new HashMap<String, Double>(Map.of(C + "surface_temperature", t, C + "biome_moisture", m, P + "coherent/height", h));
+        var v = new HashMap<String, Double>(Map.of(C + "surface_temperature", t, C + "zone_temperature", t, C + "biome_moisture", m, P + "coherent/height", h));
         return KarstCaveTest.eval(new JsonPrimitive(C + "highland_moisture"), v);
     }
     @Test void coolHighPlateausLeaveTheSavannaBand() {
@@ -94,7 +94,8 @@ class HighlandClimateTest {
         }
     }
     static double frozenM(double t, double m) {
-        var v = new HashMap<String, Double>(Map.of(C + "surface_temperature", t, C + "boreal_moisture", m));
+        // Low ground: no altitude belt (SnowMassifCompiler: the belt humidity starts at the montane belt).
+        var v = new HashMap<String, Double>(Map.of(C + "surface_temperature", t, C + "boreal_moisture", m, P + "coherent/height", 70.0));
         return KarstCaveTest.eval(new JsonPrimitive(C + "frozen_moisture"), v);
     }
     @Test void frozenColumnRulesReachTheColumnEdge() {

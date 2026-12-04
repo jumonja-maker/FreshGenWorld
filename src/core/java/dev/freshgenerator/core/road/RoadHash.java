@@ -24,4 +24,23 @@ public final class RoadHash {
         double a = unit(seed, i, 0) * 2 - 1, b = unit(seed, i + 1, 0) * 2 - 1;
         return a + (b - a) * s;
     }
+    /** Smooth seeded meander in [-1, 1]: crests and troughs alternate at the integers of t, each of its own height
+     * (0.45 to 1) - bends one after the other, not the long near-straight runs of value noise between random knots. */
+    public static double wave(long seed, double t) {
+        long i = (long) Math.floor(t);
+        double f = t - i, s = f * f * (3 - 2 * f);
+        double a = crest(seed, i), b = crest(seed, i + 1);
+        return a + (b - a) * s;
+    }
+    private static double crest(long seed, long i) {
+        double m = 0.45 + 0.55 * unit(seed, i, 1);
+        return (i & 1) == 0 ? m : -m;
+    }
+    /** Smooth seeded 2-D value noise in [0, 1] (patches of about a cell across: worn spots, gravel, mud). */
+    public static double noise2(long seed, double x, double z) {
+        long i = (long) Math.floor(x), j = (long) Math.floor(z);
+        double fx = x - i, fz = z - j, sx = fx * fx * (3 - 2 * fx), sz = fz * fz * (3 - 2 * fz);
+        double a = unit(seed, i, j), b = unit(seed, i + 1, j), c = unit(seed, i, j + 1), d = unit(seed, i + 1, j + 1);
+        return (a + (b - a) * sx) * (1 - sz) + (c + (d - c) * sx) * sz;
+    }
 }

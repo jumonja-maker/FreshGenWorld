@@ -50,7 +50,14 @@ public final class RoadNetwork {
     public record Road(RoadLine line, VillagePlan a, VillagePlan b, RoadPainter.Materials[] materials) {
         boolean inVillage(int x, int z) { return a.inside(x, z) || b.inside(x, z); }
     }
-    private record Edge(long a, long b) { }
+    /** A pair of cells (lower first); a mixed hash (code audit 01.12 M-10: the packed keys hashed to i ^ j). */
+    private record Edge(long a, long b) {
+        @Override public int hashCode() { return (int) dev.freshgenerator.core.road.RoadHash.mix(a * 0x9E3779B97F4A7C15L + b); }
+    }
+    /** A placement cell (packed i, j) with a mixed hash. */
+    private record Cell(long v) {
+        @Override public int hashCode() { return (int) dev.freshgenerator.core.road.RoadHash.mix(v); }
+    }
 
     private final RegistryAccess registries;
     private final NoiseBasedChunkGenerator generator;
@@ -64,10 +71,15 @@ public final class RoadNetwork {
     private final double reach;
     /** Memos of pure values, bounded (code audit 25.11 K3: they grew without limit on long explorations; a dropped
      * value is computed again, the same). */
-    private final Memo<Long, RoadGraph.Site> sites = new Memo<>(1 << 17, "site");
-    private final Memo<Long, VillagePlan> plans = new Memo<>(1 << 13, "village plan");
+    private final Memo<Cell, RoadGraph.Site> sites = new Memo<>(1 << 17, "site");
+    /** A plan known again after its computation failed RETRIES times (the "none" left by the failures may have been
+     * evicted meanwhile) changes the decisions already taken on the pairs: they are taken again (audit 27bd45ad
+     * CODE-R27-EDGE: after 8192 other plans the evicted "none" came back as a first entry, and the pair kept its answer). */
+    private final Memo<Cell, VillagePlan> plans = new Memo<>(1 << 13, "village plan", () -> this.edges.clear());
     private final Memo<Edge, Boolean> edges = new Memo<>(1 << 16, "road pair");
-    private final Memo<Edge, Road> roads = new Memo<>(1 << 12, "road");
+    /** Roads, 2048 at most (code audit 01.12 M-8: about 25 KB each; a road is asked for by the chunks along it, which
+     * are generated close together - a dropped one is planned again, the same). */
+    private final Memo<Edge, Road> roads = new Memo<>(1 << 11, "road");
     /** Village starts the planner built, waiting for the world's structure stage: {structure, start} by start chunk. A
      * village is generated once - by the planner or by the world, whichever comes first (Structure.generate costs
      * ~0.7 s per village in this world: a height query per jigsaw connection). */
@@ -109,7 +121,7 @@ public final class RoadNetwork {
                 || (id.startsWith("minecraft:ruined_portal") && !id.endsWith("_ocean") && !id.endsWith("_nether"));
     }
     /** Boxes {minX, minZ, maxX, maxZ} of the surface structures of other sets that reach into a road's corridor. */
-    private List<int[]> foreign(RandomState state, RoadGraph.Site a, RoadGraph.Site b) {
+    private List<int[]> foreign(RandomState state, HydroField field, RoadGraph.Site a, RoadGraph.Site b) {
         var structures = structureState.get();
         if (structures == null) return List.of();
         double r = RoadGraph.corridor(a, b) / 2 + 96, mx = (a.x() + b.x()) / 2, mz = (a.z() + b.z()) / 2;
@@ -130,26 +142,32 @@ public final class RoadNetwork {
                     if (!RoadGraph.covers(a, b, pos.getMiddleBlockX(), pos.getMiddleBlockZ(), 96)) continue;
                     int[] box = foreignStarts.get(new Spot(si, pos.pack()), () -> {
                         if (!spread.isStructureChunk(structures, pos.x(), pos.z())) return null;
-                        StructureStart start = startAt(state, set, pos);
-                        if (start == null) return null;
-                        var bb = start.getBoundingBox();
-                        // A ruined portal spreads netherrack and magma far beyond its template (seed 314159265 X-318
-                        // Z5139: box 6x6, netherrack over 23x18): the road keeps 12 blocks off it, 3 off the others.
-                        String id = registries.lookupOrThrow(Registries.STRUCTURE).getResourceKey(start.getStructure())
-                                .map(k -> k.identifier().toString()).orElse("");
-                        int margin = id.startsWith("minecraft:ruined_portal") ? 12 : 3;
-                        return new int[]{bb.minX() - margin, bb.minZ() - margin, bb.maxX() + margin, bb.maxZ() + margin};
+                        String id = selected(state, field, set, pos);
+                        if (id == null) return null;
+                        // A conservative box round the start chunk instead of the start itself: building the start ran
+                        // findValidGenerationPoint, a new NoiseChunk and aquifer per corner, on the road planner a chunk
+                        // decoration waits for - 2/3 of the slowdown of a range window (audit 03.12: x1.5-1.65). A ruined
+                        // portal spreads netherrack and magma far beyond its template (seed 314159265 X-318 Z5139: box 6x6,
+                        // netherrack over 23x18): the road keeps 12 blocks more off it, 3 off the others.
+                        int margin = FOREIGN_REACH + (id.startsWith("minecraft:ruined_portal") ? 12 : 3), cx = pos.getMiddleBlockX(), cz = pos.getMiddleBlockZ();
+                        return new int[]{cx - margin, cz - margin, cx + margin, cz + margin};
                     });
                     if (box != null) out.add(box);
                 }
         }
         return out;
     }
-    /** The start of a structure set at a chunk with the native selection of ChunkGenerator.createStructures (weighted
-     * choice, the next one when a structure does not fit), or null. */
-    private StructureStart startAt(RandomState state, Holder<StructureSet> set, ChunkPos pos) {
+    /** Half-size of the box a surface structure of another set is taken to cover round its start chunk (the temples, huts,
+     * igloos and portals are 7-21 blocks across, set at the chunk; an outpost's tower 15). */
+    static final int FOREIGN_REACH = 24;
+    /** The structure the native selection of ChunkGenerator.createStructures picks at a chunk by the biome check alone
+     * (weighted choice, the next one when its biomes do not hold the chunk's middle at the ground of the drainage field),
+     * or null. The terrain checks of the structure itself are left out: a road may keep off a start that does not come. */
+    private String selected(RandomState state, HydroField field, Holder<StructureSet> set, ChunkPos pos) {
         var list = set.value().structures();
-        var climate = state.createClimateSampler(SamplerContext.builder().enableCaches().build());
+        int x = pos.getMiddleBlockX(), z = pos.getMiddleBlockZ();
+        int y = (int) Math.floor(field.model().terrain().at(x, z));
+        Holder<Biome> here = generator.getBiomeSource().createCachingResolver(state).getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock(y), QuartPos.fromBlock(z));
         List<StructureSet.StructureSelectionEntry> entries = new ArrayList<>(list);
         WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(0L));
         random.setLargeFeatureSeed(seed, pos.x(), pos.z());
@@ -162,11 +180,8 @@ public final class RoadNetwork {
                 for (var e : entries) { pick -= e.weight(); if (pick < 0) break; index++; }
             }
             var chosen = entries.get(index);
-            var structure = chosen.structure();
-            HolderSet<Biome> biomes = structure.value().biomes();
-            StructureStart start = structure.value().generate(structure, dimension, registries, generator, generator.getBiomeSource(), climate,
-                    state, templates, seed, pos, 0, height, biomes::contains);
-            if (start.isValid()) return start;
+            if (chosen.structure().value().biomes().contains(here))
+                return chosen.structure().unwrapKey().map(k -> k.identifier().toString()).orElse("");
             if (list.size() == 1) break;
             entries.remove(index);
             total -= chosen.weight();
@@ -205,18 +220,25 @@ public final class RoadNetwork {
     public StructureStart takePending(Holder<net.minecraft.world.level.levelgen.structure.Structure> structure, ChunkPos pos) {
         long key = pos.pack();
         Object[] p = pending.get(key);
-        if (p == null || p[0] != structure.value() || !pending.remove(key, p)) return null;
-        // The order queue lets go of it too (code audits 25.11 OpenAI 3, Opus KO-05: handed-over keys stayed in it).
-        pendingOrder.remove(key);
+        if (p == null || p[0] != structure.value()) return null;
+        // The order queue lets go of it too (code audits 25.11 OpenAI 3, Opus KO-05: handed-over keys stayed in it), under the
+        // lock of the publication: a start taken between its put and the add of its key left the key in the queue for good,
+        // and it evicted a later start of the same chunk (audit 03.12, DEEP-ROAD-HANDOFF).
+        synchronized (pendingOrder) {
+            if (!pending.remove(key, p)) return null;
+            pendingOrder.remove(key);
+        }
         return (StructureStart) p[1];
     }
     /** A village start the world built: the planner reads it instead of building it again. */
     public void record(Holder<net.minecraft.world.level.levelgen.structure.Structure> structure, ChunkPos pos, StructureStart start) {
         if (!start.isValid() || !placement.getPotentialStructureChunk(seed, pos.x(), pos.z()).equals(pos)) return;
-        long key = cell(Math.floorDiv(pos.x(), spacing), Math.floorDiv(pos.z(), spacing));
+        Cell key = new Cell(cell(Math.floorDiv(pos.x(), spacing), Math.floorDiv(pos.z(), spacing)));
         if (plans.holds(key)) return;
         String id = structure.unwrapKey().map(k -> k.identifier().getPath()).orElse("village_plains");
-        plans.offer(key, VillagePlan.of(start, id));
+        // A plan that replaces an absent one (its computation failed RETRIES times) changes the decisions already taken on the
+        // pairs - the village may be an end of a pair or stand between two (audit 03.12, DEEP-ROAD-EDGE): they are taken again.
+        if (plans.offer(key, VillagePlan.of(start, id))) edges.clear();
     }
 
     private static long cell(int i, int j) { return ((long) i << 32) ^ (j & 0xffffffffL); }
@@ -259,12 +281,35 @@ public final class RoadNetwork {
      * road; the generation around a new village took up to twice as long). Pure values: the same in any order. */
     private void prefetch(RandomState state, java.util.Collection<RoadGraph.Site> sites) {
         List<RoadGraph.Site> todo = new ArrayList<>();
-        for (RoadGraph.Site s : sites) if (!plans.map.containsKey(s.cell())) todo.add(s);
+        for (RoadGraph.Site s : sites) if (!plans.map.containsKey(new Cell(s.cell()))) todo.add(s);
         if (todo.size() <= 1) return;
         List<CompletableFuture<?>> running = new ArrayList<>(todo.size());
         for (RoadGraph.Site s : todo) running.add(CompletableFuture.runAsync(() -> plan(state, s), PLANNER));
-        for (CompletableFuture<?> f : running) f.join();
+        for (CompletableFuture<?> f : running) Memo.await(f);
     }
+    /** Roads planned ahead (code audit 01.12 V-3: a new pair of villages - their plans, the route, the drainage tiles of
+     * its ellipse - was planned by the decoration of the first chunk on the way, a synchronous stage: the whole server
+     * waited 0.1-1.5 s). A chunk that gets its structure starts asks for the roads that may cover it on a background
+     * thread; its decoration, several stages later, finds them planned or waits for the same computation (each memo key
+     * is computed once). Pure values: the same roads in any order. The queue is bounded: when it overflows, the oldest
+     * chunks are planned by their decoration as before. */
+    public void ahead(RandomState state, HydroField field, int chunkX, int chunkZ) {
+        AHEAD.execute(() -> {
+            try {
+                roadsAt(state, field, chunkX, chunkZ);
+            } catch (RuntimeException | StackOverflowError e) {
+                Diagnostics.warnOnce("road-ahead", "FreshGenerator: roads planned ahead of a chunk failed and are planned with it instead (" + e + ")");
+            }
+        });
+    }
+    private static final java.util.concurrent.ThreadPoolExecutor AHEAD = new java.util.concurrent.ThreadPoolExecutor(1, 1, 30,
+            java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>(1024), runnable -> {
+                Thread t = new Thread(runnable, "FreshGenerator road planner");
+                t.setDaemon(true);
+                t.setPriority(Thread.NORM_PRIORITY - 1);
+                return t;
+            }, new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
+    static { AHEAD.allowCoreThreadTimeOut(true); }
     private static final java.util.concurrent.ExecutorService PLANNER = java.util.concurrent.Executors.newFixedThreadPool(
             Math.max(1, Runtime.getRuntime().availableProcessors() - 2), runnable -> {
                 Thread t = new Thread(runnable, "FreshGenerator village planner");
@@ -290,7 +335,7 @@ public final class RoadNetwork {
      * about ten blocks (code audit 25.11: the chunk's middle alone missed a real snowy village). */
     RoadGraph.Site site(RandomState state, HydroField field, int i, int j) {
         long key = cell(i, j);
-        return sites.get(key, () -> {
+        return sites.get(new Cell(key), () -> {
             ChunkPos pos = placement.getPotentialStructureChunk(seed, i * spacing, j * spacing);
             // The cell's chance of a village (the set's frequency, user request 25.11): an empty cell is no site.
             var structures = structureState.get();
@@ -324,7 +369,7 @@ public final class RoadNetwork {
 
     /** The real village of a cell (the native structure selection with Structure.generate), or null. */
     VillagePlan plan(RandomState state, RoadGraph.Site s) {
-        return plans.get(s.cell(), () -> {
+        return plans.get(new Cell(s.cell()), () -> {
             int i = (int) (s.cell() >> 32), j = (int) s.cell();
             ChunkPos pos = placement.getPotentialStructureChunk(seed, i * spacing, j * spacing);
             var list = villages.value().structures();
@@ -348,11 +393,13 @@ public final class RoadNetwork {
                 StructureStart start = structure.value().generate(structure, dimension, registries, generator, generator.getBiomeSource(), climate,
                         state, templates, seed, pos, 0, height, biomes::contains);
                 if (start.isValid()) {
-                    if (pending.put(pos.pack(), new Object[]{structure.value(), start}) == null) pendingOrder.add(pos.pack());
-                    while (pending.size() > PENDING_LIMIT) {
-                        Long old = pendingOrder.poll();
-                        if (old == null) break;
-                        pending.remove(old);
+                    synchronized (pendingOrder) {
+                        if (pending.put(pos.pack(), new Object[]{structure.value(), start}) == null) pendingOrder.add(pos.pack());
+                        while (pending.size() > PENDING_LIMIT) {
+                            Long old = pendingOrder.poll();
+                            if (old == null) break;
+                            pending.remove(old);
+                        }
                     }
                     return VillagePlan.of(start, structure.unwrapKey().map(k -> k.identifier().getPath()).orElse("village_plains"));
                 }
@@ -364,45 +411,70 @@ public final class RoadNetwork {
         });
     }
 
+    /** Blocks a road keeps off the pieces of a third village near its corridor (and off the inside of its area). */
+    static final int OTHER_VILLAGE = 8;
+
     private Road road(RandomState state, HydroField field, RoadGraph.Site a, RoadGraph.Site b) {
         return roads.get(new Edge(a.cell(), b.cell()), () -> {
             VillagePlan pa = plan(state, a), pb = plan(state, b);
             if (pa == null || pb == null || pa.exits().isEmpty() || pb.exits().isEmpty()) return null;
             // Other villages near the corridor: the road keeps off them (it joins its two villages only). Only real ones:
-            // an approximate site without a village made the road bend round empty land (code audit 25.11 OpenAI 5).
-            List<double[]> avoid = new ArrayList<>();
+            // an approximate site without a village made the road bend round empty land (code audit 25.11 OpenAI 5). Their
+            // area as built - the box of their pieces and a margin round every piece (code audit 01.12 M-4: a square of
+            // 72 blocks round the start chunk missed the outer houses, up to 90 blocks out, and kept the road off empty
+            // land on the other side).
+            List<VillagePlan> others = new ArrayList<>();
             List<RoadGraph.Site> corridor = new ArrayList<>();
             int cs = spacing * 16;
             double minX = Math.min(pa.x(), pb.x()) - reach / 2, maxX = Math.max(pa.x(), pb.x()) + reach / 2;
             double minZ = Math.min(pa.z(), pb.z()) - reach / 2, maxZ = Math.max(pa.z(), pb.z()) + reach / 2;
-            for (int j = Math.floorDiv((int) minZ, cs) - 1; j <= Math.floorDiv((int) maxZ, cs) + 1; j++)
-                for (int i = Math.floorDiv((int) minX, cs) - 1; i <= Math.floorDiv((int) maxX, cs) + 1; i++) {
+            for (int j = Math.floorDiv((int) Math.floor(minZ), cs) - 1; j <= Math.floorDiv((int) Math.ceil(maxZ), cs) + 1; j++)
+                for (int i = Math.floorDiv((int) Math.floor(minX), cs) - 1; i <= Math.floorDiv((int) Math.ceil(maxX), cs) + 1; i++) {
                     RoadGraph.Site s = site(state, field, i, j);
                     if (s != null && s.cell() != a.cell() && s.cell() != b.cell() && RoadGraph.covers(a, b, s.x(), s.z(), 72)) corridor.add(s);
                 }
             prefetch(state, corridor);
-            for (RoadGraph.Site s : corridor) if (plan(state, s) != null) avoid.add(new double[]{s.x(), s.z()});
-            List<int[]> structures = foreign(state, a, b);
+            for (RoadGraph.Site s : corridor) { VillagePlan o = plan(state, s); if (o != null) others.add(o); }
+            List<int[]> structures = foreign(state, field, a, b);
             RoadRouter.Blocked blocked = (x, z) -> {
                 if (pa.building(x, z, 1) || pb.building(x, z, 1)) return true;
-                for (double[] o : avoid) if (Math.abs(x - o[0]) < 72 && Math.abs(z - o[1]) < 72) return true;
+                for (VillagePlan o : others) if (o.keepsOff(x, z, OTHER_VILLAGE)) return true;
                 for (int[] o : structures) if (x >= o[0] && x <= o[2] && z >= o[1] && z <= o[3]) return true;
                 return false;
             };
+            var settings = generator.generatorSettings().value();
+            RoadHoles holes = new RoadHoles(dev.freshgenerator.landform.LandformDensity.world(state, settings),
+                    dev.freshgenerator.landform.CaveHallDensity.model(state, settings),
+                    dev.freshgenerator.landform.CaveRoomDensity.model(state, settings, registries), field.model().terrain());
             RoadRouter router = new RoadRouter(new FieldTerrain(field), blocked, (x, z) -> pa.inside(x, z) || pb.inside(x, z),
-                    (x, z) -> pa.near(x, z, 16) || pb.near(x, z, 16));
+                    (x, z) -> pa.near(x, z, 16) || pb.near(x, z, 16), holes);
             long id = dev.freshgenerator.core.road.RoadHash.of(seed, a.cell(), b.cell());
             RoadLine line = router.plan(id, seed, pa.exits(), pb.exits(), a.x(), a.z(), b.x(), b.z(), RoadGraph.corridor(a, b));
-            if (line == null) return null;
+            if (line == null) { unbuilt(pa, pb, router.outcome); return null; }
             BiomeResolver biomes = generator.getBiomeSource().createCachingResolver(state);
             RoadPainter.Materials[] materials = new RoadPainter.Materials[line.bridges.size()];
+            HydroField.Column column = new HydroField.Column();
             for (int k = 0; k < materials.length; k++) {
                 Bridge br = line.bridges.get(k);
                 int bx = br.alongX ? (br.lo + br.hi) / 2 : br.centre, bz = br.alongX ? br.centre : (br.lo + br.hi) / 2;
-                materials[k] = RoadPainter.Materials.of(biomes.getNoiseBiome(QuartPos.fromBlock(bx), QuartPos.fromBlock(br.water), QuartPos.fromBlock(bz)), br.seed);
+                // The biome of the valley the bridge stands in, read at the ground before the river cut it (code audit
+                // 01.12 M-3: at the water of a deep valley the source answers with the underground - an oak or cobblestone
+                // bridge in a spruce or acacia land; HydroBiomes stores the surface biome there as well).
+                field.column(bx, bz, column);
+                int y = Math.max(br.deck, (int) Math.floor(column.base));
+                materials[k] = RoadPainter.Materials.of(biomes.getNoiseBiome(QuartPos.fromBlock(bx), QuartPos.fromBlock(y), QuartPos.fromBlock(bz)), br.seed);
             }
             return new Road(line, pa, pb, materials);
         });
+    }
+    private final java.util.concurrent.atomic.AtomicInteger unbuilt = new java.util.concurrent.atomic.AtomicInteger();
+    /** Why a pair of villages got no road, in the log: the first eight of a world, then the 16th, 32nd... (code audit
+     * 01.12 M-12: the reason was known to the router and lost). */
+    private void unbuilt(VillagePlan pa, VillagePlan pb, String outcome) {
+        int n = unbuilt.incrementAndGet();
+        if (n <= 8 || Integer.bitCount(n) == 1)
+            Diagnostics.sink.accept("FreshGenerator: no road between the " + pa.type() + " village at " + pa.x() + "," + pa.z() + " and the "
+                    + pb.type() + " village at " + pb.x() + "," + pb.z() + ": " + outcome + " (" + n + (n == 1 ? " pair" : " pairs") + " in this world so far)");
     }
 
     /** Planned roads so far (audits). */
@@ -413,57 +485,84 @@ public final class RoadNetwork {
     }
     public int sitesKnown() { return sites.map.size(); }
 
-    /** Once-per-key computation shared by the generation threads (the others wait for the first). A failure is kept as
-     * "none" (code audit 25.11 N-9: a failure dropped the entry, so one chunk drew the road and the next skipped it, and
-     * every chunk paid the computation again); past the limit the finished entries are dropped and computed again. */
+    /** Once-per-key computation shared by the generation threads (the others wait for the first). A failure (an
+     * exception) is computed again at once, up to RETRIES times, and then kept as "none" (code audit 01.12 V-1: a failed
+     * village plan was retried only by the next request, while the pair and the road computed from it in the same request
+     * kept "no road" for the whole session - and after a restart the new chunks drew the road the old ones lacked); a value
+     * offered meanwhile wins. Past the limit the oldest finished entries are dropped and computed again. */
     static final class Memo<K, V> {
         final ConcurrentHashMap<K, CompletableFuture<V>> map = new ConcurrentHashMap<>();
         /** Keys in the order they came: past the limit the oldest finished quarter goes (code audits 25.11 Fable K-09,
          * Opus KO-05: dropping every finished entry at once made each village near the player plan again in a row). */
         final java.util.concurrent.ConcurrentLinkedQueue<K> order = new java.util.concurrent.ConcurrentLinkedQueue<>();
         private final java.util.concurrent.atomic.AtomicInteger failures = new java.util.concurrent.atomic.AtomicInteger();
-        /** Failed computations per key: a failure is no fact about the world - the key is computed again, up to
-         * RETRIES times (code audits 26.11 OpenAI FG94-02, FG094-02: one transient exception kept the plan absent until
-         * the entry was evicted, and the village the world then built could not replace it). */
-        private final ConcurrentHashMap<K, Integer> failed = new ConcurrentHashMap<>();
+        /** Computations of a key that fail in a row before "none" is kept (code audits 26.11 OpenAI FG94-02, FG094-02: a
+         * failure is no fact about the world). */
         static final int RETRIES = 3;
         private final int limit;
         private final String what;
-        Memo(int limit, String what) { this.limit = limit; this.what = what; }
+        /** Keys whose computation failed RETRIES times and holds "none" (or held it before an eviction); bounded, failures
+         * are rare. */
+        private final java.util.Set<K> failed = ConcurrentHashMap.newKeySet();
+        /** Run when a key of {@code failed} gets a value (computed again after an eviction, or offered). */
+        private final Runnable recovered;
+        Memo(int limit, String what) { this(limit, what, null); }
+        Memo(int limit, String what, Runnable recovered) { this.limit = limit; this.what = what; this.recovered = recovered; }
+        private void recovered(K key) {
+            if (failed.remove(key) && recovered != null) recovered.run();
+        }
         V get(K key, Supplier<V> compute) {
             CompletableFuture<V> f = map.get(key);
-            if (f != null) return f.join();
+            if (f != null) return await(f);
             if (map.size() > limit) trim();
             CompletableFuture<V> mine = new CompletableFuture<>();
             f = map.putIfAbsent(key, mine);
-            if (f != null) return f.join();
-            V v;
-            try {
-                v = compute.get();
-            } catch (RuntimeException e) {
-                // Reported at the 1st, 2nd, 4th, 8th... failure of this world (code audits 25.11 Fable K-10, Opus KO-12:
-                // one message per program run hid the next world's failures).
-                int n = failures.incrementAndGet();
-                if (Integer.bitCount(n) == 1) Diagnostics.sink.accept("FreshGenerator: a " + what + " for village roads failed and is skipped ("
-                        + n + (n == 1 ? " failure" : " failures") + " in this world so far): " + e);
-                v = null;
-                if (failed.size() > limit) failed.clear();
-                // The waiting threads get no value this time; the next request computes it again - unless a value was
-                // offered meanwhile: it completed this very future and stays (code audit 28.11: the catch removed an
-                // offered village plan, the next request planned it again). Checked and removed in one operation on the
-                // key, which offer also runs in.
-                if (!mine.isDone() && failed.merge(key, 1, Integer::sum) < RETRIES) dropUnlessOffered(key, mine);
-            } catch (Error e) {
-                dropUnlessOffered(key, mine);
-                mine.completeExceptionally(e);
-                throw e;
+            if (f != null) return await(f);
+            V v = null;
+            boolean gaveUp = false;
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    v = compute.get();
+                    break;
+                } catch (RuntimeException e) {
+                    report(e);
+                    // A value offered meanwhile (a village the world built) completed this very future and wins (code audits
+                    // 27.11 K-10, 28.11); otherwise the key is computed again at once, and after RETRIES failures it holds "none".
+                    if (mine.isDone() || attempt >= RETRIES) { v = null; gaveUp = !mine.isDone(); break; }
+                } catch (Error e) {
+                    dropUnlessOffered(key, mine);
+                    mine.completeExceptionally(e);
+                    throw e;
+                }
             }
-            // A key enters the eviction order once it stays (a removed failure left its key in the queue for ever: 10 000
-            // keys for an empty map, code audit 27.11 OpenAI K-11). A value offered meanwhile has completed the future
-            // already and wins over this computation (K-10: an offered plan was lost to a null finishing later).
+            // A key enters the eviction order once it stays (code audit 27.11 OpenAI K-11).
             if (map.get(key) == mine) order.add(key);
-            mine.complete(v);
+            if (mine.complete(v)) {
+                if (gaveUp) {
+                    if (failed.size() >= limit) failed.clear();
+                    failed.add(key);
+                } else if (v != null) recovered(key);
+            }
             return mine.join();
+        }
+        /** The value of a computation another thread runs, waited for without running other tasks meanwhile: a join in a
+         * worker of the game's pool helps with unrelated chunk tasks, which may wait in turn for a drainage tile or a plan
+         * the waiting thread holds - a ring of waits (01.12, the server stopped at "Selecting global world spawn"). The
+         * road planner ahead (RoadNetwork.ahead) runs keys the decoration then waits for. */
+        static <V> V await(CompletableFuture<V> f) {
+            // A managed block (the pool may start a spare worker meanwhile), shared with the drainage tiles.
+            return dev.freshgenerator.core.Waits.await(f);
+        }
+        /** Reported at the 1st, 2nd, 4th, 8th... failure of this world (code audits 25.11 Fable K-10, Opus KO-12), with the
+         * top frames of the stack (audit 30.11, seed 4242: a ConcurrentModificationException without them). */
+        private void report(RuntimeException e) {
+            int n = failures.incrementAndGet();
+            if (Integer.bitCount(n) != 1) return;
+            StringBuilder at = new StringBuilder();
+            StackTraceElement[] st = e.getStackTrace();
+            for (int k = 0; k < Math.min(6, st.length); k++) at.append(k == 0 ? " at " : " < ").append(st[k]);
+            Diagnostics.sink.accept("FreshGenerator: a " + what + " for village roads failed (" + n + (n == 1 ? " failure" : " failures")
+                    + " in this world so far; computed again up to " + RETRIES + " times): " + e + at);
         }
         /** Removes a computation's own entry unless an offered value completed it (atomic with offer). */
         private void dropUnlessOffered(K key, CompletableFuture<V> mine) {
@@ -471,18 +570,25 @@ public final class RoadNetwork {
         }
         /** A value known from elsewhere (a village the world built): it replaces an absent or failed entry, never a
          * value. The limit holds here as well (code audit 26.11 OpenAI FG094-03: 10 000 offers past a limit of 4). */
-        void offer(K key, V value) {
-            if (value == null) return;
+        /** Returns whether the value replaced an entry already decided as absent (or failed). */
+        boolean offer(K key, V value) {
+            if (value == null) return false;
             if (map.size() > limit) trim();
-            boolean[] added = {false};
+            boolean[] added = {false}, replaced = {false};
             map.compute(key, (k, f) -> {
                 if (f == null) { added[0] = true; return CompletableFuture.completedFuture(value); }
                 if (!f.isDone() && f.complete(value)) return f; // a computation in flight: the known value wins
-                return f.isDone() && !f.isCompletedExceptionally() && f.getNow(null) == null ? CompletableFuture.completedFuture(value) : f;
+                if (f.isDone() && (f.isCompletedExceptionally() || f.getNow(null) == null)) { replaced[0] = true; return CompletableFuture.completedFuture(value); }
+                return f;
             });
             if (added[0]) order.add(key);
-            failed.remove(key);
+            // An entry added where a failed "none" was evicted is a replacement as well (audit 27bd45ad CODE-R27-EDGE).
+            if (added[0] && failed.contains(key)) replaced[0] = true;
+            if (replaced[0]) failed.remove(key);
+            return replaced[0];
         }
+        /** Forgets every entry (decisions that depended on what changed are taken again). */
+        synchronized void clear() { map.clear(); order.clear(); failed.clear(); }
         /** Whether a key holds a value (not an absent, failed or unfinished entry). */
         boolean holds(K key) {
             CompletableFuture<V> f = map.get(key);

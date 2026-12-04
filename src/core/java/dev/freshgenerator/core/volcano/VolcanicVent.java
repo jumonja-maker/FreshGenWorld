@@ -10,7 +10,8 @@ package dev.freshgenerator.core.volcano;
  * </ul>
  * The shape is a grid of columns around the centre: the top of the solid ground relative to the ground at the centre,
  * and where lava stands, its top. Every lava column is closed on its four sides by lava or by ground reaching the lava top
- * (no lava runs out). */
+ * (no lava runs out). Most monogenetic cones die within years to decades: a share of the cones is extinct - its crater a
+ * shallow dish of tephra without lava (audit 01.12). */
 public final class VolcanicVent {
     public enum Kind { CONE, PIT }
     /** Column codes of the material layer. */
@@ -18,6 +19,14 @@ public final class VolcanicVent {
     public static final int NO_LAVA = Integer.MIN_VALUE;
 
     public final Kind kind;
+    /** Share of the cones that are extinct (no lava in the crater). */
+    public static final double EXTINCT_SHARE = 0.4;
+    /** An extinct cone: a dish of tephra in the crater, no lava, no magma. */
+    public final boolean extinct;
+    /** Largest lobe factor of the outline (1 + 0.14 + 0.05): the grid holds the lobed figure. */
+    static final double LOBE_MAX = 1.19;
+    /** Outer edge of the apron of fallen scoria round a cone's foot (normalized distance). */
+    static final double APRON = 1.3;
     /** Grid half size (blocks): the grid spans -r..r on both axes. */
     public final int r;
     /** Height above the ground (cone) or depth below it (pit). */
@@ -27,13 +36,17 @@ public final class VolcanicVent {
 
     public VolcanicVent(Kind kind, long seed) {
         this.kind = kind;
+        this.extinct = kind == Kind.CONE && unit(seed, 9) < EXTINCT_SHARE;
         double angle = unit(seed, 1) * Math.PI;
         double minor = kind == Kind.CONE ? 6 + 2 * unit(seed, 2) : 5 + 2 * unit(seed, 2);
         double major = minor * (1.15 + 0.3 * unit(seed, 3));
         size = kind == Kind.CONE ? 3 + (int) Math.floor(unit(seed, 4) * 4) : 5 + (int) Math.floor(unit(seed, 4) * 3);
-        // Scoria strewn round a cone to 1.7 of its radius (the grid then stays within a chunk around the centre chunk).
+        // Scoria strewn round a cone to 1.7 of its radius (the grid then stays within a chunk around the centre chunk; the
+        // strewn scoria follows the plain ellipse). The ring of a pit follows its lobed outline: the grid holds the lobes -
+        // with the grid cut to the plain ellipse the ring ran into the edge of the grid and stopped in a straight line, a
+        // dark box with a raised frame (audit 01.12 M-7).
         double scatter = kind == Kind.CONE ? 1.7 : 1.25;
-        r = (int) Math.ceil(major * scatter) + 1;
+        r = (int) Math.ceil(major * scatter * (kind == Kind.CONE ? 1 : LOBE_MAX)) + 1;
         int n = 2 * r + 1;
         top = new int[n * n]; lava = new int[n * n]; code = new int[n * n]; q = new double[n * n];
         double ca = Math.cos(angle), sa = Math.sin(angle);
@@ -48,9 +61,19 @@ public final class VolcanicVent {
             q[i] = d;
             lava[i] = NO_LAVA;
             if (kind == Kind.CONE) {
-                if (d < crater) { top[i] = size - 3; lava[i] = size - 1; code[i] = CRATER; }
-                else if (d < 1) { top[i] = (int) Math.round(size * Math.pow((1 - d) / (1 - crater), 1.3)); code[i] = top[i] > 0 ? SHELL : SCATTER; }
-                else if (d < scatter && unit(seed, 100 + i) < 0.6 * (scatter - d) / (scatter - 1)) code[i] = SCATTER;
+                if (d < crater) {
+                    top[i] = extinct ? size - 2 : size - 3;
+                    if (!extinct) lava[i] = size - 1;
+                    code[i] = CRATER;
+                } else if (d < 1) top[i] = (int) Math.round(size * Math.pow((1 - d) / (1 - crater), 1.3));
+                // An apron of fallen scoria round the foot, a block high and ragged at its edge: the cone rises from a
+                // gentle skirt (a dark heap set straight on the sand read as placed - audit 01.12).
+                if (code[i] == NONE && top[i] <= 0 && d < APRON && unit(seed, 300 + i) < Math.min(1, (APRON - d) / (APRON - 1))) top[i] = 1;
+                if (code[i] == NONE) {
+                    double plain = Math.sqrt((u / major) * (u / major) + (v / minor) * (v / minor));
+                    if (top[i] > 0) code[i] = SHELL;
+                    else if (d < 1 || plain < scatter && unit(seed, 100 + i) < 0.6 * (scatter - plain) / (scatter - 1)) code[i] = SCATTER;
+                }
             } else {
                 if (d < pool) { top[i] = -size - 1; lava[i] = -size + 1; code[i] = CRATER; }
                 else if (d < 1) { top[i] = -(int) Math.round(size * Math.pow((1 - d) / (1 - pool), 0.9)); code[i] = SHELL; }

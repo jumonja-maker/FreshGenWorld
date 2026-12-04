@@ -74,9 +74,11 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
     }
     return policyBits;
    }
-   float climate(){if(!column.climateReady){column.climate=t.get();column.climateReady=true;}return column.climate;}
-   float eroded(){if(!column.erodedReady){column.eroded=e.get();column.erodedReady=true;}return column.eroded;}
-   float wetness(){if(!column.wetnessReady){column.wetness=landscape?m.get():0;column.wetnessReady=true;}return column.wetness;}
+   // Code audit 01.12 (06 2.15): a non-finite field value (a later graph change) is reported once and read as the
+   // neutral 0 - the material models reject non-finite inputs, and an exception here stops the server.
+   float climate(){if(!column.climateReady){column.climate=finite(t.get(),"temperature");column.climateReady=true;}return column.climate;}
+   float eroded(){if(!column.erodedReady){column.eroded=finite(e.get(),"erosion");column.erodedReady=true;}return column.eroded;}
+   float wetness(){if(!column.wetnessReady){column.wetness=landscape?finite(m.get(),"moisture"):0;column.wetnessReady=true;}return column.wetness;}
    // The continuous ground slope costs four height samples; it is computed once per
    // column and only when a branch actually needs it.
    double slope(int x,int z){
@@ -113,6 +115,11 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
     if(x!=lastX||z!=lastZ||column.x!=x||column.z!=z){
      if(column.x!=x||column.z!=z){
       float ground0=h.get();
+      // A non-finite ground height leaves the column to the native rules (EcotoneModel.sample rejects it).
+      if(!Float.isFinite(ground0)){
+       dev.freshgenerator.core.Diagnostics.broken("surface-height","FreshGenerator surface: invalid ground height at "+x+","+z);
+       return null;
+      }
       // The patches and the activity of a column do not depend on its temperature (EcotoneModel.sample: only the
       // historical snow fields, which no rule reads, do): the column is entered without reading it.
       column.enter(x,z,ground0,EcotoneModel.sample(seed,x,z,ground0,0));
@@ -184,6 +191,11 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
   static Column of(MaterialRuleContext c,java.util.List<Object> key){
    synchronized(CONTEXTS){return CONTEXTS.computeIfAbsent(c,k->new java.util.HashMap<>()).computeIfAbsent(key,k->new Column());}
   }
+ }
+ private static float finite(float value,String field){
+  if(Float.isFinite(value))return value;
+  dev.freshgenerator.core.Diagnostics.broken("surface-"+field,"FreshGenerator surface: invalid "+field+" field");
+  return 0;
  }
  /** Bits of the policy sets a biome belongs to (EcotonePolicy). */
  private static final int ALPINE=1,SHORE=2,FOREST=4,MESA=8,CLIFF=16,SEABED=32;

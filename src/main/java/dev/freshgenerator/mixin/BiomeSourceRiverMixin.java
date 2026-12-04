@@ -33,12 +33,19 @@ abstract class BiomeSourceRiverMixin {
     @WrapOperation(method = "findClosestBiome3d", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/world/level/biome/BiomeSource;createCachingResolver(Lnet/minecraft/world/level/levelgen/RandomState;)Lnet/minecraft/world/level/biome/BiomeResolver;"), require = 1)
     private BiomeResolver freshgenerator$rivers(BiomeSource self, RandomState state, Operation<BiomeResolver> original,
-                                               @Local(argsOnly = true) Predicate<Holder<Biome>> wanted, @Local(argsOnly = true) BlockPos origin) {
+                                               @Local(argsOnly = true) Predicate<Holder<Biome>> wanted, @Local(argsOnly = true) BlockPos origin,
+                                               @Local(argsOnly = true) net.minecraft.world.level.LevelReader level) {
         BiomeResolver resolver = original.call(self, state);
         HydroField field = HydrologyDensity.boundField(state);
+        // The noise of the world, for a place to stand in a cave biome (CaveSpot).
+        net.minecraft.world.level.levelgen.NoiseGeneratorSettings settings = level instanceof net.minecraft.server.level.ServerLevel server
+                && server.getChunkSource().getGenerator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noise
+                ? noise.generatorSettings().value() : null;
         BiomeResolver search = field != null ? HydroBiomes.search(resolver, field, self, wanted, origin,
-                dev.freshgenerator.landform.IslandBiomes.of(state, dev.freshgenerator.landform.LandformDensity.boundWorld(state), self),
-                dev.freshgenerator.hydrology.CoastBiomes.of(state, null, self, field)) : resolver;
+                dev.freshgenerator.landform.IslandBiomes.of(state, dev.freshgenerator.landform.LandformDensity.boundWorld(state), self, settings),
+                dev.freshgenerator.hydrology.CoastBiomes.of(state, null, self, field),
+                dev.freshgenerator.underground.CaveBiomes.ofBound(state, self, field), state, settings) : resolver;
+        if (search instanceof HydroBiomes.Search s) s.level(level);
         freshgenerator$search.set(search instanceof HydroBiomes.Search s ? s : null);
         return search;
     }

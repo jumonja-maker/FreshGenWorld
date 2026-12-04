@@ -30,4 +30,13 @@ public interface HydroInputs {
     /** Share of the rain at (x, z) that soaks into the ground instead of running off, 0..1: the young cones of volcanoes
      * (scoria, ash and broken lava take the rain; their water comes out in springs at the foot). */
     default double infiltration(int x, int z) { return 0; }
+    /** Whether (x, z) lies in the doline of a ponor (Landforms.Ponor): a basin whose bottom lies there ends the water
+     * that reaches it - no lake, no breach; the stream runs down into it and sinks into the karst. */
+    default boolean ponor(int x, int z) { return false; }
+    /** How much the doline of a ponor lowers the ground at (x, z) (Landforms.Ponor.drop), 0 elsewhere: the lattice node on
+     * its bottom stands that much lower than the ground round it would put it (HydroModel.ponorTakes asks what the node
+     * drained without it). */
+    default double ponorDepth(int x, int z) { return 0; }
+    /** The karst field at (x, z) (Landforms.karst; karst above Landforms.KARST), or -1 without one. */
+    default double karst(int x, int z) { return -1; }
 }

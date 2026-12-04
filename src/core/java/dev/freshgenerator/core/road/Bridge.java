@@ -69,23 +69,29 @@ public final class Bridge {
         int n = hi - lo + 1;
         int half = halfWidth(type);
         this.c0 = centre - half; this.c1 = centre + half;
-        this.rise = type == Type.STONE ? (n >= 20 ? 2 : n >= 11 ? 1 : 0) : 0;
+        // A stone deck rises over its span: a hump of a block over short spans (a single-arch bridge), two over long ones.
+        this.rise = type == Type.STONE ? (n >= 20 ? 2 : n >= 4 ? 1 : 0) : 0;
         double u = RoadHash.unit(seed, 7, 0);
         this.rails = switch (type) {
             case WOOD -> u < 0.25 ? 0 : u < 0.5 ? 1 : 2;
             case STONE -> u < 0.3 ? 0 : 2;
             default -> 0;
         };
-        // Posts and pillars evenly over the water.
+        // Posts and pillars over the water, their spacing per bridge (code audit 01.12: posts every 4 blocks on every
+        // wooden bridge, every 3 on every boardwalk - one stamp): wooden posts every 3-5 blocks, boardwalk posts every 3-4,
+        // stone pillars evenly, one per 5-7 blocks of water.
+        double w = RoadHash.unit(seed, 8, 0);
         List<Integer> p = new ArrayList<>();
         if (type == Type.STONE) {
-            int count = n >= 8 ? Math.max(1, (int) Math.round(n / 6.0)) : 0;
+            int count = n >= 8 ? Math.max(1, (int) Math.round(n / (5 + 2 * w))) : 0;
             for (int k = 1; k <= count; k++) p.add(lo - 1 + (int) Math.round(k * (n + 1) / (double) (count + 1)));
         } else if (type == Type.WOOD) {
-            for (int a = lo; a <= hi; a += 4) p.add(a);
-            if ((hi - lo) % 4 >= 2) p.add(hi);
+            int stepAlong = 3 + (int) (w * 3);
+            for (int a = lo; a <= hi; a += stepAlong) p.add(a);
+            if ((hi - lo) % stepAlong >= 2) p.add(hi);
         } else if (type == Type.BOARDWALK) {
-            for (int a = lo + 1; a <= hi; a += 3) p.add(a);
+            int stepAlong = 3 + (int) (w * 2);
+            for (int a = lo + 1; a <= hi; a += stepAlong) p.add(a);
         }
         this.posts = p.stream().mapToInt(Integer::intValue).toArray();
         this.logY = deck;
@@ -199,7 +205,9 @@ public final class Bridge {
             out.add(Type.BOARDWALK);
             out.add(Type.WOOD);
         } else if (n <= 7) {
-            out.add(depth <= 1 && u < 0.2 ? Type.STEPPING : u < 0.45 ? Type.BOARDWALK : Type.WOOD);
+            // A small stone arch over a stream of 4-7 blocks as well (code audit 01.12: no stone bridge at all on 65 km of
+            // roads - crossings are found where rivers are narrow, and only spans from 8 blocks could be of stone).
+            out.add(depth <= 1 && u < 0.15 ? Type.STEPPING : u < 0.4 ? Type.BOARDWALK : u < 0.72 ? Type.WOOD : Type.STONE);
             out.add(Type.BOARDWALK);
             out.add(Type.WOOD);
             out.add(Type.STONE);
@@ -278,8 +286,14 @@ public final class Bridge {
      * them); ruined bridges are not crossings. Stepping stones: the stones at the banks (the stream between is shallow). */
     boolean passable() {
         if (state == State.RUINED) return true;
-        if (type == Type.STEPPING)
-            return Math.abs(stoneY(lo) - tops[lo - 1 - topsStart]) <= 1 && Math.abs(stoneY(hi) - tops[hi + 1 - topsStart]) <= 1;
+        if (type == Type.STEPPING) {
+            // From the ground beyond each bank, onto the bank (a stone set on it where the ground beyond is two blocks
+            // higher), onto the stone at the water (audit 01.12, seed 656023301501852 X-3521 Z-7774..-7770: a bank column
+            // two blocks below the ground beyond it - the line check skips the bridge, so nothing saw that step).
+            int west = bankTop(lo - 1, -1), east = bankTop(hi + 1, 1);
+            return Math.abs(stoneY(lo) - west) <= 1 && Math.abs(stoneY(hi) - east) <= 1
+                    && Math.abs(tops[lo - 2 - topsStart] - west) <= 1 && Math.abs(tops[hi + 2 - topsStart] - east) <= 1;
+        }
         int prev = tops[start - 1 - topsStart];
         for (int a = start; a <= end + 1; a++) {
             int top = a > end ? tops[a - topsStart] : walkTop(a);
@@ -297,6 +311,12 @@ public final class Bridge {
             if (role == DECK || role == STAIR || role == LOG || role == STEP || role == SUPPORT) best[0] = Math.max(best[0], y);
         });
         return best[0] == Integer.MIN_VALUE ? water - 1 : best[0];
+    }
+    /** The block a walker stands on at a bank column of stepping stones: its ground, or a stone set on it where the ground
+     * beyond (out from the water) is two blocks higher. */
+    private int bankTop(int a, int out) {
+        int t = tops[a - topsStart];
+        return tops[a + out - topsStart] - t == 2 ? t + 1 : t;
     }
     /** Height of a stepping stone: a block higher next to a bank two blocks above the water (a step out of the stream). */
     private int stoneY(int a) {
@@ -423,7 +443,14 @@ public final class Bridge {
 
     private void stepping(int a, int c, Sink out) {
         if (c != centre) return;
-        if (a < lo || a > hi) { if (a == lo - 1 || a == hi + 1) out.put(tops[a - topsStart], APPROACH, NORMAL, 0, 0); return; }
+        if (a < lo || a > hi) {
+            if (a == lo - 1 || a == hi + 1) {
+                int top = tops[a - topsStart], step = bankTop(a, a == lo - 1 ? -1 : 1);
+                if (step > top) out.put(step, STEP, aged(a, c, STEP, step), 0, 0);
+                else out.put(top, APPROACH, NORMAL, 0, 0);
+            }
+            return;
+        }
         if ((a - lo) % 2 != 0 && a != hi) return;
         // The stones at the banks always stay: the steps out of the stream.
         if (a != lo && a != hi && !keep(STEP, a, c, water)) return;
@@ -479,8 +506,10 @@ public final class Bridge {
             // Arches hang under the deck against the pillars and the banks.
             if (stone && kept) {
                 boolean nextToPillar = contains(posts, a - 1) || contains(posts, a + 1);
-                int dir = contains(posts, a - 1) || a == lo ? -1 : 1;
-                if ((nextToPillar || a == lo || a == hi) && y - 1 > water && keep(ARCH, a, c, y)) out.put(y - 1, ARCH, aged(a, c, ARCH, y), dir, 0);
+                // Without pillars the arch springs from the banks: two blocks of it on each side.
+                boolean nextToBank = a == lo || a == hi || (posts.length == 0 && (a == lo + 1 || a == hi - 1));
+                int dir = contains(posts, a - 1) || (posts.length == 0 ? a <= (lo + hi) / 2 : a == lo) ? -1 : 1;
+                if ((nextToPillar || nextToBank) && y - 1 > water && keep(ARCH, a, c, y)) out.put(y - 1, ARCH, aged(a, c, ARCH, y), dir, 0);
             }
         }
         // Rails along the deck edges, only over a deck that is still there (no fence hanging over a hole).

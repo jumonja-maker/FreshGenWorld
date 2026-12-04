@@ -29,7 +29,9 @@ final class HydroParallel {
             new LinkedBlockingQueue<>(), runnable -> {
         Thread t = new Thread(runnable, "FreshGenerator drainage sampler");
         t.setDaemon(true);
-        t.setPriority(Thread.NORM_PRIORITY - 1);
+        // The caller waits for the items its helpers started: a helper below the priority of the game's workers starved
+        // under full load and held the caller (and its tile) for seconds - a priority inversion (audit 01.12, 02 B-6).
+        t.setPriority(Thread.NORM_PRIORITY);
         return t;
     });
 

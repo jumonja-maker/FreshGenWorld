@@ -25,15 +25,19 @@ import java.util.List;
  * blocks above the foot), and craters and calderas cut down from that same level (no seam at the rim; OpenAI 26.11:
  * 18 blocks between two columns of a caldera rim).
  * <p><b>Impact craters</b> (one candidate per {@link #CRATER_CELL} cell): simple bowls (depth ~0.2 of the diameter,
- * Melosh 1989), larger ones with a flat floor and a central peak, a raised rim and an ejecta blanket thinning with the
- * cube of the distance (McGetchin et al. 1973). The excavation is a bowl at a fixed height below the pre-impact ground
- * at the centre: on a slope it cuts the uphill side into a steep crescent scarp and opens downhill. Three ages: fresh
- * (sharp), old (softened, partly filled) and ancient (a low ring). Rare: about one per 100 km2 of land, a fifth fresh.
- * <p><b>Rifts</b> (one candidate per {@link #RIFT_CELL} cell, likelier in mountains): a chasm along a bent line, from a
- * few hundred blocks long and some twenty deep to three kilometres long and up to {@link #RIFT_DEPTH_MAX} deep. Its
- * floor follows the low ground along its line, so a rift crossing a mountain splits it with walls far higher than its
- * depth on the plain; it never goes below Y{@link #RIFT_FLOOR_MIN} (far above the bedrock). Rifts are sinks for the
- * drainage network: rivers and lake outlets pour into them and end on their floor. */
+ * Melosh 1989), the largest with a flat floor (no central peak: that appears only above 2-6 km across), a raised rim
+ * and an ejecta blanket thinning with the cube of the distance (McGetchin et al. 1973). The excavation is a bowl at a
+ * fixed height below the pre-impact ground at the centre: on a slope it cuts the uphill side into a steep crescent scarp
+ * that fades out by two radii, and opens downhill. Three ages: fresh (sharp), old (softened, partly filled) and ancient
+ * (a low ring). Rare: about one per 140 km2 of land, one in twelve fresh; never within reach of a volcano.
+ * <p><b>Rifts</b> (one candidate per {@link #RIFT_CELL} cell, likelier in mountains), of three kinds ({@link RiftKind}).
+ * A gorge is a chasm along a bent line in en echelon segments, from a few hundred blocks long and some twenty deep to
+ * three kilometres long and up to {@link #RIFT_DEPTH_MAX} deep. Its floor follows the low ground along its line, so a
+ * gorge crossing a mountain splits it with walls far higher than its depth on the plain; it never goes below
+ * Y{@link #RIFT_FLOOR_MIN} (far above the bedrock). Gorges are sinks for the drainage network: rivers and lake outlets
+ * pour into them and end on their floor. A graben is a fault valley 200-600 blocks wide with stepped scarps, relief the
+ * network crosses like any other; a fissure a crack a few blocks wide on a dry plateau or a lava field, cut after the
+ * network where its field is dry. */
 public final class Landforms {
     public static final int VOLCANO_CELL = 2048, CRATER_CELL = 2560, RIFT_CELL = 3072;
     /** Volcano probability per cell inside a province and outside one (audit 26.11: one per 45 km2 was far too common). */
@@ -44,8 +48,10 @@ public final class Landforms {
     public static final double SPACING = 0.9;
     /** Share of the cones (not calderas) that are active. */
     public static final double P_ACTIVE = 0.3;
-    /** Crater probability per cell; ages fresh / old / ancient. */
-    public static final double P_CRATER = 0.10, FRESH_SHARE = 0.20, OLD_SHARE = 0.45;
+    /** Crater probability per cell; ages fresh / old / ancient. Young impact craters are few on Earth (Meteor Crater 50 000
+     * years, Lonar, Kaali) and the old ones are worn nearly flat: a fifth fresh read as a bombarded world (audit 01.12: 26%
+     * fresh) - now one in twelve fresh, half ancient, and the chance lowered (only down: user decision 29.11). */
+    public static final double P_CRATER = 0.07, FRESH_SHARE = 0.08, OLD_SHARE = 0.40;
     /** Lowest ground at a land volcano, and at a crater (inland: 39% of the craters near the sea were flooded). */
     public static final double MIN_BASE = 62, CRATER_MIN_BASE = 70;
     /** Sea floor depth band of ocean volcanoes (no landform in the coastal shallows Y58-62). The deep ocean (29.11)
@@ -241,6 +247,14 @@ public final class Landforms {
         Flow[] lavaFlows = NO_FLOWS;
         /** Farthest reach of the flows from the centre. */
         double flowReach;
+        /** Whether the volcano's own relief covers (px, pz): the cone of a strato, shield or caldera, or one of the cones
+         * of a cinder field (whose radius is 0: its cones stand apart, and their islets in the sea counted as no island -
+         * ocean biome and marine structures on dry scoria, audit 01.12 B-5). */
+        public boolean covers(double px, double pz) {
+            if (kind != Kind.CINDER) return Math.hypot(px - x, pz - z) < radius;
+            for (int c = 0; c < coneX.length; c++) if (Math.hypot(px - coneX[c], pz - coneZ[c]) < coneR[c]) return true;
+            return false;
+        }
         /** Largest distance from the centre the volcano changes the ground. */
         public double reach() {
             double r = Math.max(radius, flowReach);
@@ -277,6 +291,8 @@ public final class Landforms {
         }
         /** The lava flows of the volcano (empty for calderas, cinder fields and seamounts). */
         public Flow[] flows() { return lavaFlows.clone(); }
+        /** Whether the volcano has lava flows (without copying them). */
+        public boolean hasFlows() { return lavaFlows.length > 0; }
         public boolean active() { return activeFlag; }
         /** Radial share of the shore of a volcanic island (where its cone rises above the sea floor of the site to the
          * sea level), 1 for land volcanoes: the subaerial cover of an island - flows, burnt strips - stays on the
@@ -359,11 +375,12 @@ public final class Landforms {
             for (int i = 0; i < n; i++) r = Math.max(r, Math.hypot(x[i] - px, z[i] - pz) + w[i]);
             return r + 2;
         }
-        /** Radial share of (px, pz) on the vent cone (below 1 on it; +infinity without one or away from it). */
+        /** Radial share of (px, pz) on the vent cone (below 1 on it, up to 1.3 just round it - the karst mask fades out
+         * there; +infinity without one or farther away). */
         double ventU(double px, double pz) {
             if (ventH <= 0) return Double.POSITIVE_INFINITY;
-            double dx = px - ventX, dz = pz - ventZ;
-            if (Math.abs(dx) >= ventR || Math.abs(dz) >= ventR) return Double.POSITIVE_INFINITY;
+            double dx = px - ventX, dz = pz - ventZ, box = 1.3 * ventR;
+            if (Math.abs(dx) >= box || Math.abs(dz) >= box) return Double.POSITIVE_INFINITY;
             return Math.hypot(dx, dz) / ventR;
         }
         /** The vent cone over the ground h: a scoria cone (concave flanks, a crater a quarter of its radius) laid over
@@ -513,10 +530,143 @@ public final class Landforms {
         }
     }
 
-    /** A rift: a bent line of vertices, its width and depth along the line (tapering to nothing at both ends) and its
-     * floor level sampled every {@link #RIFT_STEP} blocks. */
+    /** A ponor (user request 30.11, docs/underworld-ocean-1.0.md section 7): a closed solution doline on the floor of a
+     * karst valley, its bottom a swallow hole into the caves. The drainage model ends the water that reaches it there (a
+     * dry basin whatever the climate, HydroInputs.ponor): a stream runs down into the doline and sinks, the valley below
+     * runs dry until springs bring the water back. Bowl of radius 13-22 and depth 4-11 (a fifth of the diameter, like the
+     * solution dolines of the Dinaric karst), elongated along a joint. The swallow hole itself is cut by the noise fill
+     * (HydroAquifer) at the centre. */
+    public static final class Ponor {
+        public final int x, z; public final double radius, depth; final long seed;
+        private final double p0, p1, p2;
+        Ponor(int x, int z, double radius, double depth, long seed) {
+            this.x = x; this.z = z; this.radius = radius; this.depth = depth; this.seed = seed;
+            p0 = GradientNoise.unit(seed, 30, 5) * Math.PI; p1 = GradientNoise.unit(seed, 31, 5) * 2 * Math.PI; p2 = GradientNoise.unit(seed, 32, 5) * 2 * Math.PI;
+        }
+        /** Reach of the site: its doline (1.2 radii) and the no-build margin round it (LandformMaterials.noBuild). */
+        public double reach() { return radius * 2.1; }
+        /** Outline toward theta (share of the radius, 0.82..1.18): elongated along a joint, irregular. */
+        double outline(double theta) { return 1 + 0.12 * Math.cos(2 * (theta - p0)) + 0.04 * Math.cos(3 * theta + p1) + 0.02 * Math.cos(5 * theta + p2); }
+        /** How much the doline lowers the ground at (px, pz): a bowl with a smooth rim, deepest at the swallow hole. */
+        public double drop(double px, double pz) {
+            double dx = px - x, dz = pz - z, r = Math.hypot(dx, dz);
+            if (r >= radius * 1.2) return 0;
+            double u = r / (radius * outline(Math.atan2(dz, dx)));
+            if (u >= 1) return 0;
+            double b = 1 - u * u;
+            return depth * b * b;
+        }
+    }
+    public static final int PONOR_CELL = 448;
+    /** Chance of a candidate cell, the karst margin over KARST, the lowest valley floor and its least depth under the
+     * ground round it. */
+    public static final double P_PONOR = 0.8, PONOR_KARST = 0.03, PONOR_VALLEY = 2;
+    /** The bottom of a doline stays at least this high (below the sea level the native fill would flood it with sea water
+     * the drainage model does not know), so its depth is held to the ground over it; a doline shallower than
+     * PONOR_DEPTH_MIN is not made. */
+    public static final double PONOR_BOTTOM = 64, PONOR_DEPTH_MIN = 4;
+
+    /** The ponor candidate of cell (i, j), or null: in the karst, on the floor of a valley (the lowest ground round the
+     * candidate point), away from volcanoes, craters and rifts. */
+    public Ponor ponor(int i, int j, Ground ground, SiteCache cache) {
+        long cs = cellSeed(i, j, 0x5A1D0E2BL);
+        if (GradientNoise.unit(cs, 1, 4) >= P_PONOR) return null;
+        double cx = (i + 0.2 + 0.6 * GradientNoise.unit(cs, 2, 4)) * PONOR_CELL, cz = (j + 0.2 + 0.6 * GradientNoise.unit(cs, 3, 4)) * PONOR_CELL;
+        if (karst(cx, cz) < KARST + PONOR_KARST - 0.04) return null;
+        // The floor of the valley: the lowest ground of a 9 x 9 grid of 25 blocks round the point, refined on 5 blocks.
+        int bx = (int) Math.floor(cx), bz = (int) Math.floor(cz);
+        double bh = ground.at(bx, bz);
+        for (int dj = -4; dj <= 4; dj++) for (int di = -4; di <= 4; di++) {
+            int x = (int) Math.floor(cx) + di * 25, z = (int) Math.floor(cz) + dj * 25;
+            double h = ground.at(x, z);
+            if (h < bh) { bh = h; bx = x; bz = z; }
+        }
+        int rx = bx, rz = bz;
+        for (int dj = -2; dj <= 2; dj++) for (int di = -2; di <= 2; di++) {
+            int x = rx + di * 5, z = rz + dj * 5;
+            double h = ground.at(x, z);
+            if (h < bh) { bh = h; bx = x; bz = z; }
+        }
+        double d = Math.min(6 + 5 * GradientNoise.unit(cs, 6, 4), bh - PONOR_BOTTOM);
+        if (!(d >= PONOR_DEPTH_MIN) || karst(bx, bz) < KARST + PONOR_KARST) return null;
+        double ring = 0;
+        for (int k = 0; k < 8; k++) ring += ground.at(bx + (int) Math.round(40 * Math.cos(k * Math.PI / 4)), bz + (int) Math.round(40 * Math.sin(k * Math.PI / 4)));
+        if (ring / 8 < bh + PONOR_VALLEY) return null;
+        if (cache != null && !near(bx, bz, ground, cache).isEmpty()) return null;
+        double r = 13 + 9 * GradientNoise.unit(cs, 5, 4);
+        Ponor p = new Ponor(bx, bz, r, d, cs);
+        // A closed hollow on the block scale: its bottom the lowest point, its rim and the ground round it at least
+        // PONOR_CLOSE[k] higher. The lowest ground of the searched window can lie on a valley side (the valley goes on
+        // lower beyond it): there the bowl opened downhill - its lowest point 23 blocks off the hole, the swallow hole a
+        // shaft at the foot of a slope (audit 30.11, seed 86420 X-663 Z1996).
+        double bottom = bh - d;
+        for (int ri = 0; ri < PONOR_RINGS.length; ri++) for (int k = 0; k < 16; k++) {
+            double a = k * Math.PI / 8, s = PONOR_RINGS[ri] * r, px = bx + 0.5 + s * Math.cos(a), pz = bz + 0.5 + s * Math.sin(a);
+            if (ground.at((int) Math.floor(px), (int) Math.floor(pz)) - p.drop(px, pz) < bottom + PONOR_CLOSE[ri]) return null;
+        }
+        return p;
+    }
+    /** Rings (shares of the radius) round a doline and how far above its bottom each must stand: the inner rings keep the
+     * bottom the lowest point, the outer ones close the rim. */
+    private static final double[] PONOR_RINGS = {0.45, 0.75, 1.0, 1.3, 1.7}, PONOR_CLOSE = {0.5, 1.0, 1.5, 1.5, 1.5};
+
+    /** The ponor whose doline holds (x, z) among the sites, or null. */
+    public static Ponor ponorAt(List<Object> sites, int x, int z) {
+        for (Object o : sites) if (o instanceof Ponor p && p.drop(x + 0.5, z + 0.5) > 0) return p;
+        return null;
+    }
+
+    /** Kinds of rift (user request 02.12; audit 01.12 section 12: every rift was the same straight canal 12-38 blocks
+     * wide, while natural rifts run from fault valleys a kilometre wide to cracks a few metres wide). The kinds share the
+     * candidates and the chance of 26.11 (user decision 29.11: the chances only fall):
+     * <ul>
+     * <li>GORGE - the chasm of 26.11 along a bent line, now in en echelon segments that step sideways and overlap (each
+     * narrows and shallows toward its tips), narrowing into a crack at both ends, shallower over high ground;</li>
+     * <li>GRABEN - a fault-bounded valley 200-600 blocks wide: stepped fault scarps down both sides (the master side
+     * deeper), a floor of the dropped block buried in its own sediment. Relief like any other for the drainage network
+     * (rivers run along it, a closed part holds a lake) - not a sink; its floor stays above the sea level;</li>
+     * <li>FISSURE - a narrow deep crack (gja, 2-6 blocks) in en echelon strands on a dry plateau or a lava field. Too
+     * narrow for the drainage lattice: cut after the drainage model, only where its field is dry ({@link #crackGround}).</li>
+     * </ul> */
+    public enum RiftKind { GORGE, GRABEN, FISSURE }
+
+    /** En echelon segments of the cut of a gorge in the height field: arc range on the base line, lateral offset (+ to
+     * side +1) at the segment's middle and its drift per block along the line (a segment oblique to the line), width
+     * share, and the length of the tip zone over which a segment narrows and shallows. */
+    record Strands(double[] a, double[] b, double[] off, double[] tilt, double[] wide, double tip) {
+        static Strands single(double length) {
+            return new Strands(new double[]{0}, new double[]{length}, new double[]{0}, new double[]{0}, new double[]{1}, Math.max(40, Math.min(200, 0.28 * length)));
+        }
+        /** Lateral offset of segment k at arc s. */
+        double offAt(int k, double s) { return off[k] + tilt[k] * (s - 0.5 * (a[k] + b[k])); }
+        /** Largest lateral offset of segment k. */
+        double reach(int k) { return Math.abs(off[k]) + Math.abs(tilt[k]) * 0.5 * (b[k] - a[k]); }
+    }
+    /** Cracks cut after the drainage model (a fissure; the two ends of a gorge): arc range, lateral offset, half-width and
+     * depth (share of the rift's crack depth) of each strand, whether a strand tapers at its start and at its end, the length
+     * of a tip zone, and along the base line every RIFT_STEP blocks the ground and the deepest floor of the cracks. */
+    record Cracks(double[] a, double[] b, double[] off, double[] half, double[] depth, boolean[] taperA, boolean[] taperB,
+                  double tip, double[] ground, double[] floor) {
+        static final Cracks NONE = new Cracks(new double[0], new double[0], new double[0], new double[0], new double[0],
+                new boolean[0], new boolean[0], 1, new double[]{0, 0}, new double[]{0, 0});
+        int count() { return a.length; }
+    }
+    /** Faults of a graben: half-width to the shoulder lines, sediment fill (share of the floor drop), inner edges of both
+     * fault belts (shares of the half-width from the shoulders), and per fault: side (-1 / +1), position (share of the
+     * half-width inward from its shoulder), throw (blocks), extent along the line and width of its scarp (blocks). shiftL,
+     * shiftR: how much of FAULT_SHIFT the fault belt of the left and the right side may stand in from its shoulder. */
+    record Faults(double half, double fill, double innerL, double innerR, double shiftL, double shiftR, double[] side, double[] pos, double[] thr,
+                  double[] a, double[] b, double[] w) {
+        static final Faults NONE = new Faults(0, 0, 0, 0, 0, 0, new double[0], new double[0], new double[0], new double[0], new double[0], new double[0]);
+    }
+
+    /** A rift: a bent base line of vertices, its width and depth along the line and its floor level sampled every
+     * {@link #RIFT_STEP} blocks, and the geometry of its kind. */
     public static final class Rift {
         public final int x, z; public final double length, depth, width;
+        public final RiftKind kind;
+        /** A fissure of a lava field (basalt walls, a lava plain round it) - else of a dry plateau. */
+        public final boolean volcanic;
         final double[] px, pz, ps, floor;
         final double minX, minZ, maxX, maxZ;
         final long seed;
@@ -531,13 +681,18 @@ public final class Landforms {
          * memo without a barrier (final fields are safely published). */
         final double talus, ledges, rough;
         final double salt;
+        /** The geometry of the kind (immutable records behind final fields). */
+        final Strands strands;
+        final Cracks cracks;
+        final Faults faults;
         Rift(int x, int z, double[] px, double[] pz, double depth, double width, double[] floor, long seed, GradientNoise wobble) {
-            this(x, z, px, pz, depth, width, floor, seed, wobble, new double[0][], 0.2, 0, 2.2);
+            this(x, z, px, pz, depth, width, floor, seed, wobble, new double[0][], 0.2, 0, 2.2, RiftKind.GORGE, false, null, Cracks.NONE, Faults.NONE);
         }
-        /** relief: {segS, segOff, segTilt, segLat, pitS, pitL, pitD} (empty: none). */
+        /** relief: {segS, segOff, segTilt, segLat, pitS, pitL, pitD} (empty: none); strands null: one segment over the line. */
         Rift(int x, int z, double[] px, double[] pz, double depth, double width, double[] floor, long seed, GradientNoise wobble,
-             double[][] relief, double talus, double ledges, double rough) {
+             double[][] relief, double talus, double ledges, double rough, RiftKind kind, boolean volcanic, Strands strands, Cracks cracks, Faults faults) {
             this.x = x; this.z = z; this.px = px; this.pz = pz; this.depth = depth; this.width = width; this.floor = floor; this.seed = seed; this.wobble = wobble;
+            this.kind = kind; this.volcanic = volcanic;
             salt = (seed & 31) + 0.41 * ((seed >> 5) & 15);
             double[] none = {};
             segS = relief.length > 0 ? relief[0] : none; segOff = relief.length > 0 ? relief[1] : none;
@@ -547,9 +702,20 @@ public final class Landforms {
             ps = new double[px.length];
             for (int i = 1; i < px.length; i++) ps[i] = ps[i - 1] + Math.hypot(px[i] - px[i - 1], pz[i] - pz[i - 1]);
             length = ps[px.length - 1];
+            this.strands = kind != RiftKind.GORGE ? new Strands(none, none, none, none, none, 1) : strands == null ? Strands.single(length) : strands;
+            this.cracks = cracks;
+            this.faults = faults;
             double ax = Double.MAX_VALUE, az = Double.MAX_VALUE, bx = -Double.MAX_VALUE, bz = -Double.MAX_VALUE;
             for (int i = 0; i < px.length; i++) { ax = Math.min(ax, px[i]); bx = Math.max(bx, px[i]); az = Math.min(az, pz[i]); bz = Math.max(bz, pz[i]); }
-            double pad = width + 8;
+            // The box holds the rift and the widest band asked for beside its walls (RIFT_QUERY_PAD): with width + 8 the
+            // shore band of 40 blocks (HydrologyDensity.RIFT_SHORE) ended at the box beyond the tips and on the outside of
+            // the bends, 7-24 blocks from the walls (audit 01.12 B-4). Sideways it reaches the farthest segment or crack
+            // and, for a graben, its shoulders.
+            double side = width;
+            for (int k = 0; k < this.strands.a().length; k++) side = Math.max(side, this.strands.reach(k) + width * this.strands.wide()[k]);
+            for (int k = 0; k < cracks.count(); k++) side = Math.max(side, Math.abs(cracks.off()[k]) + CRACK_MEANDER + cracks.half()[k] + 4);
+            side = Math.max(side, faults.half());
+            double pad = side + 8 + RIFT_QUERY_PAD;
             minX = ax - pad; minZ = az - pad; maxX = bx + pad; maxZ = bz + pad;
         }
         public double reach() { return Math.max(maxX - minX, maxZ - minZ); }
@@ -575,31 +741,158 @@ public final class Landforms {
             double l = ps[i + 1] - ps[i], t = l < 1e-9 ? 0 : Math.max(0, Math.min(1, (s - ps[i]) / l));
             return new double[]{px[i] + (px[i + 1] - px[i]) * t, pz[i] + (pz[i + 1] - pz[i]) * t};
         }
+        /** The unit normal of the line at arc s pointing to side +1. */
+        double[] normalAt(double s) {
+            int i = 0;
+            while (i + 2 < px.length && ps[i + 1] < s) i++;
+            double vx = px[i + 1] - px[i], vz = pz[i + 1] - pz[i], l = Math.max(1e-9, Math.hypot(vx, vz));
+            return new double[]{-vz / l, vx / l};
+        }
         /** 0 at both ends of the rift, 1 in its middle. */
         double taper(double s) { double t = Math.sin(Math.PI * Math.max(0, Math.min(1, s / length))); return t; }
-        /** Half-width of the rift on one side at arc s: jagged walls, narrower at the ends. */
-        double half(double s, double side) {
-            double t = taper(s);
-            if (t <= 0) return 0;
+        /** Half-width of the gorge on one side at arc s before the tips of its segments: jagged walls, spurs, narrows and
+         * widenings over hundreds of blocks. */
+        double half0(double s, double side) {
             double n = wobble.value(s / 40.0 + (seed & 15), 0.5), m = wobble.value(s / 23.0, 7.5 + side);
             // Spurs and recesses of a few blocks along the wall (joints and fallen slabs; a smooth curve read as cut).
-            double spur = 1.4 * Math.pow(t, 0.8) * wobble.value(s / 8.5 + 3.7 * salt, 11.3 + 2.9 * side);
-            return Math.max(0, 0.5 * width * Math.pow(t, 0.55) * (0.8 + 0.35 * n) * (1 + 0.22 * side * m) + spur);
+            double spur = 1.4 * wobble.value(s / 8.5 + 3.7 * salt, 11.3 + 2.9 * side);
+            // Narrows and widens over hundreds of blocks: one width from end to end read as a canal (audit 01.12).
+            double broad = Math.max(0.8, Math.min(1.25, 1 + 0.3 * wobble.value(s / 300.0 + 5.3 * salt, -9.1)));
+            return Math.max(0, 0.5 * width * broad * (0.8 + 0.35 * n) * (1 + 0.22 * side * m) + spur);
+        }
+        /** Share of a segment's full section at arc s: 0 at its ends, 1 beyond its tip zones. */
+        double strandQ(int k, double s) {
+            double a = strands.a()[k], b = strands.b()[k];
+            if (s <= a || s >= b) return 0;
+            double tip = Math.min(strands.tip(), 0.5 * (b - a));
+            return smooth(0, tip, Math.min(s - a, b - s));
+        }
+        /** Half-width of segment k on one side at arc s: toward its tips it narrows to a fifth of the gorge (a crack the
+         * terrain grid still holds) while its depth fades out more slowly. */
+        double strandHalf(int k, double s, double side) {
+            double q = strandQ(k, s);
+            return q <= 0 ? 0 : half0(s, side) * strands.wide()[k] * (0.22 + 0.78 * Math.pow(q, 0.85));
+        }
+        /** Half-width of the rift on one side at arc s: the widest segment of a gorge there (0 for the other kinds). */
+        double half(double s, double side) {
+            double w = 0;
+            for (int k = 0; k < strands.a().length; k++) w = Math.max(w, strandHalf(k, s, side));
+            return w;
+        }
+        /** Distance beyond the edge of the cut of a gorge at (qx, qz) (negative inside a segment; its walls run on
+         * WALL_BAND blocks beyond), +infinity away from the gorge and for the other kinds. */
+        public double edge(double qx, double qz) {
+            if (kind != RiftKind.GORGE) return Double.POSITIVE_INFINITY;
+            double[] n = new double[3];
+            return nearest(qx, qz, n) ? edgeAt(n[0] * n[2], n[1]) : Double.POSITIVE_INFINITY;
+        }
+        /** As {@link #edge(double, double)} from the signed distance delta to the base line and the arc s. */
+        double edgeAt(double delta, double s) {
+            double best = Double.POSITIVE_INFINITY;
+            for (int k = 0; k < strands.a().length; k++) {
+                if (s <= strands.a()[k] || s >= strands.b()[k]) continue;
+                double o = delta - strands.offAt(k, s), w = strandHalf(k, s, o >= 0 ? 1 : -1);
+                if (w > 0) best = Math.min(best, Math.abs(o) - w);
+            }
+            return best;
+        }
+        /** Share of crack k's full section at arc s: 0 at a tapered end (a fissure strand, the outer end of a gorge's
+         * crack), 1 beyond its tip zone; an end that is not tapered lies inside the cut of the gorge. */
+        double crackQ(int k, double s) {
+            double a = cracks.a()[k], b = cracks.b()[k];
+            if (s <= a || s >= b) return 0;
+            double tip = Math.min(cracks.tip(), 0.5 * (b - a)), q = 1;
+            if (cracks.taperA()[k]) q = Math.min(q, smooth(0, tip, s - a));
+            if (cracks.taperB()[k]) q = Math.min(q, smooth(0, tip, b - s));
+            return q;
+        }
+        /** Lateral offset of crack k at arc s: its place in the array and a wander of a block or two over a few dozen
+         * blocks (a crack along a straight line of the block grid stood as two ruled walls). */
+        double crackOff(int k, double s) {
+            return cracks.off()[k] + CRACK_MEANDER * (0.65 * wobble.value(s / 27.0 + 5.3 * k - 2.0 * salt, 9.7 * k + 61.0)
+                    + 0.35 * wobble.value(s / 9.0 + 2.1 * k + salt, -3.3 * k - 17.0));
+        }
+        /** Half-width of crack k on one side at arc s (blocks): its own width, jagged by a block, narrowing at its tips. */
+        double crackHalf(int k, double s, double side) {
+            double q = crackQ(k, s);
+            if (q <= 0) return 0;
+            double jag = 0.45 * wobble.value(s / 6.0 + 11.0 * salt + 3.1 * k, 4.4 * side - 17.0)
+                    + 0.35 * wobble.value(s / 37.0 - 2.0 * salt, 1.7 * k + 33.0);
+            return Math.max(0, cracks.half()[k] * (0.75 + 0.25 * Math.pow(q, 0.7)) * (1 + 0.25 * Math.pow(q, 0.5) * jag) - (1 - Math.pow(q, 0.4)));
+        }
+        /** Distance beyond the edge of the cracks at (qx, qz) (negative inside one), +infinity away from them. */
+        public double crackEdge(double qx, double qz) {
+            if (cracks.count() == 0) return Double.POSITIVE_INFINITY;
+            double[] n = new double[3];
+            return nearest(qx, qz, n) ? crackEdgeAt(n[0] * n[2], n[1]) : Double.POSITIVE_INFINITY;
+        }
+        double crackEdgeAt(double delta, double s) {
+            double best = Double.POSITIVE_INFINITY;
+            for (int k = 0; k < cracks.count(); k++) {
+                if (s <= cracks.a()[k] || s >= cracks.b()[k]) continue;
+                double o = delta - crackOff(k, s), w = crackHalf(k, s, o >= 0 ? 1 : -1);
+                if (w > 0) best = Math.min(best, Math.abs(o) - w);
+            }
+            return best;
+        }
+        /** Ground and deepest crack floor along the line at arc s (interpolated between the samples). */
+        double crackGroundAt(double s) { return sample(cracks.ground(), s); }
+        double crackFloorAt(double s) { return sample(cracks.floor(), s); }
+        static double sample(double[] a, double s) {
+            double f = Math.max(0, Math.min(a.length - 1.0001, s / RIFT_STEP));
+            int i = (int) f;
+            return a[i] + (a[i + 1] - a[i]) * (f - i);
+        }
+        /** The ground the cracks leave at (x, z) - delta and s its place on the line, terrain the ground there - or NaN
+         * where no crack reaches: the floor of the deepest crack (its depth fades at its tips, rubble on it), and on the rim
+         * just outside a crack a block or two crumbled off. Never above terrain. */
+        double crackCut(double delta, double s, int x, int z, double terrain) {
+            double out = Double.NaN;
+            for (int k = 0; k < cracks.count(); k++) {
+                if (s <= cracks.a()[k] || s >= cracks.b()[k]) continue;
+                double o = delta - crackOff(k, s), side = o >= 0 ? 1 : -1, d = Math.abs(o), w = crackHalf(k, s, side);
+                if (w <= 0 || d >= w + RIM) continue;
+                double q = crackQ(k, s), g = crackGroundAt(s), f = crackFloorAt(s);
+                double floor = g - (g - f) * cracks.depth()[k] * Math.pow(q, 0.5);
+                double cut;
+                if (d < w) {
+                    // Rubble on the floor: fallen blocks of the walls, a block or two.
+                    cut = Math.max(FISSURE_FLOOR, floor) + 1.4 * Math.max(0, wobble.value(x / 3.3 + 7.0 * salt, z / 3.3 - 5.0) + 0.1);
+                } else {
+                    // The rim: a block or two broken off the lip in places (a cut edge read as drawn).
+                    double crumble = wobble.value(x / 2.7 - 3.0 * salt, z / 2.7 + 19.0);
+                    if (crumble < 0.15 || floor > terrain - 3) continue;
+                    cut = terrain - (crumble > 0.45 ? 2 : 1) * (1 - (d - w) / RIM);
+                }
+                if (cut < terrain - 0.5 && !(cut >= out)) out = cut;
+            }
+            return Double.isNaN(out) ? Double.NaN : Math.min(out, terrain);
+        }
+        /** Floor of the crack whose wall the column at (delta, s) is (within WALL_LINE blocks outside a crack), NaN
+         * elsewhere: the lining of the walls reaches down to it. */
+        double crackWall(double delta, double s) {
+            double out = Double.NaN;
+            for (int k = 0; k < cracks.count(); k++) {
+                if (s <= cracks.a()[k] || s >= cracks.b()[k]) continue;
+                double o = delta - crackOff(k, s), d = Math.abs(o), w = crackHalf(k, s, o >= 0 ? 1 : -1);
+                if (w <= 0 || d < w || d >= w + WALL_LINE) continue;
+                double q = crackQ(k, s), g = crackGroundAt(s), f = crackFloorAt(s);
+                double floor = Math.max(FISSURE_FLOOR, g - (g - f) * cracks.depth()[k] * Math.pow(q, 0.5));
+                if (!(floor >= out)) out = floor;
+            }
+            return out;
         }
         /** Floor level at arc s (interpolated between the samples). */
-        double floorAt(double s) {
-            double f = Math.max(0, Math.min(floor.length - 1.0001, s / RIFT_STEP));
-            int i = (int) f;
-            return floor[i] + (floor[i + 1] - floor[i]) * (f - i);
-        }
+        double floorAt(double s) { return sample(floor, s); }
         /** Index of the fault block holding arc s. */
         int segment(double s) {
             int lo = 0, hi = segS.length - 2;
             while (lo < hi) { int mid = (lo + hi + 1) >>> 1; if (segS[mid] <= s) lo = mid; else hi = mid - 1; }
             return lo;
         }
-        /** Relief of the floor at arc s over its base level: the level and tilt of its fault block (steps of a few blocks
-         * between blocks), its collapse pits; faded out toward the ends of the rift. */
+        /** Relief of the floor at arc s over its base level: the level and tilt of its fault block (steps between the
+         * blocks of up to about the rift's depth, usually a third of it, as ramps over 3 blocks), its collapse pits; faded
+         * out toward the ends of the rift. */
         double relief(double s) {
             if (segS.length < 2) return 0;
             int k = segment(s);
@@ -628,10 +921,66 @@ public final class Landforms {
         }
         /** Tilt of the floor across at arc s: blocks the floor drops toward the master fault side at the wall. */
         double lateral(double s) { return segLat.length == 0 ? 0 : segLat[segment(s)] * Math.pow(taper(s), 0.6); }
+
+        /** Throw of graben fault i at arc s: full along most of the fault, fading smoothly to nothing at its tips (the
+         * displacement of a normal fault dies out toward its ends; Walsh and Watterson 1988). */
+        double faultThrow(int i, double s) {
+            double a = faults.a()[i], b = faults.b()[i];
+            if (s <= a || s >= b) return 0;
+            return faults.thr()[i] * smooth(0, 0.35 * (b - a), Math.min(s - a, b - s));
+        }
+        /** Embayments of the fault belt of one side of a graben along strike: how far the whole belt stands in from the shoulder
+         * line (a share of the half-width, 0..FAULT_SHIFT, at most SHIFT_MAX blocks), the same for all its faults, so their order and spacing stay.
+         * Ruled faults made the lake of a graben a rectangular basin with straight sides (audit 02.12, seed 8675309
+         * X-13420 Z4950: the middle 60% of the long shores within 0.9-1.8 blocks of a line, whatever the inner faults did -
+         * the water stands against the outer ones). */
+        double faultShift(double side, double s) {
+            double n = 0.65 * wobble.value(s / 170.0 + 5.7 * side + salt, 17.0 - 2.0 * side)
+                    + 0.35 * wobble.value(s / 70.0 - 3.1 * side + salt, 51.0 + side);
+            return Math.min(FAULT_SHIFT, SHIFT_MAX / faults.half()) * (side < 0 ? faults.shiftL() : faults.shiftR()) * (0.5 + 0.5 * clamp(2.2 * n, -1, 1));
+        }
+        /** Distance of graben fault i from its shoulder line at arc s (blocks): faults are not ruled lines. */
+        double faultPos(int i, double s) {
+            return faults.half() * (faults.pos()[i] + faultShift(faults.side()[i], s)
+                    + 0.035 * wobble.value(s / 260.0 + 7.1 * i + salt, 3.3 * faults.side()[i] - 41.0));
+        }
+        /** How far the graben lowers the ground at (delta, s): down each fault belt in scarps from its shoulder, and across
+         * the floor between the inner faults from the drop of one side to that of the other (a tilted block). */
+        double grabenDrop(double delta, double s) {
+            Faults f = faults;
+            double uL = f.half() + delta, uR = f.half() - delta, dL = 0, dR = 0, DL = 0, DR = 0;
+            for (int i = 0; i < f.side().length; i++) {
+                double t = faultThrow(i, s);
+                if (t <= 0) continue;
+                double p = faultPos(i, s), hw = 0.5 * f.w()[i];
+                if (f.side()[i] < 0) { DL += t; dL += t * smooth(p - hw, p + hw, uL); }
+                else { DR += t; dR += t * smooth(p - hw, p + hw, uR); }
+            }
+            double a = -f.half() + (f.innerL() + faultShift(-1, s)) * f.half(), b = f.half() - (f.innerR() + faultShift(1, s)) * f.half();
+            double tt = b > a ? clamp((delta - a) / (b - a), 0, 1) : 0.5;
+            return (dL - DL * tt) + (dR - DR * (1 - tt));
+        }
+        /** The scarp of a graben at (delta, s): {position across it (-0.5 top .. 0.5 foot, beyond: on its bench or its
+         * apron), its throw there, its width} of the nearest fault, or null away from the fault belts. */
+        double[] scarp(double delta, double s) {
+            Faults f = faults;
+            double[] best = null;
+            double bd = Double.POSITIVE_INFINITY;
+            for (int i = 0; i < f.side().length; i++) {
+                double t = faultThrow(i, s);
+                if (t < 2) continue;
+                double u = f.side()[i] < 0 ? f.half() + delta : f.half() - delta, p = faultPos(i, s), w = f.w()[i];
+                double rel = (u - p) / w;
+                if (Math.abs(rel) < Math.abs(bd)) { bd = rel; best = new double[]{rel, t, w}; }
+            }
+            return best;
+        }
     }
+    /** Blocks beyond a crack's edge whose rim may crumble, and whose rock lines its walls; the largest wander of a crack. */
+    public static final double RIM = 1.3, WALL_LINE = 1.5, CRACK_MEANDER = 1.8;
 
     private final long seed;
-    private final GradientNoise province, flows, rubble, wobble, abundance;
+    private final GradientNoise province, flows, rubble, wobble, abundance, karst;
 
     public Landforms(long seed) {
         this.seed = seed;
@@ -640,7 +989,14 @@ public final class Landforms {
         rubble = new GradientNoise(seed ^ 0x1B03738712FAD5C9L);
         wobble = new GradientNoise(seed ^ 0x68E31DA4B4F13C59L);
         abundance = new GradientNoise(seed ^ 0x3C6EF372FE94F82BL);
+        karst = new GradientNoise(seed ^ 0x6A09E667F3BCC909L);
     }
+
+    /** Regions of soluble rock (docs/underworld-ocean-1.0.md sections 3, 7): a slow field of about 1 km; above KARST the
+     * rock is karst. The cave layer (UnderLayers: dripstone caves, karst water, the dry karst) and the ponors read this
+     * one field, so a ponor never opens outside the karst its caves belong to. */
+    public double karst(double x, double z) { return karst.fractal(x, z, 1000, 2); }
+    public static final double KARST = 0.15;
 
     /** Kinds of {@link #abundance}. */
     static final int VOLCANOES = 1, CRATERS = 2, RIFTS = 3;
@@ -933,6 +1289,8 @@ public final class Landforms {
         return stage == Stage.ACTIVE ? depth : stage == Stage.DORMANT ? depth * 0.7 : depth * 0.35;
     }
 
+    /** Blocks between the reach of a crater and the land form of a volcano. */
+    static final double CRATER_VOLCANO_GAP = 64;
     /** The impact crater candidate of cell (i, j), or null. */
     public Crater crater(int i, int j, Ground ground) {
         long cs = cellSeed(i, j, 0x1F83D9ABL);
@@ -943,6 +1301,15 @@ public final class Landforms {
         if (!(base >= CRATER_MIN_BASE)) return null;
         double s = GradientNoise.unit(cs, 4, 1);
         double r = s < 0.70 ? 35 + 55 * GradientNoise.unit(cs, 5, 1) : s < 0.95 ? 90 + 90 * GradientNoise.unit(cs, 5, 1) : 180 + 200 * GradientNoise.unit(cs, 5, 1);
+        // No crater on a volcano (audit 01.12 B-2, seed 656023301501852 X9116 Z-19209): the bowl is cut at a level under
+        // the ground before the cone and scooped the flank of a caldera from Y150 down to Y75. Any volcano candidate that
+        // stands within the crater's reach keeps it off (the chance only falls). A candidate's radius is that of its land
+        // form without flows; the cells two away cover the widest shields.
+        int vi = Math.floorDiv(x, VOLCANO_CELL), vj = Math.floorDiv(z, VOLCANO_CELL);
+        for (int dj = -2; dj <= 2; dj++) for (int di = -2; di <= 2; di++) {
+            Raw v = raw(vi + di, vj + dj);
+            if (v != null && Math.hypot(v.x - x, v.z - z) < v.radius + 3.3 * r + CRATER_VOLCANO_GAP && placed(v, ground)) return null;
+        }
         // Every crater is a simple bowl: on Earth a central peak and terraces appear only above 2-6 km across (the
         // simple-to-complex transition; Melosh 1989), far larger than the 70-760 blocks here.
         boolean complex = false;
@@ -962,7 +1329,9 @@ public final class Landforms {
     public Rift rift(int i, int j, Ground ground) { return rift(i, j, ground, null); }
 
     /** The rift candidate of cell (i, j), or null. Its floor is measured on the ground along its line; the land test
-     * reads the ground with the volcanoes and craters of the cache (null: the base ground alone). */
+     * reads the ground with the volcanoes and craters of the cache (null: the base ground alone). The candidate, its
+     * chance and its land test are those of 26.11; the kind only reshapes a rift that passed them (user request 02.12:
+     * the kinds share the old chance, none is added). */
     public Rift rift(int i, int j, Ground ground, SiteCache cache) {
         long cs = cellSeed(i, j, 0x3C79AC49L);
         int x = (int) Math.floor((i + 0.2 + 0.6 * GradientNoise.unit(cs, 1, 2)) * RIFT_CELL);
@@ -1042,16 +1411,96 @@ public final class Landforms {
         double length = total;
         double depth = clamp(18 + 0.055 * length * (0.6 + 0.8 * u2), 18, RIFT_DEPTH_MAX);
         double width = clamp(10 + 0.009 * length * (0.6 + 0.8 * u3), 10, 38);
-        // Floor: the low ground along the line (a running minimum over ~200 blocks) minus the depth, which tapers to
-        // nothing at the ends; never below RIFT_FLOOR_MIN. Through a mountain the floor stays near the level of the low
-        // ground on either side: the rift splits the mountain.
         int n = (int) Math.ceil(total / RIFT_STEP) + 1;
         double[] g = new double[n];
         for (int k = 0; k < n; k++) {
             double[] p = probe.pointAt(Math.min(total, k * RIFT_STEP));
             g[k] = ground.at((int) Math.floor(p[0]), (int) Math.floor(p[1]));
         }
+        // The kind of this rift (user request 02.12). A fissure needs a dry plateau or a lava field: an arid climate (the
+        // escarpment aridity of the site) or a volcanic province, and a stretch of its line over ground well above the
+        // sea without a mountain on it. A graben needs a long stretch over upland ground without a mountain on it. A rift
+        // line runs from the low ground over hills and ranges, so the kind takes the longest such stretch of it. Elsewhere,
+        // and where a kind's own test fails, a gorge (the whole line).
+        double kindRoll = GradientNoise.unit(cs, 60, 2), grabenRoll = GradientNoise.unit(cs, 61, 2);
+        double[] low = new double[n];
+        for (int k = 0; k < n; k++) {
+            double l = Double.POSITIVE_INFINITY;
+            for (int q = Math.max(0, k - 12); q <= Math.min(n - 1, k + 12); q++) l = Math.min(l, g[q]);
+            low[k] = l;
+        }
+        boolean volcanicSite = province(x, z) >= FISSURE_PROVINCE;
+        boolean drySite = cache != null && cache.aridity(x, z) >= FISSURE_ARID;
+        Rift kind = null;
+        if ((volcanicSite || drySite) && kindRoll < P_FISSURE) {
+            // Not down a valley (where the rivers run and the crack would stay shut by the water) and not on the edifice of
+            // a volcano (its rock has no fissure of this kind; the crack is shut there too, crackGround).
+            boolean[] ok = new boolean[n];
+            for (int k = 0; k < n; k++) {
+                ok[k] = g[k] >= FISSURE_LAND && g[k] - low[k] <= FISSURE_RELIEF;
+                if (!ok[k]) continue;
+                double s = Math.min(total, k * RIFT_STEP);
+                double[] p = probe.pointAt(s), nrm = probe.normalAt(s);
+                double sides = Math.min(ground.at((int) Math.floor(p[0] + nrm[0] * FISSURE_VALLEY), (int) Math.floor(p[1] + nrm[1] * FISSURE_VALLEY)),
+                        ground.at((int) Math.floor(p[0] - nrm[0] * FISSURE_VALLEY), (int) Math.floor(p[1] - nrm[1] * FISSURE_VALLEY)));
+                ok[k] = sides - g[k] < FISSURE_VALLEY_DEPTH && (cache == null || volcanicGroundAt((int) Math.floor(p[0]), (int) Math.floor(p[1]), ground, cache) < 0.3);
+            }
+            int[] st = stretch(ok);
+            if ((st[1] - st[0]) * RIFT_STEP >= FISSURE_MIN_LENGTH)
+                kind = buildFissure(x, z, cs, smoothLine(subLine(probe, st[0] * RIFT_STEP, Math.min(total, st[1] * RIFT_STEP))), ground, volcanicSite);
+        }
+        if (kind == null && grabenRoll < P_GRABEN) {
+            boolean[] ok = new boolean[n];
+            for (int k = 0; k < n; k++) ok[k] = low[k] >= GRABEN_LAND && g[k] - low[k] <= GRABEN_RELIEF;
+            int[] st = stretch(ok);
+            if ((st[1] - st[0]) * RIFT_STEP >= GRABEN_MIN_LENGTH)
+                kind = buildGraben(x, z, cs, smoothLine(subLine(probe, st[0] * RIFT_STEP, Math.min(total, st[1] * RIFT_STEP))), ground);
+        }
+        if (kind != null) return kind;
+        return buildGorge(x, z, cs, px, pz, probe, total, depth, width, g, ground, cache);
+    }
+    /** Share of volcanic rock at (x, z) from the volcanoes alone (volcanicGround; the rifts of the cache are not asked: a
+     * rift's own placement reads it). */
+    double volcanicGroundAt(int x, int z, Ground ground, SiteCache cache) {
+        List<Object> vs = new ArrayList<>(2);
+        int vi = Math.floorDiv(x, VOLCANO_CELL), vj = Math.floorDiv(z, VOLCANO_CELL);
+        for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
+            Volcano v = cache.volcano(vi + di, vj + dj, this, ground);
+            if (v != null && Math.hypot(x - v.x, z - v.z) < v.reach() * 1.2) vs.add(v);
+        }
+        return vs.isEmpty() ? 0 : volcanicGround(vs, x, z);
+    }
+    /** The longest run of true samples: {first, last}. */
+    static int[] stretch(boolean[] ok) {
+        int best = -1, bestEnd = -1, run = 0;
+        for (int k = 0; k < ok.length; k++) {
+            run = ok[k] ? run + 1 : 0;
+            if (run > best) { best = run; bestEnd = k; }
+        }
+        return best <= 0 ? new int[]{0, 0} : new int[]{bestEnd - best + 1, bestEnd};
+    }
+    /** The vertices of a line between arcs a and b (its ends interpolated). */
+    static double[][] subLine(Rift line, double a, double b) {
+        List<double[]> kept = new ArrayList<>();
+        kept.add(line.pointAt(a));
+        for (int k = 1; k < line.px.length - 1; k++) if (line.ps[k] > a && line.ps[k] < b) kept.add(new double[]{line.px[k], line.pz[k]});
+        kept.add(line.pointAt(b));
+        double[] px = new double[kept.size()], pz = new double[kept.size()];
+        for (int k = 0; k < kept.size(); k++) { px[k] = kept.get(k)[0]; pz[k] = kept.get(k)[1]; }
+        return new double[][]{px, pz};
+    }
+
+    /** The gorge of a rift that passed its tests (the rift of 26.11): its floor, the en echelon segments of its cut and
+     * the cracks at its ends. */
+    private Rift buildGorge(int x, int z, long cs, double[] px, double[] pz, Rift probe, double total, double depth, double width,
+                       double[] g, Ground ground, SiteCache cache) {
+        int n = g.length;
+        // Floor: the low ground along the line (a running minimum over ~200 blocks) minus the depth, which tapers to
+        // nothing at the ends; never below RIFT_FLOOR_MIN. Through a mountain the floor stays well below the crest: the
+        // rift splits the mountain. Over high ground the floor keeps a share of its height above the low ground (user
+        // request 02.12: shallower on slopes - a cut 120 blocks deep through every hill read as a canal, audit 01.12).
         int window = 12;
+        double keep = 0.3 + 0.25 * GradientNoise.unit(cs, 49, 2);
         // Floor relief of this rift (each rift its own: user request 29.11): the size of its fault blocks, the height of
         // the steps between them, their tilt along and across, its collapse pits.
         double blockLen = 40 + 130 * GradientNoise.unit(cs, 40, 2), stepAmp = depth * (0.10 + 0.26 * GradientNoise.unit(cs, 41, 2));
@@ -1065,7 +1514,7 @@ public final class Landforms {
             // Room for the relief below the base floor above the floor limit: a deep rift on low ground lay flat on the
             // limit for kilometres (seed 31337 X-4119 Z-6888: Y8 over 1.4 km).
             d = Math.min(d, Math.max(0, low - RIFT_FLOOR_MIN - 0.55 * (stepAmp + tiltAmp) * t));
-            floor[k] = Math.max(RIFT_FLOOR_MIN, Math.min(g[k] - 2, low - d));
+            floor[k] = Math.max(RIFT_FLOOR_MIN, Math.min(g[k] - 2, low - d + keep * Math.max(0, g[k] - low)));
             if (t < 0.02) floor[k] = Math.max(floor[k], g[k] - 2);
         }
         double[] smooth = floor.clone();
@@ -1093,9 +1542,245 @@ public final class Landforms {
             pitL[k] = 8 + 20 * GradientNoise.unit(cs, 2000 + k, 2);
             pitD[k] = 4 + 12 * GradientNoise.unit(cs, 2100 + k, 2);
         }
+        // En echelon (user request 02.12; audit 01.12: one straight cut from end to end read as a canal): a long gorge is a
+        // chain of segments, each stepping sideways from the last and overlapping it, every segment narrowing and
+        // shallowing toward its tips - the left- or right-stepping arrays of fault and fissure segments of natural rifts
+        // (Afar, Iceland: Acocella et al. 2000). The cut of the height field ends a little before each end of the line and
+        // a crack too narrow for the terrain grid runs on to the end (cut after the drainage model, crackGround).
+        double tipCrack = total >= 420 ? 35 + 55 * GradientNoise.unit(cs, 50, 2) : 0;
+        double c0 = tipCrack, c1 = total - tipCrack;
+        int count = c1 - c0 < 520 ? 1 : Math.min(7, 1 + (int) ((c1 - c0 - 520) / (300 + 300 * GradientNoise.unit(cs, 51, 2))));
+        double overlap = 30 + width * (1.0 + 0.8 * GradientNoise.unit(cs, 52, 2));
+        // Each segment oblique to the line by 3-8 degrees, all to the same side: segment k ends to one side of the line
+        // where segment k + 1 starts to the other, the two side by side across the overlap (a relay zone).
+        double tilt = (GradientNoise.unit(cs, 53, 2) < 0.5 ? -1 : 1) * (0.05 + 0.08 * GradientNoise.unit(cs, 54, 2));
+        double[] joint = new double[count + 1];
+        double seg = (c1 - c0) / count;
+        joint[0] = c0; joint[count] = c1;
+        for (int k = 1; k < count; k++) joint[k] = c0 + k * seg + (GradientNoise.unit(cs, 2200 + k, 2) - 0.5) * 0.24 * seg;
+        double[] stA = new double[count], stB = new double[count], stOff = new double[count], stTilt = new double[count], stWide = new double[count];
+        for (int k = 0; k < count; k++) {
+            stA[k] = k == 0 ? joint[0] : joint[k] - overlap / 2;
+            stB[k] = k == count - 1 ? joint[count] : joint[k + 1] + overlap / 2;
+            stOff[k] = count == 1 ? 0 : (GradientNoise.unit(cs, 2250 + k, 2) - 0.5) * 0.4 * width;
+            stTilt[k] = count == 1 ? 0 : tilt * (0.75 + 0.5 * GradientNoise.unit(cs, 2270 + k, 2));
+            // Each segment its own width: one width from end to end read as a canal (audit 01.12).
+            stWide[k] = count == 1 ? 1 : 0.75 + 0.5 * GradientNoise.unit(cs, 2290 + k, 2);
+        }
+        double stTip = clamp(0.3 * seg, 40, 200);
+        // The segments stepped aside keep to land like the line itself (the land test of the line covered 60 blocks
+        // beyond its own edge): where one would come nearer to low ground, the gorge keeps its segments on the line.
+        if (count > 1 && !strandsOnLand(probe, new Strands(stA, stB, stOff, stTilt, stWide, stTip), width, ground, cache)) {
+            java.util.Arrays.fill(stOff, 0);
+            java.util.Arrays.fill(stTilt, 0);
+        }
+        Strands strands = new Strands(stA, stB, stOff, stTilt, stWide, stTip);
+        Cracks cracks = Cracks.NONE;
+        if (tipCrack > 0) {
+            // The cracks at the ends: a block or two wide, at most TIP_CRACK_DEPTH deep (shallower than the rock any wet
+            // cave keeps over its springs), deepest where the gorge narrows out and fading toward the end of the line;
+            // their inner end lies inside the cut of the gorge.
+            double half = 0.9 + 0.7 * GradientNoise.unit(cs, 55, 2), dTip = TIP_CRACK_DEPTH * (0.7 + 0.3 * GradientNoise.unit(cs, 56, 2));
+            double[] cf = new double[n];
+            for (int k = 0; k < n; k++) cf[k] = Math.max(FISSURE_FLOOR, g[k] - dTip);
+            cracks = new Cracks(new double[]{0, c1 - 24}, new double[]{c0 + 24, total}, new double[]{strands.offAt(0, c0), strands.offAt(count - 1, c1)},
+                    new double[]{half, half}, new double[]{1, 1}, new boolean[]{true, false}, new boolean[]{false, true},
+                    0.6 * (tipCrack + 24), g, cf);
+        }
         return new Rift(x, z, px, pz, depth, width, smooth, cs, wobble, new double[][]{segS, segOff, segTilt, segLat, pitS, pitL, pitD},
-                0.12 + 0.30 * GradientNoise.unit(cs, 46, 2), Math.max(0, 1.4 * GradientNoise.unit(cs, 47, 2) - 0.25), 1.2 + 2.8 * GradientNoise.unit(cs, 48, 2));
+                0.12 + 0.30 * GradientNoise.unit(cs, 46, 2), Math.max(0, 1.4 * GradientNoise.unit(cs, 47, 2) - 0.25), 1.2 + 2.8 * GradientNoise.unit(cs, 48, 2),
+                RiftKind.GORGE, false, strands, cracks, Faults.NONE);
     }
+    /** Deepest crack at the ends of a gorge (blocks under the ground): the wet caves set springs only in rock 12 blocks
+     * and more under the ground (CaveWater), and the native springs keep off the walls of rifts (RoadLakeGuard). */
+    static final double TIP_CRACK_DEPTH = 11;
+
+    /** Whether every segment of a gorge stepped aside from its line keeps the land test of the line (its axis on land,
+     * the ground 4-60 blocks beyond its edge above the sea). */
+    private boolean strandsOnLand(Rift probe, Strands st, double width, Ground ground, SiteCache cache) {
+        for (int k = 0; k < st.a().length; k++) {
+            if (st.reach(k) < 1) continue;
+            for (double s = st.a()[k]; s <= st.b()[k]; s += RIFT_STEP) {
+                double[] p = probe.pointAt(s), nrm = probe.normalAt(s);
+                double off = st.offAt(k, s), cx = p[0] + nrm[0] * off, cz = p[1] + nrm[1] * off;
+                if (siteGround((int) Math.floor(cx), (int) Math.floor(cz), ground, cache) < RIFT_LAND) return false;
+                for (double o : RIFT_SIDES) {
+                    double side = width * st.wide()[k] / 2 + o;
+                    if (siteGround((int) Math.floor(cx + nrm[0] * side), (int) Math.floor(cz + nrm[1] * side), ground, cache) < SEA + 1
+                            || siteGround((int) Math.floor(cx - nrm[0] * side), (int) Math.floor(cz - nrm[1] * side), ground, cache) < SEA + 1) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** The line of a rift smoothed (three passes of a [1 2 1] filter, its ends fixed): a graben a few hundred blocks wide
+     * or a fissure does not zigzag with the short wandering segments of a gorge. */
+    static double[][] smoothLine(double[][] line) {
+        double[] x = line[0].clone(), z = line[1].clone();
+        for (int pass = 0; pass < 3; pass++) {
+            double[] nx = x.clone(), nz = z.clone();
+            for (int k = 1; k + 1 < x.length; k++) { nx[k] = 0.25 * x[k - 1] + 0.5 * x[k] + 0.25 * x[k + 1]; nz[k] = 0.25 * z[k - 1] + 0.5 * z[k] + 0.25 * z[k + 1]; }
+            x = nx; z = nz;
+        }
+        return new double[][]{x, z};
+    }
+
+    /** The fissure of a rift that passed its tests, on a dry plateau or a lava field (user request 02.12): strands 2-6
+     * blocks wide stepping sideways a few blocks from one to the next and overlapping (the en echelon gja of Iceland and
+     * Afar - Thingvellir, Krafla), 14-44 blocks deep, never below FISSURE_FLOOR. Null where the ground leaves it too
+     * shallow (the candidate is a gorge then). */
+    private Rift buildFissure(int x, int z, long cs, double[][] line, Ground ground, boolean volcanic) {
+        double[] px = line[0], pz = line[1];
+        Rift probe = new Rift(x, z, px, pz, 0, 4, new double[]{0, 0}, cs, wobble);
+        double total = probe.length;
+        int n = (int) Math.ceil(total / RIFT_STEP) + 1;
+        double[] g = new double[n];
+        for (int k = 0; k < n; k++) {
+            double[] p = probe.pointAt(Math.min(total, k * RIFT_STEP));
+            g[k] = ground.at((int) Math.floor(p[0]), (int) Math.floor(p[1]));
+        }
+        double depth = 14 + 30 * GradientNoise.unit(cs, 90, 2), half = 1.0 + 1.6 * GradientNoise.unit(cs, 91, 2);
+        // The deepest floor along the line: the low ground over a few dozen blocks less the depth, which fades at both ends
+        // of the line; never below FISSURE_FLOOR (no dry air under the sea level, where the native fill would make sea
+        // water: the drainage lattice does not see a crack).
+        double[] f = new double[n];
+        int deep = 0;
+        for (int k = 0; k < n; k++) {
+            double low = Double.POSITIVE_INFINITY;
+            for (int q = Math.max(0, k - 2); q <= Math.min(n - 1, k + 2); q++) low = Math.min(low, g[q]);
+            double t = Math.sin(Math.PI * Math.min(1, k * RIFT_STEP / total));
+            f[k] = Math.max(FISSURE_FLOOR, Math.min(g[k], low) - depth * Math.pow(t, 0.3) * (0.85 + 0.3 * wobble.value(k * RIFT_STEP / 90.0, 9.5 + (cs & 7))));
+            if (g[k] - f[k] >= 8) deep++;
+        }
+        if (deep < 0.6 * n) return null;
+        // Strands of 110-260 blocks, each stepping 3-9 blocks to the same side as the last (now and then the other way),
+        // overlapping by 14-38 blocks; their offsets centred on the line.
+        double segLen = 110 + 150 * GradientNoise.unit(cs, 92, 2), overlap = 14 + 24 * GradientNoise.unit(cs, 93, 2);
+        int count = (int) Math.max(2, Math.min(24, Math.round(total / segLen)));
+        double seg = total / count, dir = GradientNoise.unit(cs, 94, 2) < 0.5 ? -1 : 1;
+        double[] a = new double[count], b = new double[count], off = new double[count], hw = new double[count], dp = new double[count];
+        boolean[] ta = new boolean[count], tb = new boolean[count];
+        double shift = 0, mean = 0;
+        for (int k = 0; k < count; k++) {
+            double j0 = k == 0 ? 0 : k * seg + (GradientNoise.unit(cs, 2300 + k, 2) - 0.5) * 0.3 * seg;
+            double j1 = k == count - 1 ? total : (k + 1) * seg + (GradientNoise.unit(cs, 2300 + k + 1, 2) - 0.5) * 0.3 * seg;
+            a[k] = k == 0 ? 0 : j0 - overlap / 2;
+            b[k] = k == count - 1 ? total : j1 + overlap / 2;
+            if (k > 0) {
+                if (GradientNoise.unit(cs, 2400 + k, 2) < 0.15) dir = -dir;
+                shift += dir * (3 + 6 * GradientNoise.unit(cs, 2500 + k, 2));
+            }
+            off[k] = shift; mean += shift;
+            hw[k] = half * (0.8 + 0.4 * GradientNoise.unit(cs, 2600 + k, 2));
+            dp[k] = 0.75 + 0.4 * GradientNoise.unit(cs, 2700 + k, 2);
+            ta[k] = true; tb[k] = true;
+        }
+        mean /= count;
+        for (int k = 0; k < count; k++) off[k] -= mean;
+        Cracks cracks = new Cracks(a, b, off, hw, dp, ta, tb, 40, g, f);
+        return new Rift(x, z, px, pz, depth, 2 * half, f, cs, wobble, new double[0][], 0, 0, 0, RiftKind.FISSURE, volcanic, null, cracks, Faults.NONE);
+    }
+
+    /** The graben of a rift that passed its tests (user request 02.12): a valley 200-600 blocks wide between two belts of
+     * normal faults, two to four scarps on each side (the master side throws 35-70 blocks, the other half to nine tenths
+     * of that), the dropped floor between them tilted from one side's drop to the other's and buried by its own sediment
+     * up to a level that follows the low ground along the line. The faults die out toward the ends, and the floor stays
+     * at GRABEN_FLOOR and higher: no dry air under the sea level, no native sea fill. The low ground is that of the
+     * axis and of both shoulders: across a slope the fill keeps under the lower shoulder too, and both sides keep their
+     * scarps. Null where the ground leaves the graben too shallow (the candidate is a gorge then). */
+    private Rift buildGraben(int x, int z, long cs, double[][] line, Ground ground) {
+        double[] px = line[0], pz = line[1];
+        Rift probe = new Rift(x, z, px, pz, 0, 4, new double[]{0, 0}, cs, wobble);
+        double total = probe.length;
+        double half = clamp(total * (0.07 + 0.06 * GradientNoise.unit(cs, 70, 2)), 100, 300);
+        int n = (int) Math.ceil(total / RIFT_STEP) + 1;
+        double[] g = new double[n], low = new double[n];
+        double meanL = 0, meanR = 0;
+        for (int k = 0; k < n; k++) {
+            double s = Math.min(total, k * RIFT_STEP);
+            double[] p = probe.pointAt(s), nrm = probe.normalAt(s);
+            // The axis and the two shoulders at the master faults: a graben across a slope stood open to its low side, a
+            // bench with scarps on the high side only (its fill followed the axis, above the lower shoulder; seed
+            // 1691630830430811 X-23589 Z-13966, 3 of 5 stations).
+            double a = ground.at((int) Math.floor(p[0]), (int) Math.floor(p[1]));
+            double l = ground.at((int) Math.floor(p[0] - nrm[0] * half), (int) Math.floor(p[1] - nrm[1] * half));
+            double r = ground.at((int) Math.floor(p[0] + nrm[0] * half), (int) Math.floor(p[1] + nrm[1] * half));
+            g[k] = Math.min(a, Math.min(l, r));
+            meanL += l / n; meanR += r / n;
+        }
+        // Across a slope the belt of the lower side keeps near its shoulder: a belt that stands in from it would leave the
+        // floor over the lower shoulder (a graben open to its low side).
+        double tilt = Math.abs(meanL - meanR) / (2 * half), lower = clamp(1 - SHIFT_TILT * tilt, 0, 1), upper = clamp(1 - 0.5 * SHIFT_TILT * tilt, 0.2, 1);
+        double shiftL = meanL < meanR ? lower : upper, shiftR = meanR < meanL ? lower : upper;
+        for (int k = 0; k < n; k++) {
+            double l = Double.POSITIVE_INFINITY;
+            for (int q = Math.max(0, k - 12); q <= Math.min(n - 1, k + 12); q++) l = Math.min(l, g[q]);
+            low[k] = l;
+        }
+        double master = GradientNoise.unit(cs, 71, 2) < 0.5 ? -1 : 1;
+        double dMaster = 35 + 35 * GradientNoise.unit(cs, 72, 2), dOther = dMaster * (0.5 + 0.4 * GradientNoise.unit(cs, 73, 2));
+        double fill = 0.15 + 0.25 * GradientNoise.unit(cs, 74, 2);
+        List<double[]> faults = new ArrayList<>();
+        double innerL = 0, innerR = 0;
+        for (int sideIdx = 0; sideIdx < 2; sideIdx++) {
+            double side = sideIdx == 0 ? -1 : 1, total0 = side == master ? dMaster : dOther;
+            int count = 2 + (int) (3 * GradientNoise.unit(cs, 75 + sideIdx, 2));
+            // Positions from the shoulder inward: the outer scarp near the shoulder, the inner one at 30-48% of the half-width.
+            double outer = 0.03 + 0.07 * GradientNoise.unit(cs, 77 + sideIdx, 2), inner = 0.30 + 0.18 * GradientNoise.unit(cs, 79 + sideIdx, 2);
+            double[] share = new double[count];
+            double sum = 0;
+            for (int k = 0; k < count; k++) { share[k] = 0.35 + GradientNoise.unit(cs, 2800 + 10 * sideIdx + k, 2); sum += share[k]; }
+            for (int k = 0; k < count; k++) {
+                double pos = count == 1 ? inner : outer + (inner - outer) * k / (count - 1.0);
+                pos += (GradientNoise.unit(cs, 2900 + 10 * sideIdx + k, 2) - 0.5) * 0.4 * (inner - outer) / Math.max(1, count - 1);
+                double thr = total0 * share[k] / sum;
+                // Most faults run the whole graben, dying out near its ends; some start or stop a few hundred blocks in.
+                double fa = total * 0.12 * GradientNoise.unit(cs, 3000 + 10 * sideIdx + k, 2), fb = total * (1 - 0.12 * GradientNoise.unit(cs, 3100 + 10 * sideIdx + k, 2));
+                // A scarp face of about 50-65 degrees: blocks across per block of throw, at least four.
+                double w = Math.max(4, thr * (0.45 + 0.4 * GradientNoise.unit(cs, 3200 + 10 * sideIdx + k, 2)));
+                faults.add(new double[]{side, pos, thr, fa, fb, w});
+            }
+            if (side < 0) innerL = inner; else innerR = inner;
+        }
+        int nf = faults.size();
+        double[] fSide = new double[nf], fPos = new double[nf], fThr = new double[nf], fA = new double[nf], fB = new double[nf], fW = new double[nf];
+        for (int k = 0; k < nf; k++) { double[] f = faults.get(k); fSide[k] = f[0]; fPos[k] = f[1]; fThr[k] = f[2]; fA[k] = f[3]; fB[k] = f[4]; fW[k] = f[5]; }
+        Faults probeFaults = new Faults(half, fill, innerL, innerR, shiftL, shiftR, fSide, fPos, fThr, fA, fB, fW);
+        Rift shape = new Rift(x, z, px, pz, dMaster, 2 * half, new double[]{0, 0}, cs, wobble, new double[0][], 0, 0, 0, RiftKind.GRABEN, false, null, Cracks.NONE, probeFaults);
+        // The fill level along the line: the low ground less the smaller drop of the two sides, buried by the sediment
+        // share; never below GRABEN_FLOOR (there the dropped block lies under a flat floor at that level).
+        double[] floor = new double[n];
+        double deepest = 0;
+        for (int k = 0; k < n; k++) {
+            double s = Math.min(total, k * RIFT_STEP), dl = 0, dr = 0;
+            for (int i = 0; i < nf; i++) { double t = shape.faultThrow(i, s); if (fSide[i] < 0) dl += t; else dr += t; }
+            double dmin = Math.min(dl, dr) * (1 - fill);
+            floor[k] = Math.max(GRABEN_FLOOR, low[k] - dmin + 1.5 * wobble.value(k * RIFT_STEP / 240.0 + 3.0, 21.5 + (cs & 7)));
+            deepest = Math.max(deepest, Math.min(dmin, low[k] - GRABEN_FLOOR));
+        }
+        if (deepest < GRABEN_SHALLOWEST) return null;
+        Faults fs = new Faults(half, fill, innerL, innerR, shiftL, shiftR, fSide, fPos, fThr, fA, fB, fW);
+        return new Rift(x, z, px, pz, dMaster, 2 * half, floor, cs, wobble, new double[0][], 0, 0, 0, RiftKind.GRABEN, false, null, Cracks.NONE, fs);
+    }
+    /** Kind shares of the rifts that pass the test of 26.11 (the chance itself is unchanged): on a dry plateau or a lava
+     * field a fissure, on a long line over upland ground a graben, else a gorge. */
+    public static final double P_FISSURE = 0.7, P_GRABEN = 0.6;
+    /** A fissure: ground along its stretch of the line, the most it may stand over the low ground round it (no mountain
+     * on it), its shortest stretch and its floor; aridity and volcanic-province weight from which its site is a dry plateau
+     * or a lava field. */
+    public static final double FISSURE_LAND = 72, FISSURE_RELIEF = 50, FISSURE_MIN_LENGTH = 260, FISSURE_FLOOR = SEA + 1;
+    /** A fissure keeps out of valleys: the ground this far to both sides of its line may stand at most this much over it. */
+    static final double FISSURE_VALLEY = 48, FISSURE_VALLEY_DEPTH = 8;
+    static final double FISSURE_ARID = 0.5, FISSURE_PROVINCE = 0.45;
+    /** A graben: the low ground along its stretch of the line, the most the ground may stand over it, its shortest
+     * stretch, its floor, and the least depth of its floor under the low ground. */
+    public static final double GRABEN_MIN_LENGTH = 700, GRABEN_LAND = 80, GRABEN_RELIEF = 60, GRABEN_FLOOR = SEA + 3, GRABEN_SHALLOWEST = 16;
+    /** How far the fault belts of a graben may stand in from its shoulder line (share of the half-width, SHIFT_MAX blocks at
+     * most). */
+    public static final double FAULT_SHIFT = 0.28, SHIFT_MAX = 38;
+    /** How fast the shift of the lower side's belt shrinks with the slope of the ground across the graben. */
+    static final double SHIFT_TILT = 8;
 
     /** Whether the ground ahead of a rift's end at arc s (dir -1 before the start, +1 past the end) is land: on its axis
      * and half its width to either side, 8 to 72 blocks out. */
@@ -1144,7 +1829,7 @@ public final class Landforms {
      * decides its water (HydroField seaFree). A bowl open below the sea level stays sea. */
     public boolean closedBowl(List<Object> sites, int x, int z, Ground ground, SiteCache cache) {
         for (Object o : sites) {
-            if (o instanceof Crater c && Math.hypot(x - c.x, z - c.z) < c.radius && rimLow(c, ground, cache) >= SEA) return true;
+            if (o instanceof Crater c && Math.hypot(x - c.x, z - c.z) < c.radius * c.outline(Math.atan2(z - c.z, x - c.x)) && rimLow(c, ground, cache) >= SEA) return true;
             // A caldera too: its floor lies up to 1.05 rim heights under the rim, below the sea on a low base, and the sea
             // filled a round "sea" at Y62 inside a ring of mountains to Y143 (audit 27.11 Opus N-2, code KO-02: seed
             // 486122604016 X-6646 Z10659).
@@ -1165,14 +1850,15 @@ public final class Landforms {
         v.rimLow = low;
         return low;
     }
-    /** Lowest point of a crater's rim crest (48 points on its radius), measured once. */
+    /** Lowest point of a crater's rim crest (48 points on its outline: on the plain radius the probes of a bulging side
+     * fell inside the bowl and read the rim too low - audit 01.12 M-1), measured once. */
     double rimLow(Crater c, Ground ground, SiteCache cache) {
         double v = c.rimLow;
         if (!Double.isNaN(v)) return v;
         double low = Double.POSITIVE_INFINITY;
         for (int k = 0; k < 48; k++) {
-            double a = k * Math.PI / 24;
-            low = Math.min(low, siteGround((int) Math.round(c.x + Math.cos(a) * c.radius), (int) Math.round(c.z + Math.sin(a) * c.radius), ground, cache));
+            double a = k * Math.PI / 24, rc = c.radius * c.outline(a);
+            low = Math.min(low, siteGround((int) Math.round(c.x + Math.cos(a) * rc), (int) Math.round(c.z + Math.sin(a) * rc), ground, cache));
         }
         c.rimLow = low;
         return low;
@@ -1201,6 +1887,14 @@ public final class Landforms {
             Rift r = cache.rift(ri + di, rj + dj, this, ground);
             if (r != null && r.maxX >= x0 && r.minX <= x1 && r.maxZ >= z0 && r.minZ <= z1) out.add(r);
         }
+        // Ponors move up to 110 blocks from their candidate point and reach 2.1 radii (46 blocks): the cells round the
+        // influence cell's own.
+        int pi0 = Math.floorDiv((int) x0 - 200, PONOR_CELL), pi1 = Math.floorDiv((int) x1 + 200, PONOR_CELL);
+        int pj0 = Math.floorDiv((int) z0 - 200, PONOR_CELL), pj1 = Math.floorDiv((int) z1 + 200, PONOR_CELL);
+        for (int pj = pj0; pj <= pj1; pj++) for (int pi = pi0; pi <= pi1; pi++) {
+            Ponor p = cache.ponor(pi, pj, this, ground);
+            if (p != null && boxDistance(p.x, p.z, x0, z0, x1, z1) < p.reach()) out.add(p);
+        }
         return out;
     }
     private static double boxDistance(double px, double pz, double x0, double z0, double x1, double z1) {
@@ -1214,6 +1908,7 @@ public final class Landforms {
         for (Object o : candidates) {
             boolean in = o instanceof Volcano v ? Math.hypot(x - v.x, z - v.z) < v.reach()
                     : o instanceof Crater c ? Math.hypot(x - c.x, z - c.z) < c.reach()
+                    : o instanceof Ponor p ? Math.hypot(x - p.x, z - p.z) < p.reach()
                     : o instanceof Rift r && r.inBox(x, z);
             if (in) out.add(o);
         }
@@ -1253,6 +1948,10 @@ public final class Landforms {
         for (Object o : sites) if (o instanceof Volcano v) out = volcano(v, x, z, out, cache.base(v.x, v.z, ground));
         for (Object o : sites) if (o instanceof Volcano v && v.lavaFlows.length > 0) out = v.flowSurface(x, z, out);
         for (Object o : sites) if (o instanceof Crater c) out = crater(c, x, z, out, cache.base(c.x, c.z, ground));
+        // A doline never takes the ground below PONOR_BOTTOM: the native fill would put sea water in a dip under Y63.
+        // At the block centre, as the drainage model and the noise fill read the doline (half a block apart before: audit
+        // 01.12 M-4).
+        for (Object o : sites) if (o instanceof Ponor p) { double d = p.drop(x + 0.5, z + 0.5); if (d > 0) out = Math.max(out - d, Math.min(out, PONOR_BOTTOM)); }
         if (out > SOFT_TOP && out > h) { double e = out - SOFT_TOP; out = Math.max(h, SOFT_TOP + SOFT_ROOM * e / (SOFT_ROOM + e)); }
         for (Object o : sites) if (o instanceof Rift r) out = rift(r, x, z, out);
         return out;
@@ -1331,6 +2030,10 @@ public final class Landforms {
                     double top = base + v.height * Math.pow(1 - Math.pow(v.craterR / v.radius, 2), 1.5);
                     double floor = top - v.craterD * smooth(1.0, 0.75, r / rc);
                     if (v.lavaCrater()) floor = pit(v, dx, dz, r, top - v.craterD, floor);
+                    // A low shield on a slope: the ground beside the crater stands above its rim, and the crater wall
+                    // climbs to it instead of a step at the rim (audit 01.12 B-3).
+                    double wallUp = 1 - smooth(1.0, 0.75, r / rc);
+                    floor += Math.max(0, h - top) * wallUp * wallUp;
                     cone = Math.min(cone, floor);
                 }
                 return cone;
@@ -1361,7 +2064,12 @@ public final class Landforms {
                         * Math.max(0, 1 - 3.5 * Math.abs(v.flows.value(Math.cos(theta) * 11.0 + 3.3 - v.salt, Math.sin(theta) * 11.0 + 8.8)));
                 double face = drop * 6 * wall * (1 - wall) / (ww * uc);
                 double inner = floor - 4 * (1 - Math.pow(r / uc, 2)) + drop * wall - chute + bumps * roughness(x, z, face) * 4 * wall * (1 - wall);
-                return Math.min(he + rim, inner);
+                // On a slope the ground at the outline can stand above the crest: the inner wall then climbs to it, higher
+                // on the uphill side (a caldera cut into a mountainside), instead of a step of the slope's height at the
+                // outline (audit 01.12 B-3, seed 656023301501852 X1459 Z-10933: a wall of 75 blocks). The lowest crest -
+                // the lake's spill height - lies downhill and keeps its level.
+                double over = Math.max(0, h - (base + rim));
+                return Math.min(he + rim + over * wall, inner + over * wall * wall);
             }
             default: {
                 double best = h;
@@ -1421,6 +2129,9 @@ public final class Landforms {
         return Math.min(floor, floorLevel - v.pitD * (1 - s * s * s));
     }
 
+    /** Shares of a crater's radius where the cut beyond the rim has faded out (inside the reach 3R even where the outline
+     * bulges to 1.09 R). */
+    static final double CRATER_CUT_FADE = 2.0;
     double crater(Crater c, int x, int z, double h, double base) {
         double dx = x - c.x, dz = z - c.z, r = Math.hypot(dx, dz), R0 = c.radius;
         if (r >= 3 * R0) return h;
@@ -1442,8 +2153,12 @@ public final class Landforms {
             rimTerm = rimH * Math.pow(u, 6);
         } else {
             // Beyond the rim the excavation level climbs as a steep wall: uphill ground is cut into a crescent scarp of
-            // that slope (one column held the whole scarp before - 13 blocks between two columns, OpenAI 26.11).
+            // that slope (one column held the whole scarp before - 13 blocks between two columns, OpenAI 26.11). On a hill
+            // steeper than that slope the level never met the ground, and the cut ended at the reach (3R) in a ring wall of
+            // up to 96 blocks (audit 01.12 B-1, seed 2882621773566059 X-527 Z-22486): the cut fades out over the radius
+            // beyond the rim - the uphill scarp is highest at the rim and the hill goes on above it.
             carve = base + (c.age == Age.FRESH ? 1.6 : c.age == Age.OLD ? 0.7 : 0.35) * (r - R);
+            if (h > carve) carve = h - (h - carve) * (1 - smooth(1.0, CRATER_CUT_FADE, u));
             // Ejecta blanket: rim height times (R/r)^3 (Melosh 1989), thicker and longer downrange and in lobes, faded
             // out before 3R; a fresh blanket is hummocky with blocks.
             double ej = c.ejecta(theta), thick = 1 + (ej - 1) * smooth(1.0, 1.6, u);
@@ -1453,12 +2168,28 @@ public final class Landforms {
         return Math.min(h, carve) + Math.max(0, rimTerm);
     }
 
+    /** The rift over the ground h at (x, z): the cut of a gorge, the scarps and floor of a graben (a fissure leaves the
+     * height field alone: its cracks are cut after the drainage model, crackGround). */
     double rift(Rift rf, int x, int z, double h) {
+        if (rf.kind == RiftKind.FISSURE) return h;
         double[] n = new double[3];
         if (!rf.nearest(x, z, n)) return h;
-        double d = n[0], s = n[1], side = n[2];
-        double w = rf.half(s, side);
-        if (w <= 0 || d >= w + WALL_BAND) return h;
+        double delta = n[0] * n[2], s = n[1];
+        if (rf.kind == RiftKind.GRABEN) return grabenSection(rf, x, z, h, delta, s);
+        double out = h;
+        for (int k = 0; k < rf.strands.a().length; k++) {
+            if (s <= rf.strands.a()[k] || s >= rf.strands.b()[k]) continue;
+            double o = delta - rf.strands.offAt(k, s), side = o >= 0 ? 1 : -1, d = Math.abs(o);
+            double w = rf.strandHalf(k, s, side);
+            if (w <= 0 || d >= w + WALL_BAND) continue;
+            // The depth of a segment fades toward its tips more slowly than its width: it narrows into a deep notch.
+            double t = gorgeSection(rf, x, z, h, d, s, side, w);
+            out = Math.min(out, h - (h - t) * Math.pow(rf.strandQ(k, s), 0.6));
+        }
+        return out;
+    }
+    /** The section of a gorge segment of half-width w at distance d from its axis on side side, arc s. */
+    private double gorgeSection(Rift rf, int x, int z, double h, double d, double s, double side, double w) {
         // The floor: its fault block's level and tilt along, its tilt across toward the master fault, collapse pits,
         // fallen blocks (each rift its own roughness).
         double across = Math.min(1, d / Math.max(1, w)) * side;
@@ -1491,16 +2222,25 @@ public final class Landforms {
         double target = d <= w ? inner : inner + (h - inner) * smooth(0, 1, (d - w) / WALL_BAND);
         return Math.min(h, target);
     }
+    /** The graben over the ground h: lowered by the drop of its fault belts at (delta, s), but never below the level of
+     * its sediment fill there (a few blocks of rubble on it), and never raised. */
+    private double grabenSection(Rift rf, int x, int z, double h, double delta, double s) {
+        if (Math.abs(delta) >= rf.faults.half() + 1) return h;
+        double drop = rf.grabenDrop(delta, s);
+        if (drop <= 1e-6) return h;
+        double fill = rf.floorAt(s) + 0.8 * rubble.fractal(x + 211, z - 97, 23, 2);
+        return Math.min(h, Math.max(h - drop, fill));
+    }
     /** Width of the wall of a rift beyond its floor (blocks; the terrain grid of 4 blocks makes it a steep slope). */
     static final double WALL_BAND = 2.5;
+    /** Widest band beside the walls of a rift any caller asks about (nearRift): the shore of HydrologyDensity.RIFT_SHORE. */
+    public static final double RIFT_QUERY_PAD = 40;
 
-    /** Whether (x, z) lies inside a rift: the drainage network ends there (a sink - no lake fills it, rivers pour in and
-     * end on its floor). The lava crater of an active volcano is a sink too, where its lake exists (the world checks
-     * its lava level). */
+    /** Whether (x, z) lies inside a gorge: the drainage network ends there (a sink - no lake fills it, rivers pour in and
+     * end on its floor). A graben is relief the network crosses like any other, a fissure too narrow for it. The lava
+     * crater of an active volcano is a sink too, where its lake exists (the world checks its lava level). */
     public static boolean sink(List<Object> sites, int x, int z) {
-        double[] n = new double[3];
-        for (Object o : sites)
-            if (o instanceof Rift rf && rf.nearest(x, z, n) && n[0] < rf.half(n[1], n[2]) + WALL_BAND) return true;
+        for (Object o : sites) if (o instanceof Rift rf && rf.edge(x, z) < WALL_BAND) return true;
         return false;
     }
 
@@ -1542,66 +2282,147 @@ public final class Landforms {
             if (best >= 1) return 1;
             if (v.lavaFlows.length > 0) {
                 best = Math.max(best, 1 - smooth(1.0, 1.6, v.flowQ(x, z, null)));
-                if (v.vent(x, z) != null) best = 1;
+                // Round a parasitic cone the mask fades out as round the cone and the flows: a hard switch at its foot
+                // made a ring step in the gates of the karst entrances (audit 01.12 M-5).
+                for (Flow f : v.lavaFlows) best = Math.max(best, 1 - smooth(1.0, 1.3, f.ventU(x, z)));
+                if (best >= 1) return 1;
             }
         }
         return best;
     }
 
-    /** Blocks from the outer edge of the walls of the rifts containing (x, z) (the deepest of them), or NaN outside every
-     * rift. */
+    /** Blocks from the outer edge of the walls of the gorges containing (x, z) (the deepest of them), or NaN outside every
+     * gorge. */
     public static double riftInside(List<Object> sites, int x, int z) {
-        double[] n = new double[3];
         double in = Double.NaN;
         for (Object o : sites)
-            if (o instanceof Rift rf && rf.nearest(x, z, n)) {
-                double v = rf.half(n[1], n[2]) + WALL_BAND - n[0];
+            if (o instanceof Rift rf) {
+                double v = WALL_BAND - rf.edge(x, z);
                 if (v > 0 && !(v <= in)) in = v;
             }
         return in;
     }
 
-    /** Whether (x, z) lies within margin blocks beyond the walls of a rift. */
+    /** Whether (x, z) lies within margin blocks beyond the walls of a gorge or of a crack (the cracks of a fissure, the
+     * ends of a gorge): the open air of a rift, where no native spring or lava lake opens in its walls (RoadLakeGuard) and
+     * the drainage field keeps its banks above the sea (HydroField riftShore). Not a graben: its scarps are relief. */
     public static boolean nearRift(List<Object> sites, int x, int z, double margin) {
-        double[] n = new double[3];
         for (Object o : sites)
-            if (o instanceof Rift rf && rf.nearest(x, z, n) && n[0] < rf.half(n[1], n[2]) + WALL_BAND + margin) return true;
+            if (o instanceof Rift rf && (rf.edge(x, z) < WALL_BAND + margin || rf.crackEdge(x + 0.5, z + 0.5) < WALL_BAND + margin)) return true;
+        return false;
+    }
+    /** Whether (x, z) lies within margin blocks beyond the walls of a gorge (its open air reaches below the sea level: no
+     * native sea fill there, seaFree). */
+    public static boolean nearGorge(List<Object> sites, int x, int z, double margin) {
+        for (Object o : sites) if (o instanceof Rift rf && rf.edge(x, z) < WALL_BAND + margin) return true;
+        return false;
+    }
+    /** Whether a crack of a rift among the sites may reach (x, z) (its box holds the point). */
+    public static boolean hasCracks(List<Object> sites) {
+        for (Object o : sites) if (o instanceof Rift rf && rf.cracks.count() > 0) return true;
         return false;
     }
 
-    /** The axis point of a rift nearest to (cx, cz) when it lies in the cell [cx - half, cx + half) on both axes (each
-     * point belongs to one cell: a rift along the line midway between two cell centres was snapped by neither) and the
-     * rift is at least 8 blocks wide there (not at its tapering tips), or null. */
+    /** The ground at (x, z) with the cracks of the rifts cut into it (user request 02.12): a fissure, the ends of a gorge.
+     * They are cut after the drainage model, which never sees them (narrower than its lattice and its terrain grid), into
+     * its ground terrain, and only where its field is dry: dry is its dry-bank mask there (HydrologyDensity dry_banks: 0
+     * by rivers and lakes, 1 from 28 blocks away, times 1 - volcanicGround - the same reads every chunk makes). A crack
+     * fades out toward the water (no crack holds or crosses water - like the karst entrances, which this mask gates too),
+     * and stops on the edifices of volcanoes, where the mask is 0 whatever the water. Each column is cut from its own
+     * ground down: nothing hangs over a crack. Returns terrain where no crack is cut. */
+    public static double crackGround(List<Object> sites, int x, int z, double terrain, java.util.function.DoubleSupplier dry) {
+        double cut = Double.NaN;
+        double[] n = new double[3];
+        for (Object o : sites) {
+            if (!(o instanceof Rift rf) || rf.cracks.count() == 0 || !rf.nearest(x + 0.5, z + 0.5, n)) continue;
+            double c = rf.crackCut(n[0] * n[2], n[1], x, z, terrain);
+            if (!Double.isNaN(c) && !(c >= cut)) cut = c;
+        }
+        if (Double.isNaN(cut)) return terrain;
+        double open = crackGate(sites, x, z, dry);
+        return open <= 0 ? terrain : terrain - (terrain - cut) * open;
+    }
+    /** Share of the depth of a crack cut at (x, z): the dry-bank mask without the volcanic share folded in, 0 on volcanic
+     * ground (over a half). */
+    static double crackGate(List<Object> sites, int x, int z, java.util.function.DoubleSupplier dry) {
+        double vg = volcanicGround(sites, x, z);
+        if (vg > 0.5) return 0;
+        double g = dry.getAsDouble();
+        if (vg > 0) g /= 1 - vg;
+        return g < 0.02 ? 0 : Math.min(1, g);
+    }
+    /** The floor of the crack whose wall the column at (x, z) is, after the gate (the lining of its walls reaches down to
+     * it), or NaN where the column is no crack wall or the crack is not cut. terrain is the ground of the column. */
+    public static double crackWall(List<Object> sites, int x, int z, double terrain, java.util.function.DoubleSupplier dry) {
+        double floor = Double.NaN;
+        double[] n = new double[3];
+        for (Object o : sites) {
+            if (!(o instanceof Rift rf) || rf.cracks.count() == 0 || !rf.nearest(x + 0.5, z + 0.5, n)) continue;
+            double f = rf.crackWall(n[0] * n[2], n[1]);
+            if (!Double.isNaN(f) && !(f >= floor)) floor = f;
+        }
+        if (Double.isNaN(floor) || floor >= terrain - 1) return Double.NaN;
+        double open = crackGate(sites, x, z, dry);
+        if (open <= 0) return Double.NaN;
+        double f = terrain - (terrain - floor) * open;
+        return f >= terrain - 1 ? Double.NaN : f;
+    }
+    /** The fissure or gorge whose crack holds or walls (x, z), or null. */
+    public static Rift crackAt(List<Object> sites, int x, int z, double margin) {
+        for (Object o : sites) if (o instanceof Rift rf && rf.crackEdge(x + 0.5, z + 0.5) < margin) return rf;
+        return null;
+    }
+
+    /** The axis point of a gorge segment nearest to (cx, cz) when it lies in the cell [cx - half, cx + half) on both axes
+     * (each point belongs to one cell: a rift along the line midway between two cell centres was snapped by neither) and
+     * the segment is at least 8 blocks wide there (not at its tapering tips), or null. A graben (wider than the lattice
+     * spacing) and a fissure (no sink) are never snapped to. */
     public static int[] riftSnap(Rift rf, int cx, int cz, int half) {
+        if (rf.kind != RiftKind.GORGE) return null;
         double[] n = new double[3];
         if (!rf.nearest(cx, cz, n)) return null;
-        double[] p = rf.pointAt(n[1]);
-        if (p[0] >= cx - half && p[0] < cx + half && p[1] >= cz - half && p[1] < cz + half && rf.half(n[1], 1) >= 4 && rf.half(n[1], -1) >= 4)
-            return new int[]{(int) Math.floor(p[0]), (int) Math.floor(p[1])};
-        // The nearest point of the whole axis lies outside the cell, but the axis may still cross it (a corner): the point
-        // of the axis inside the cell nearest to its centre. Before, 15% of the crossed cells kept their node outside the
-        // rift (code audit 27.11 OpenAI K-03).
+        double x0 = cx - half, x1 = cx + half - 1e-6, z0 = cz - half, z1 = cz + half - 1e-6;
+        // The segment axes through the nearest point of the base line first (the common case: one segment, no offset).
+        double s = n[1];
+        double[] p = rf.pointAt(s), nrm = rf.normalAt(s);
         double best = Double.POSITIVE_INFINITY;
         int[] out = null;
-        double x0 = cx - half, x1 = cx + half - 1e-6, z0 = cz - half, z1 = cz + half - 1e-6;
-        for (int i = 0; i + 1 < rf.px.length; i++) {
-            double ax = rf.px[i], az = rf.pz[i], dx = rf.px[i + 1] - ax, dz = rf.pz[i + 1] - az;
-            double t0 = 0, t1 = 1;
-            double[] pp = {-dx, dx, -dz, dz}, qq = {ax - x0, x1 - ax, az - z0, z1 - az};
-            boolean in = true;
-            for (int k = 0; k < 4 && in; k++) {
-                if (pp[k] == 0) { if (qq[k] < 0) in = false; }
-                else { double t = qq[k] / pp[k]; if (pp[k] < 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t); }
+        for (int k = 0; k < rf.strands.a().length; k++) {
+            if (s <= rf.strands.a()[k] || s >= rf.strands.b()[k] || rf.strandHalf(k, s, 1) < 4 || rf.strandHalf(k, s, -1) < 4) continue;
+            double qx = p[0] + nrm[0] * rf.strands.offAt(k, s), qz = p[1] + nrm[1] * rf.strands.offAt(k, s);
+            if (qx < x0 || qx > x1 || qz < z0 || qz > z1) continue;
+            double d = Math.hypot(qx - cx, qz - cz);
+            if (d < best) { best = d; out = new int[]{(int) Math.floor(qx), (int) Math.floor(qz)}; }
+        }
+        if (out != null) return out;
+        // The nearest point of the whole axis lies outside the cell, but an axis may still cross it (a corner): the point
+        // of a segment axis inside the cell nearest to its centre. Before, 15% of the crossed cells kept their node
+        // outside the rift (code audit 27.11 OpenAI K-03).
+        for (int k = 0; k < rf.strands.a().length; k++) {
+            for (int i = 0; i + 1 < rf.px.length; i++) {
+                double sa = Math.max(rf.ps[i], rf.strands.a()[k]), sb = Math.min(rf.ps[i + 1], rf.strands.b()[k]);
+                if (sb <= sa) continue;
+                double vx = rf.px[i + 1] - rf.px[i], vz = rf.pz[i + 1] - rf.pz[i], l = Math.max(1e-9, Math.hypot(vx, vz));
+                double offA = rf.strands.offAt(k, sa), offB = rf.strands.offAt(k, sb);
+                double ta = (sa - rf.ps[i]) / l, tb = (sb - rf.ps[i]) / l;
+                double ax = rf.px[i] + vx * ta - vz / l * offA, az = rf.pz[i] + vz * ta + vx / l * offA;
+                double dx = vx * (tb - ta) - vz / l * (offB - offA), dz = vz * (tb - ta) + vx / l * (offB - offA);
+                double t0 = 0, t1 = 1;
+                double[] pp = {-dx, dx, -dz, dz}, qq = {ax - x0, x1 - ax, az - z0, z1 - az};
+                boolean in = true;
+                for (int c = 0; c < 4 && in; c++) {
+                    if (pp[c] == 0) { if (qq[c] < 0) in = false; }
+                    else { double t = qq[c] / pp[c]; if (pp[c] < 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t); }
+                }
+                if (!in || t0 > t1) continue;
+                double len2 = dx * dx + dz * dz;
+                double t = len2 < 1e-9 ? t0 : Math.max(t0, Math.min(t1, ((cx - ax) * dx + (cz - az) * dz) / len2));
+                double qx = ax + dx * t, qz = az + dz * t, d = Math.hypot(qx - cx, qz - cz), arc = sa + t * (sb - sa);
+                if (d < best && rf.strandHalf(k, arc, 1) >= 4 && rf.strandHalf(k, arc, -1) >= 4) { best = d; out = new int[]{(int) Math.floor(qx), (int) Math.floor(qz)}; }
             }
-            if (!in || t0 > t1) continue;
-            double len2 = dx * dx + dz * dz;
-            double t = len2 < 1e-9 ? t0 : Math.max(t0, Math.min(t1, ((cx - ax) * dx + (cz - az) * dz) / len2));
-            double qx = ax + dx * t, qz = az + dz * t, d = Math.hypot(qx - cx, qz - cz), arc = rf.ps[i] + t * Math.sqrt(len2);
-            if (d < best && rf.half(arc, 1) >= 4 && rf.half(arc, -1) >= 4) { best = d; out = new int[]{(int) Math.floor(qx), (int) Math.floor(qz)}; }
         }
         return out;
     }
-
     /** Lava level of an active summit crater: two blocks under the lowest point round its pit (the final ground at 32
      * points three blocks beyond the pit outline, on the crater floor), or NaN when the crater holds no lake (not
      * active, a seamount or a crater near the sea, or a lake under three blocks deep). */
@@ -1625,6 +2446,9 @@ public final class Landforms {
         Crater crater(int i, int j, Landforms model, Ground ground);
         double base(int x, int z, Ground ground);
         default Rift rift(int i, int j, Landforms model, Ground ground) { return model.rift(i, j, ground, this); }
+        default Ponor ponor(int i, int j, Landforms model, Ground ground) { return model.ponor(i, j, ground, this); }
+        /** Aridity of the climate at (x, z), 0 (humid) .. 1 (hot and dry): a fissure's dry plateau (0 without a climate). */
+        default double aridity(int x, int z) { return 0; }
     }
 
     /** A simple bounded memo for tests and tools. */
@@ -1649,6 +2473,12 @@ public final class Landforms {
             Object o = sites.get(key);
             if (o == null) { Rift r = m.rift(i, j, g, this); o = r == null ? NONE : r; trim(); sites.put(key, o); }
             return o == NONE ? null : (Rift) o;
+        }
+        @Override public Ponor ponor(int i, int j, Landforms m, Ground g) {
+            long key = key(i, j) ^ 0x0F0F0F0F0F0F0F0FL;
+            Object o = sites.get(key);
+            if (o == null) { Ponor p = m.ponor(i, j, g, this); o = p == null ? NONE : p; trim(); sites.put(key, o); }
+            return o == NONE ? null : (Ponor) o;
         }
         @Override public double base(int x, int z, Ground g) {
             return bases.computeIfAbsent(key(x, z), k -> g.at(x, z));

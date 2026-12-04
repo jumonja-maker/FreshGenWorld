@@ -15,8 +15,8 @@ import java.util.Set;
 /** No building on the water of the drainage network or the sea (current world).
  * <ul>
  * <li>Villages (user request 24.11: a house over a river cut it in two). Houses, decor and the pieces standing in them
- *     that would touch water are left out; a village whose meeting point stands on water, or which would lose more
- *     than a third of its buildings, is not built at all. Streets keep the native rule - planks over water - but a
+ *     that would touch water are left out, and houses on ground too steep for them (VillageSite); a village whose meeting
+ *     point stands on water, or which would lose more than a third of its buildings, is not built at all. Streets keep the native rule - planks over water - but a
  *     street mostly over water that leads nowhere (a dead end, or to houses left out) goes too, with the pieces that
  *     only it served (audit 25.11 DR-1: plank piers 60 blocks long through lakes, a crossroads in the middle of the
  *     water).</li>
@@ -60,13 +60,19 @@ public final class VillageWater {
         BoundingBox[] box = new BoundingBox[n];
         boolean[] drop = new boolean[n];
         HydroField.Column c = new HydroField.Column();
+        var ground = field.model().terrain();
         for (int i = 0; i < n; i++) {
             StructurePiece piece = pieces.get(i);
             kinds[i] = kind(piece);
             box[i] = piece.getBoundingBox();
             if (kinds[i] == STREET) continue;
             buildings++;
-            if (!overWater(box[i], field, c)) continue;
+            boolean wetHere = overWater(box[i], field, c);
+            // A house on ground too steep for it goes like one over water (code audit K-07, audit 01.12: houses in cuts of
+            // 10-45 blocks, over drops with seven blocks of air under the floor). The meeting point is judged with the
+            // place of the village (VillageSite.unfit, on the generation point).
+            if (!wetHere && !(kinds[i] == BUILDING && house(box[i])
+                    && dev.freshgenerator.village.VillageSite.steepHouse(ground::at, box[i].minX(), box[i].minZ(), box[i].maxX(), box[i].maxZ()))) continue;
             if (kinds[i] == CENTRE) return StructureStart.INVALID_START;
             drop[i] = true;
             wet++;

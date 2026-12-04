@@ -18,6 +18,7 @@ public final class FreshGenerator implements ModInitializer {
         Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE,dev.freshgenerator.landform.DuneDensity.ID,dev.freshgenerator.landform.DuneDensity.CODEC);
         Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE,dev.freshgenerator.landform.LandformDensity.ID,dev.freshgenerator.landform.LandformDensity.CODEC);
         Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE,dev.freshgenerator.landform.CaveRoomDensity.ID,dev.freshgenerator.landform.CaveRoomDensity.CODEC);
+        Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE,dev.freshgenerator.landform.CaveHallDensity.ID,dev.freshgenerator.landform.CaveHallDensity.CODEC);
         Registry.register(BuiltInRegistries.FEATURE_TYPE,dev.freshgenerator.hydrology.HydroDecor.ID,dev.freshgenerator.hydrology.HydroDecor.CODEC);
         net.fabricmc.fabric.api.biome.v1.BiomeModifications.addFeature(net.fabricmc.fabric.api.biome.v1.BiomeSelectors.foundInOverworld(),
             net.minecraft.world.level.levelgen.GenerationStep.Decoration.VEGETAL_DECORATION,
@@ -34,6 +35,20 @@ public final class FreshGenerator implements ModInitializer {
                 net.minecraft.world.level.biome.Biomes.ERODED_BADLANDS,net.minecraft.world.level.biome.Biomes.WOODED_BADLANDS),
             net.minecraft.world.level.levelgen.GenerationStep.Decoration.LAKES,
             net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.PLACED_FEATURE,dev.freshgenerator.volcano.VolcanicVents.ID));
+        // Ores by geology (user request 30.11, docs/underworld-ocean-1.0.md): seams of coal in the basins, copper and gold
+        // in the mountains and round volcanoes, diamonds in kimberlite pipes; the native placements of these ores stay off.
+        // The voids of each chunk are kept with it (a persistent Fabric attachment): registered before any chunk is read.
+        dev.freshgenerator.underground.CaveVoids.register();
+        Registry.register(BuiltInRegistries.FEATURE_TYPE,dev.freshgenerator.underground.GeologyOres.ID,dev.freshgenerator.underground.GeologyOres.CODEC);
+        net.fabricmc.fabric.api.biome.v1.BiomeModifications.addFeature(net.fabricmc.fabric.api.biome.v1.BiomeSelectors.foundInOverworld(),
+            net.minecraft.world.level.levelgen.GenerationStep.Decoration.UNDERGROUND_ORES,
+            net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.PLACED_FEATURE,dev.freshgenerator.underground.GeologyOres.ID));
+        // The rock of the new caves: hot bottom, ice caves, lava tubes, sulfur halls, doline floors, the workings of the deep
+        // dark and the underground rivers of the karst (CaveDecor), after the native cave decoration.
+        Registry.register(BuiltInRegistries.FEATURE_TYPE,dev.freshgenerator.underground.CaveDecor.ID,dev.freshgenerator.underground.CaveDecor.CODEC);
+        net.fabricmc.fabric.api.biome.v1.BiomeModifications.addFeature(net.fabricmc.fabric.api.biome.v1.BiomeSelectors.foundInOverworld(),
+            net.minecraft.world.level.levelgen.GenerationStep.Decoration.UNDERGROUND_DECORATION,
+            net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.PLACED_FEATURE,dev.freshgenerator.underground.CaveDecor.ID));
         // Broken generation invariants go to the game log, once each (core Diagnostics; code audit 24.11 K-4).
         dev.freshgenerator.core.Diagnostics.sink=LOG::warn;
         LOG.info("One world; regional biome climate, local habitats, drainage network and native snow authority.");

@@ -37,7 +37,14 @@ public final class ClimateNicheCompiler {
             throw new IllegalStateException("Unexpected lookup vegetation");
         staged.put(path(C + "dry_belt"), cache(spline(C + "surface_temperature", new double[][]{
                 {BELT_START, 1, 0}, {BELT_FULL, BELT_MOISTURE, 0}, {BELT_END, BELT_MOISTURE, 0}, {DESERT_T, 1, 0}})));
-        staged.put(path(C + "lookup_moisture"), cache(obj("type", "minecraft:min", "left", C + "biome_moisture", "right", C + "dry_belt")));
+        // The zone keeps its dryness where the height cools the lookup (user request 03.12, inverted biomes): the belt read the
+        // cooled surface temperature alone, so a dome in a hot zone dropped out of the belt and its wet regional moisture put
+        // a jungle on top over badlands and savanna below (seed 8675309 X-11776 Z-4480: zone T 0.47-0.66, regional moisture
+        // 0.16-0.36). The same cap by the zone temperature, released where the lookup itself reaches the desert column.
+        JsonObject zoneDry = obj("type", "minecraft:add", "left", spline(C + "zone_temperature", new double[][]{{BELT_START, 1, 0}, {BELT_FULL, BELT_MOISTURE, 0}}),
+                "right", spline(C + "surface_temperature", new double[][]{{DESERT_T - .001, 0, 0}, {DESERT_T, 2, 0}}));
+        staged.put(path(C + "lookup_moisture"), cache(obj("type", "minecraft:min", "left", obj("type", "minecraft:min", "left", C + "biome_moisture", "right", C + "dry_belt"),
+                "right", zoneDry)));
         vegetation.addProperty("first", C + "lookup_moisture");
         staged.put(path(P + "regions/biome_vegetation"), vegetation);
         staged.put(path(C + "wetland_cap"), cache(spline(P + "coherent/height", new double[][]{{WETLAND_H, 1, 0}, {UPLAND_H, CAPPED_E, 0}})));

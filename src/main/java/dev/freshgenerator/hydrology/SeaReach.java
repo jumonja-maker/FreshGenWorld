@@ -49,21 +49,28 @@ public final class SeaReach {
      * The column's own cell, else the nearest ring of cells round it that holds water (biomes and shores are finer than
      * the grid): sea if any water cell of that ring is the sea's. The first water cell of the ring decided before (code
      * review 29.11 #6): a pocket north or west of a sea beach took the beach off the sea. */
-    public boolean open(int x, int z) {
+    public boolean open(int x, int z) { return reach(x, z) != POCKET; }
+
+    /** Answers of reach and known: the sea-level water next to the column is the sea's, a pocket's, or there is none. */
+    public static final int SEA = 1, POCKET = 0, NO_WATER = 2;
+    /** Like open, but tells "no sea-level water within two cells" (NO_WATER: about 64-96 blocks) from the sea: a beach
+     * there lies on dry land far from any shore (seed 3826903492542346437 X-1250 Z-262: patches of beach sand in a birch
+     * forest at Y64, the sea 150-250 blocks away; user screenshots 04.12). */
+    public int reach(int x, int z) {
         int ci = Math.floorDiv(x, CELL), cj = Math.floorDiv(z, CELL);
         for (int r = 0; r <= 2; r++) {
             boolean any = false;
             for (int dj = -r; dj <= r; dj++) for (int di = -r; di <= r; di++) {
                 if (Math.max(Math.abs(di), Math.abs(dj)) != r || !water(ci + di, cj + dj)) continue;
-                if (region(ci + di, cj + dj)) return true;
+                if (region(ci + di, cj + dj)) return SEA;
                 any = true;
             }
-            if (any) return false;
+            if (any) return POCKET;
         }
-        return true;
+        return NO_WATER;
     }
 
-    /** The answer of open(x, z) if it is already known (1 sea, 0 pocket, -1 unknown): never explores, never samples
+    /** The answer of reach(x, z) if it is already known (SEA, POCKET, NO_WATER, -1 unknown): never explores, never samples
      * beyond the memo and the cached ground - for the level's fallback resolver on the server thread. */
     public int known(int x, int z) {
         int ci = Math.floorDiv(x, CELL), cj = Math.floorDiv(z, CELL);
@@ -84,7 +91,7 @@ public final class SeaReach {
             if (unknown) return -1;
             if (any) return 0;
         }
-        return 1;
+        return NO_WATER;
     }
 
     private boolean region(int ci, int cj) {

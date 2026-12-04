@@ -17,11 +17,13 @@ class VillageStructureTest {
         assertEquals(nativeSet.get("structures"), set.get("structures"), "the native village structures and weights");
         JsonObject p = set.getAsJsonObject("placement"), n = nativeSet.getAsJsonObject("placement");
         assertEquals(n.get("salt"), p.get("salt"), "salt keeps /locate consistent");
-        double ratio = Math.pow(n.get("spacing").getAsDouble() / p.get("spacing").getAsDouble(), 2);
-        assertTrue(ratio > .45 && ratio < .65, "about half the native attempts: " + ratio);
+        // About half the native attempts with the chance per cell (user request 24.11: about half the native villages; the
+        // rules on water and steep ground take another fifth of the places - audit 01.12: 46/20 kept only 0.30).
+        double ratio = Math.pow(n.get("spacing").getAsDouble() / p.get("spacing").getAsDouble(), 2) * VillageStructureCompiler.FREQUENCY;
+        assertTrue(ratio > .5 && ratio < .7, "about half the native attempts: " + ratio);
         // The closest two villages of neighbouring cells: separation + 1 chunks (native 9 chunks: four could meet at a corner).
-        assertTrue((p.get("separation").getAsInt() + 1) * 16 >= 300, "villages at least ~300 blocks apart");
-        assertTrue(p.get("spacing").getAsInt() - p.get("separation").getAsInt() >= 20, "villages still placed at random within their cell");
+        assertTrue((p.get("separation").getAsInt() + 1) * 16 >= 270, "villages at least ~270 blocks apart");
+        assertTrue(p.get("spacing").getAsInt() - p.get("separation").getAsInt() >= 16, "villages still placed at random within their cell");
         // User request 25.11: a chance per cell, not a village in every cell.
         assertEquals(VillageStructureCompiler.FREQUENCY, p.get("frequency").getAsDouble(), 1e-9);
         assertTrue(VillageStructureCompiler.FREQUENCY > 0.4 && VillageStructureCompiler.FREQUENCY < 0.8);

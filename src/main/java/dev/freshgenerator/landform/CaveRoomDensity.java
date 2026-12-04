@@ -89,6 +89,10 @@ public record CaveRoomDensity(String output) implements DensityFunction {
         synchronized (BOUND) { BOUND.put(state, found); }
         return found;
     }
+    /** The chamber model already bound to a world state (null when none was looked up yet or there is none). */
+    public static Model boundModel(RandomState state) {
+        synchronized (BOUND) { return BOUND.get(state); }
+    }
     /** Debug label of the chamber density in the noise settings (SpeleoCaveCompiler.ROOM_LABEL). */
     public static final String LABEL = "FG cave rooms";
 

@@ -183,6 +183,9 @@ public final class HydroIce {
             prepare(field, x, z);
             return false;
         }
+        // The sea keeps the native rule: told before the column is evaluated - its sea floor builds the submarine canyons of
+        // the area, here on the server thread after a restart (code review 30.11).
+        if (field.seaColumn(x, z)) return true;
         HydroField.Column c = COLUMN.get();
         field.column(pos.getX(), pos.getZ(), c);
         if (c.kind != HydroField.LAKE || c.water != pos.getY()) return true;
@@ -217,15 +220,21 @@ public final class HydroIce {
     }
     private static final java.util.Set<Long> PENDING = java.util.concurrent.ConcurrentHashMap.newKeySet();
     static final int MAX_PENDING = 64;
+    /** One thread at the normal priority: a generation thread that needs a tile it is building waits for it
+     * (HydroField.buildOnce), and at the lowest priority it starved behind the generation threads of a busy machine while
+     * they waited (an inversion of priorities, code review 01.12). */
     private static final java.util.concurrent.ExecutorService PREPARE = java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
         Thread t = new Thread(runnable, "FreshGenerator drainage (in game)");
         t.setDaemon(true);
-        t.setPriority(Thread.MIN_PRIORITY);
+        t.setPriority(Thread.NORM_PRIORITY);
         return t;
     });
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("FreshGenerator");
 
-    /** Majority of the native temperature rule over the lake surface (deterministic: mask-ordered samples). */
+    /** Majority of the native temperature rule over the lake surface (deterministic: mask-ordered samples). The biome of
+     * a sample is the one the chunk stores without its rivers (HydroBiomes.landAbove): the land of volcanic islands and the
+     * coasts that follow the real coast - a crater lake on an island in a cold ocean read the ocean of the source and stayed
+     * open among the snowy land round it (code review 01.12). Pure: the same however much of the world is built. */
     static int decide(HydroModel.Group lake, ChunkGenerator generator, RandomState state, int seaLevel) {
         long[] samples = lake.lakeSamples(SAMPLES);
         if (samples.length == 0) return HydroModel.Group.ICE_OPEN;
@@ -234,12 +243,26 @@ public final class HydroIce {
         // 17-36 s per lake on the serial decoration queue (Chunk Atlas profile: 41% of it). Same biomes (2267 samples,
         // seed 42), 2-3 ms per lake.
         BiomeResolver biomes = generator.getBiomeSource().createCachingResolver(state);
+        dev.freshgenerator.landform.IslandBiomes islands = null;
+        CoastBiomes coast = null;
+        dev.freshgenerator.landform.LandformDensity.World landforms = null;
+        HydroField field = null;
+        if (generator instanceof NoiseBasedChunkGenerator noise) {
+            var settings = noise.generatorSettings().value();
+            landforms = dev.freshgenerator.landform.LandformDensity.world(state, settings);
+            field = HydrologyDensity.field(state, settings);
+            islands = dev.freshgenerator.landform.IslandBiomes.of(state, landforms, generator.getBiomeSource(), settings);
+            coast = field == null ? null : CoastBiomes.of(state, settings, generator.getBiomeSource(), field);
+        }
         int y = lake.lakeLevel(), cold = 0;
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         for (long s : samples) {
             int x = (int) (s >> 32), z = (int) s;
             at.set(x, y, z);
-            var biome = biomes.getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock(y), QuartPos.fromBlock(z)).value();
+            int qx = QuartPos.fromBlock(x), qy = QuartPos.fromBlock(y), qz = QuartPos.fromBlock(z);
+            var biome = field == null ? biomes.getNoiseBiome(qx, qy, qz).value()
+                    : HydroBiomes.landAbove(biomes, qx, qy, qz, field.model().terrain().at((qx << 2) + 2, (qz << 2) + 2),
+                            landforms != null && landforms.seaFree((qx << 2) + 2, (qz << 2) + 2), islands, coast).value();
             if (!biome.warmEnoughToRain(at, seaLevel)) cold++;
         }
         return 2 * cold >= samples.length ? HydroModel.Group.ICE_FROZEN : HydroModel.Group.ICE_OPEN;

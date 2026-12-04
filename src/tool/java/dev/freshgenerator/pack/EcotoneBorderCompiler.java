@@ -25,6 +25,8 @@ public final class EcotoneBorderCompiler {
     public static final double COLD = -0.15, COLD_BAND = 0.04, COLD_DITHER = 0.014;
     /** Relief term: temperature per block of local relief, relief clamp (blocks). */
     public static final double RELIEF_K = 0.0022, RELIEF_MAX = 12;
+    /** Ground height band (Y) over which the relief term fades in from the sea floor to land. */
+    public static final double RELIEF_SEA_LOW = 60, RELIEF_SEA_HIGH = 64;
     public static final int NOISE_OCTAVE = -7;
     private static final Gson G = new Gson();
     private EcotoneBorderCompiler() { }
@@ -39,8 +41,14 @@ public final class EcotoneBorderCompiler {
         if (staged.putIfAbsent(VanillaAssets.path("noise", CL + "ecotone_noise"), obj("base_octave", NOISE_OCTAVE, "octave_count", 3, "base_amplitude", 1.0)) != null)
             throw new IllegalStateException("Ecotone noise exists");
         staged.put(path(CL + "ecotone_noise"), cache(obj("type", "minecraft:noise", "noise", CL + "ecotone_noise", "xz_scale", 1.0, "y_scale", 0.0)));
-        staged.put(path(CL + "local_relief"), cache(obj("type", "minecraft:clamp", "min", -RELIEF_MAX, "max", RELIEF_MAX,
-                "input", obj("type", "minecraft:sub", "left", P + "coherent/height", "right", L + "native_height"))));
+        // Code audit 01.12 (06 2.6): only over land. Since the abyssal floor (29.11) the open ocean lies 40-70 blocks below
+        // the native height, so the clamped relief was -12 everywhere beyond the shelf edge and shifted the frozen/cold and
+        // cold/temperate ocean borders over deep water by ~130 blocks against the shelf; "hills colder, hollows warmer"
+        // means nothing for the sea surface. The term fades out below the sea level (Y64 -> Y60).
+        staged.put(path(CL + "local_relief"), cache(obj("type", "minecraft:mul",
+                "left", obj("type", "minecraft:clamp", "min", -RELIEF_MAX, "max", RELIEF_MAX,
+                        "input", obj("type", "minecraft:sub", "left", P + "coherent/height", "right", L + "native_height")),
+                "right", spline(P + "coherent/height", new double[][]{{RELIEF_SEA_LOW, 0, 0}, {RELIEF_SEA_HIGH, 1, 0}}))));
         JsonObject frozen = shift(t, FROZEN, FROZEN_BAND, FROZEN_DITHER);
         JsonObject cold = shift(t, COLD, COLD_BAND, COLD_DITHER);
         staged.put(surface, cache(range(t, FROZEN - FROZEN_BAND, FROZEN + FROZEN_BAND, frozen,
@@ -60,6 +68,11 @@ public final class EcotoneBorderCompiler {
                 "right", obj("type", "minecraft:mul", "left", -RELIEF_K, "right", CL + "local_relief"));
         return obj("type", "minecraft:clamp", "min", -1.0, "max", 1.0,
                 "input", obj("type", "minecraft:add", "left", t, "right", obj("type", "minecraft:mul", "left", bump, "right", delta)));
+    }
+    private static JsonObject spline(String coordinate, double[][] points) {
+        JsonArray list = new JsonArray();
+        for (double[] p : points) list.add(obj("location", p[0], "value", p[1], "derivative", p[2]));
+        return obj("type", "minecraft:spline", "spline", obj("coordinate", coordinate, "points", list));
     }
     private static JsonObject range(String input, double min, double max, Object in, Object out) {
         return obj("type", "minecraft:range_choice", "input", input, "min_inclusive", min, "max_exclusive", max, "when_in_range", in, "when_out_of_range", out);

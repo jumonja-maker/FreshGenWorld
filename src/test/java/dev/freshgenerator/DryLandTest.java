@@ -74,12 +74,12 @@ class DryLandTest {
     @Test void forestHumidityFollowsTheBiomeLookup() {
         // Audit F04: a savanna picked by the dry belt (lookup -0.15) grew trees for the local +0.90.
         var v = new HashMap<String, Double>();
-        v.put(P + "vegetation", .9); v.put(CL + "biome_moisture", .8); v.put(CL + "surface_temperature", .52); v.put(P + "coherent/height", 70.0);
+        v.put(P + "vegetation", .9); v.put(CL + "biome_moisture", .8); v.put(CL + "biome_moisture_local", .8); v.put(CL + "surface_temperature", .52); v.put(CL + "zone_temperature", .52); v.put(P + "coherent/height", 70.0);
         double forest = KarstCaveTest.eval(new JsonPrimitive(CL + "forest_moisture"), v);
         double lookup = KarstCaveTest.eval(new JsonPrimitive(CL + "frozen_moisture"), v);
         assertEquals(.9 + lookup - .8, forest, 1e-9);
         assertTrue(forest < .0, "dry-belt savanna is dry for the forest model too: " + forest);
-        v.put(CL + "surface_temperature", .0);
+        v.put(CL + "surface_temperature", .0); v.put(CL + "zone_temperature", .0);
         assertEquals(.9, KarstCaveTest.eval(new JsonPrimitive(CL + "forest_moisture"), v), 1e-9, "no correction: the local field stays");
     }
     @Test void forestWeightsStayValidAtFloatRampEdges() {

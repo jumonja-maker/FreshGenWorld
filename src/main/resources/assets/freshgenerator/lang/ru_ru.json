@@ -1,3 +1,10 @@
 {
-  "generator.freshgenerator.world": "FreshGenerator"
+  "generator.freshgenerator.world": "FreshGenerator",
+  "biome.freshgenerator.volcanic_field": "Вулканическое поле",
+  "biome.freshgenerator.cold_steppe": "Холодная степь",
+  "biome.freshgenerator.semi_desert": "Полупустыня",
+  "biome.freshgenerator.salt_flat": "Солончак",
+  "biome.freshgenerator.arid_highlands": "Сухое высокогорье",
+  "biome.freshgenerator.paramo": "Парамо",
+  "biome.freshgenerator.cloud_forest": "Облачный лес"
 }

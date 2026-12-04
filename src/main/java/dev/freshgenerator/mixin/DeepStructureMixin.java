@@ -28,6 +28,8 @@ abstract class DeepStructureMixin {
     /** Largest extent of these structures around their start (the jigsaw max_distance_from_center) and their depth
      * band (ancient city pieces Y-51 to about Y-10, trial chambers start at Y-40 to Y-20). */
     private static final int REACH = 116, Y_MIN = -66, Y_MAX = 6;
+    /** How far the body of trial chambers reaches under their start (their halls, BODY_DEPTHS to 34 and a margin). */
+    private static final int TRIAL_BELOW = 40;
 
     @ModifyReturnValue(method = "findValidGenerationPoint", at = @At("RETURN"))
     private Optional<Structure.GenerationStub> freshgenerator$noStructureInChamber(Optional<Structure.GenerationStub> stub,
@@ -36,6 +38,11 @@ abstract class DeepStructureMixin {
         Structure self = (Structure) (Object) this;
         Identifier id = context.registryAccess().lookupOrThrow(Registries.STRUCTURE).getKey(self);
         if (id != null && MARINE.contains(id.toString()) && onIsland(stub, context, noise, id.toString())) return Optional.empty();
+        // Nor over a submarine canyon (SeaCanyons): the start stands on the floor at its centre, and a wreck across a canyon
+        // wall hung over the cut or sank into the wall (audit 30.11: 6 of 104 ocean structures of seed 20261130 stood over
+        // the cut once the canyons were cut as the model has them).
+        if (id != null && (MARINE.contains(id.toString()) || id.toString().equals("minecraft:ruined_portal_ocean"))
+                && overCanyon(stub.get().position(), context, noise, id.toString().equals("minecraft:monument") ? 32 : 14)) return Optional.empty();
         // No wreck, ruin or monument in a sea biome far from the sea (CoastBiomes: the pond keeps the land biome).
         if (id != null && MARINE.contains(id.toString())
                 && dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value()) != null
@@ -44,10 +51,40 @@ abstract class DeepStructureMixin {
         if (self.step() == GenerationStep.Decoration.SURFACE_STRUCTURES) return onLandform(stub, context, noise, self) ? Optional.empty() : stub;
         if (id == null || !DEEP.contains(id.toString())) return stub;
         if (underDeepSea(stub, context)) return Optional.empty();
+        // Trial chambers keep out of the deep dark with their body, not only with their start: the halls hang 20-35 blocks
+        // below it, and the deep dark of the cave layer (from about Y-22 down) put sculk into them (audit 30.11, seed
+        // 777777 X-495 Z-208: start at Y-21 just above the deep dark, halls down to Y-51 in it, 94% of the box).
+        // Current world only: other worlds keep their native trial chambers (code review 30.11).
+        if (id.toString().equals("minecraft:trial_chambers") && dev.freshgenerator.underground.FreshWorld.is(noise)
+                && bodyInDeepDark(stub.get().position(), context)) return Optional.empty();
+        BlockPos p = stub.get().position();
+        // Nor in a hall of the cave biomes (CaveHalls): a city or chambers cut into its forest, ice or columns. The body of
+        // the structure round its start against the domes of the halls (a box of the halls round a whole region of the start
+        // lost a third of the ancient cities that no hall reached, audit 01.12): a city spreads about 60 blocks round its
+        // centre down to its floor near Y-51; trial chambers about 45 round, and both ways from their start - their halls
+        // hang 20-35 blocks under it (the body check above), and from 10 under the start a hall of a cave biome 10-35 blocks
+        // down was not seen (code review 01.12).
+        var halls = dev.freshgenerator.landform.CaveHallDensity.model(context.randomState(), noise.generatorSettings().value());
+        boolean city = id.toString().equals("minecraft:ancient_city");
+        int reach = city ? 64 : 48;
+        double low = city ? Y_MIN - 4 : p.getY() - TRIAL_BELOW, high = city ? p.getY() + 20 : p.getY() + 40;
+        if (halls != null && halls.intersects(p.getX() - reach, low, p.getZ() - reach, p.getX() + reach, high, p.getZ() + reach)) return Optional.empty();
         CaveRoomDensity.Model rooms = CaveRoomDensity.model(context.randomState(), noise.generatorSettings().value(), context.registryAccess());
         if (rooms == null) return stub;
-        BlockPos p = stub.get().position();
         return rooms.domesTouch(p.getX() - REACH, Y_MIN, p.getZ() - REACH, p.getX() + REACH, Y_MAX, p.getZ() + REACH) ? Optional.empty() : stub;
+    }
+
+    /** Points of a trial chambers' body round its start (blocks) where the biome is read: the centre and four points 40
+     * blocks out, 10, 22 and 34 blocks below the start. */
+    private static final int[][] BODY = {{0, 0}, {40, 0}, {-40, 0}, {0, 40}, {0, -40}};
+    private static final int[] BODY_DEPTHS = {10, 22, 34};
+    private static boolean bodyInDeepDark(BlockPos p, Structure.GenerationContext context) {
+        for (int dy : BODY_DEPTHS) for (int[] o : BODY) {
+            var b = context.biomeResolver().getNoiseBiome(net.minecraft.core.QuartPos.fromBlock(p.getX() + o[0]),
+                    net.minecraft.core.QuartPos.fromBlock(p.getY() - dy), net.minecraft.core.QuartPos.fromBlock(p.getZ() + o[1]));
+            if (b.is(net.minecraft.world.level.biome.Biomes.DEEP_DARK)) return true;
+        }
+        return false;
     }
 
     /** Lowest sea floor over which an ancient city or trial chambers may lie, and the ring it is sampled on. Their pieces
@@ -71,6 +108,22 @@ abstract class DeepStructureMixin {
             double a = k * Math.PI / 8;
             int x = p.getX() + (int) Math.round(Math.cos(a) * ring), z = p.getZ() + (int) Math.round(Math.sin(a) * ring);
             if (ground.corner(x & ~3, z & ~3) < DEEP_SEA_FLOOR) return true;
+        }
+        return false;
+    }
+
+    /** Whether a submarine canyon cuts the sea floor more than three blocks deep at the start or on a ring of reach round it. */
+    private static boolean overCanyon(BlockPos p, Structure.GenerationContext context, NoiseBasedChunkGenerator noise, int reach) {
+        var field = dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value());
+        if (field == null) return false;
+        var model = field.model();
+        var ground = model.terrain();
+        for (int k = -1; k < 8; k++) {
+            double a = k * Math.PI / 4;
+            int x = k < 0 ? p.getX() : p.getX() + (int) Math.round(Math.cos(a) * reach), z = k < 0 ? p.getZ() : p.getZ() + (int) Math.round(Math.sin(a) * reach);
+            double h0 = ground.at(x, z);
+            if (h0 < dev.freshgenerator.core.hydro.HydroModel.SEA_LEVEL - dev.freshgenerator.core.hydro.SeaCanyons.FADE_NONE
+                    && h0 - model.canyons().floor(x, z, h0) > 3) return true;
         }
         return false;
     }
@@ -99,19 +152,61 @@ abstract class DeepStructureMixin {
     }
 
     /** Surface structures (villages, outposts, temples, camps, surface portals) keep off volcano cones, active volcanoes,
-     * fresh craters and rifts (LandformMaterials.noBuild): their start and eight points round it - 48 blocks out for a
-     * jigsaw village or outpost, 12 for a single building. */
+     * fresh craters, rifts and ponors (LandformMaterials.noBuild) and the holes the noise cuts through the ground (inHole):
+     * their start and eight points round it - 48 blocks out for a jigsaw village or outpost, 12 for a single building -
+     * and twelve points 96 blocks out for a jigsaw. A village does not start on steep ground either (VillageSite). */
     private static boolean onLandform(Optional<Structure.GenerationStub> stub, Structure.GenerationContext context,
                                       NoiseBasedChunkGenerator noise, Structure self) {
         var landforms = dev.freshgenerator.landform.LandformDensity.world(context.randomState(), noise.generatorSettings().value());
         if (landforms == null) return false;
         BlockPos p = stub.get().position();
-        if (landforms.noBuild(p.getX(), p.getZ())) return true;
-        int reach = self instanceof net.minecraft.world.level.levelgen.structure.structures.JigsawStructure ? 48 : 12;
+        if (landforms.noBuild(p.getX(), p.getZ()) || inHole(landforms, context, noise, p.getX(), p.getZ())) return true;
+        boolean jigsaw = self instanceof net.minecraft.world.level.levelgen.structure.structures.JigsawStructure;
+        int reach = jigsaw ? 48 : 12;
         for (int k = 0; k < 8; k++) {
             double a = k * Math.PI / 4;
-            if (landforms.noBuild(p.getX() + (int) Math.round(Math.cos(a) * reach), p.getZ() + (int) Math.round(Math.sin(a) * reach))) return true;
+            int x = p.getX() + (int) Math.round(Math.cos(a) * reach), z = p.getZ() + (int) Math.round(Math.sin(a) * reach);
+            if (landforms.noBuild(x, z) || inHole(landforms, context, noise, x, z)) return true;
+        }
+        // A village spreads beyond 48 blocks: a second ring at 96 keeps its outer houses off the dolines of the ponors, and
+        // off the skylights of the halls, the windows of the lava tubes and the collapse dolines too (code audit 01.12 M-11:
+        // the ring read noBuild only, and a house 50-96 blocks out could stand over a shaft).
+        if (jigsaw) for (int k = 0; k < 12; k++) {
+            double a = k * Math.PI / 6;
+            int x = p.getX() + (int) Math.round(Math.cos(a) * 96), z = p.getZ() + (int) Math.round(Math.sin(a) * 96);
+            if (landforms.noBuild(x, z) || inHole(landforms, context, noise, x, z)) return true;
+        }
+        // No village on steep ground (code audit K-07, audit 01.12: houses in cuts of 14-28 blocks and over drops).
+        if (jigsaw) {
+            var id = context.registryAccess().lookupOrThrow(Registries.STRUCTURE).getKey(self);
+            var field = dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value());
+            if (id != null && field != null && dev.freshgenerator.village.VillageTerrainPlan.villageId(id.toString())) {
+                var ground = field.model().terrain();
+                if (dev.freshgenerator.village.VillageSite.unfit((gx, gz) -> ground.corner((int) gx, (int) gz), p.getX(), p.getZ())) return true;
+            }
         }
         return false;
+    }
+
+    /** Whether (x, z) lies in a hole the noise fill cuts through the ground: the window of a lava tube or the mouth of a
+     * collapse doline (its funnel). The start's height comes from the noise column with those holes cut, and a house stood
+     * at the bottom of the shaft (code review 30.11). */
+    private static boolean inHole(dev.freshgenerator.landform.LandformDensity.World landforms, Structure.GenerationContext context,
+                                  NoiseBasedChunkGenerator noise, int x, int z) {
+        double[] tube = dev.freshgenerator.core.LavaTubes.span(landforms.near(x, z), x, z);
+        if (tube != null && tube[2] > 0) return true;
+        // The skylight of a garden hall of the lush caves (CaveHalls): its funnel and a margin round it - every candidate,
+        // whether it opened or not (no drainage model is read here).
+        var halls = dev.freshgenerator.landform.CaveHallDensity.model(context.randomState(), noise.generatorSettings().value());
+        if (halls != null && halls.skyCandidateNear(x, z, dev.freshgenerator.core.CaveHalls.SKY_REACH + 8)) return true;
+        CaveRoomDensity.Model rooms = CaveRoomDensity.model(context.randomState(), noise.generatorSettings().value(), context.registryAccess());
+        var field = dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value());
+        if (rooms == null || field == null) return false;
+        var room = rooms.near(x, z);
+        var terrain = field.model().terrain();
+        var d = room == null ? null : dev.freshgenerator.core.Dolines.of(room, terrain::at);
+        if (d == null) return false;
+        double ground = terrain.at(d.topX(), d.topZ()), mx = d.axisX(ground), mz = d.axisZ(ground);
+        return Math.hypot(x - mx, z - mz) < d.radius() * 2 + 12;
     }
 }

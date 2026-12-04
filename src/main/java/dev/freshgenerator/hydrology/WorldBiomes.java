@@ -37,7 +37,8 @@ public final class WorldBiomes {
             @Override public Holder<Biome> getNoiseBiome(int qx, int qy, int qz) {
                 BiomeResolver r = spare.getAndSet(null);
                 if (r == null) r = HydroBiomes.wrapReady(source.createCachingResolver(state), field, rivers, maxQy,
-                        dev.freshgenerator.landform.IslandBiomes.of(state, settings, source), CoastBiomes.of(state, settings, source, field, true));
+                        dev.freshgenerator.landform.IslandBiomes.forFallback(state, settings, source), CoastBiomes.of(state, settings, source, field, true),
+                        dev.freshgenerator.underground.CaveBiomes.of(state, settings, source, field, true));
                 try { return r.getNoiseBiome(qx, qy, qz); }
                 finally { spare.set(r); }
             }

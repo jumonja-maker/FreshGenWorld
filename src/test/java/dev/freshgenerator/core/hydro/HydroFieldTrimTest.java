@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * the live stamps broke the sort contract - TimSort may throw and fail the chunk on a long pre-generation). */
 class HydroFieldTrimTest {
     private static HydroField.Tile tile() {
-        return new HydroField.Tile(new HydroReach[0], new HydroModel.Group[0], new HydroOutlet[0]);
+        return new HydroField.Tile(new HydroReach[0], new HydroModel.Group[0], new HydroModel.Group[0], new HydroOutlet[0], 0);
     }
 
     @Test void trimKeepsTheNewestHalfWhileOtherThreadsStampTiles() throws Exception {

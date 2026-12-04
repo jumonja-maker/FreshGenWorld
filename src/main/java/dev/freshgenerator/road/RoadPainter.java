@@ -8,6 +8,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
@@ -27,13 +28,20 @@ import net.minecraft.world.level.levelgen.Heightmap;
 
 /** Draws roads and bridges into one chunk from their plans (native blocks only).
  * <ul>
- * <li>A path block (dirt_path, the native village street) on grass, dirt, podzol, mud, moss and snow; smooth sandstone on
- *     the sand of deserts (the native desert street); bare rock, gravel and water stay as they are (the path seems to
- *     break off there).</li>
+ * <li>A path of native blocks on grass, dirt, podzol, mud, moss and snow: a dirt path along the axis, gravel in stony
+ *     patches (more on slopes and in the cold), and at the edges coarse dirt, podzol in the taiga, rooted dirt in
+ *     forests and mud by the water (code audit 01.12: one block, dirt_path, on 72% of the axis); smooth sandstone on the
+ *     sand of deserts and badlands (the native desert street); bare rock, gravel, ice, glaciers and water stay as they
+ *     are (the path seems to break off there).</li>
+ * <li>The path breaks off where its ground climbs two blocks or more from one point of the line to the next or from the
+ *     axis to the edge (audit 01.12, seed 1691630830430811 X-4543..-4532 Z-2630..-2604: six steps of two blocks where
+ *     the line crossed a glacier, whose ice the planner's terrain does not have).</li>
  * <li>Bridges in the wood of the place (spruce in the taiga, acacia in the savanna, ...) or in cobblestone, stone bricks
  *     or sandstone, aged (mossy, cracked) when worn or ruined.</li>
  * </ul>
- * Writes only the columns of its own chunk. */
+ * Writes only the columns of its own chunk. Plants, leaves and snow layers a neighbour's decoration already put on a
+ * column are looked through (code audit 01.12 V-4: they made holes in paths and decks when the neighbour was decorated
+ * first), so the path and the bridge are the same in any order of the chunks. */
 final class RoadPainter {
     private RoadPainter() { }
 
@@ -64,9 +72,12 @@ final class RoadPainter {
         int x0 = cx << 4, z0 = cz << 4;
         boolean[] placed = {false};
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
-        line.cover(x0, z0, (x, z, chance, point) -> {
+        java.util.HashMap<Integer, Integer> tops = new java.util.HashMap<>();
+        line.cover(x0, z0, (x, z, chance, point, distance) -> {
             if (RoadHash.unit(line.id, x, z) >= chance || road.inVillage(x, z)) return;
-            if (path(level, x, z, RoadHash.unit(line.id ^ 0x5A4D, x, z), at)) placed[0] = true;
+            if (!even(level, line, point, x, z, distance, tops, at)) return;
+            int role = distance <= RoadLine.AXIS ? AXIS : distance <= line.half[point] ? INNER : EDGE;
+            if (path(level, x, z, role, line.surface[point], line.id, at)) placed[0] = true;
         });
         for (int k = 0; k < line.bridges.size(); k++) {
             Bridge br = line.bridges.get(k);
@@ -85,17 +96,83 @@ final class RoadPainter {
         return placed[0];
     }
 
-    /** A path block on the top of a column; sand only every few blocks (a track, not a pavement). */
-    static boolean path(WorldGenLevel level, int x, int z, double roll, BlockPos.MutableBlockPos at) {
-        int top = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
-        at.set(x, top + 1, z);
-        if (!level.getBlockState(at).isAir()) return false;
+    /** Roles of a column across the path: the axis, the band inside the half width, the fringe. */
+    static final int AXIS = 0, INNER = 1, EDGE = 2;
+    private static final int NONE = Integer.MIN_VALUE;
+
+    /** Whether a column may be painted: the ground of its point's axis is within a block of the ground of the axes of the
+     * points before and after it (where they are painted), and a column off the axis within a block of its point's axis.
+     * The ground of a point next door may lie in a neighbouring chunk: it is read through the generation region (the
+     * ground itself; the plants, leaves and logs its decoration put on it are looked through). */
+    private static boolean even(WorldGenLevel level, RoadLine line, int i, int x, int z, double distance,
+                                java.util.Map<Integer, Integer> tops, BlockPos.MutableBlockPos at) {
+        int here = axisTop(level, line, i, tops, at);
+        for (int j = i - 1; j <= i + 1; j += 2) {
+            if (j < 0 || j >= line.length() || line.density[j] <= 0) continue;
+            int there = axisTop(level, line, j, tops, at);
+            if (Math.abs(there - here) >= 2) return false;
+        }
+        return distance <= RoadLine.AXIS || Math.abs(groundTop(level, x, z, at) - here) < 2;
+    }
+    private static int axisTop(WorldGenLevel level, RoadLine line, int i, java.util.Map<Integer, Integer> tops, BlockPos.MutableBlockPos at) {
+        Integer t = tops.get(i);
+        if (t == null) {
+            t = groundTop(level, (int) Math.floor(line.x[i]), (int) Math.floor(line.z[i]), at);
+            tops.put(i, t);
+        }
+        return t;
+    }
+
+    /** The top block of a column's ground (or of its water): what stands on it - plants, snow layers, leaves, logs,
+     * mushrooms, pumpkins, carpets - is looked through. */
+    static int groundTop(WorldGenLevel level, int x, int z, BlockPos.MutableBlockPos at) {
+        int y = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
+        for (int floor = Math.max(level.getMinY(), y - 48); y > floor; y--) {
+            at.set(x, y, z);
+            if (!standsOn(level, level.getBlockState(at), at)) return y;
+        }
+        return y;
+    }
+    /** Whether a block stands on the ground rather than being it (no fluid). */
+    private static boolean standsOn(WorldGenLevel level, BlockState s, BlockPos at) {
+        if (s.isAir()) return true;
+        if (!s.getFluidState().isEmpty()) return false;
+        return s.getCollisionShape(level, at).isEmpty() || s.is(BlockTags.LEAVES) || s.is(BlockTags.LOGS) || s.is(Blocks.SNOW)
+                || s.is(Blocks.MOSS_CARPET) || s.is(Blocks.PALE_MOSS_CARPET) || s.is(Blocks.CACTUS) || s.is(Blocks.BAMBOO)
+                || s.is(Blocks.PUMPKIN) || s.is(Blocks.MELON) || s.is(Blocks.BROWN_MUSHROOM_BLOCK) || s.is(Blocks.RED_MUSHROOM_BLOCK)
+                || s.is(Blocks.MUSHROOM_STEM) || s.is(Blocks.MANGROVE_ROOTS) || s.is(Blocks.BEE_NEST) || s.is(Blocks.MOSSY_COBBLESTONE);
+    }
+
+    /** A path block on the ground of a column: the native blocks of a worn path by the column's role across it and the
+     * ground class of its point; plants and snow layers on the column go (they cannot stand on a path). False where the
+     * column is not painted: no soil, a glacier, something solid standing on it. */
+    static boolean path(WorldGenLevel level, int x, int z, int role, int surface, long id, BlockPos.MutableBlockPos at) {
+        int top = groundTop(level, x, z, at);
         at.set(x, top, z);
-        BlockState s = level.getBlockState(at);
+        BlockState ground = level.getBlockState(at);
+        String climate = climate(level, x, top, z);
         BlockState out;
-        if (soil(s)) out = Blocks.DIRT_PATH.defaultBlockState();
-        else if (s.is(Blocks.SAND) && roll < 0.7) out = Blocks.SMOOTH_SANDSTONE.defaultBlockState();
-        else return false;
+        if (soil(ground)) {
+            if (glacier(level, x, top, z, at)) return false;
+            out = material(role, surface, climate, id, x, z);
+        } else if (ground.is(Blocks.SAND) && climate.equals("arid") && RoadHash.unit(id ^ 0x5A4D, x, z) < 0.7) {
+            // The native desert street on the sand of deserts and badlands only (code audit 01.12 M-2: smooth sandstone on
+            // every beach and sandy river bank, always at the ends of bridges).
+            out = Blocks.SMOOTH_SANDSTONE.defaultBlockState();
+        } else return false;
+        // Nothing solid on it (a log, a leaf, a pumpkin: a path under a full block turns to dirt, and a trunk would stand on
+        // it); plants and snow layers on it go, the upper half of a tall plant with them.
+        at.set(x, top + 1, z);
+        BlockState above = level.getBlockState(at);
+        if (!above.isAir() && (!above.getFluidState().isEmpty() || !above.getCollisionShape(level, at).isEmpty() && !above.is(Blocks.SNOW))) return false;
+        for (int y = top + 1; y <= top + 4; y++) {
+            at.set(x, y, z);
+            BlockState s = level.getBlockState(at);
+            if (s.isAir() || !s.getFluidState().isEmpty() || (!s.getCollisionShape(level, at).isEmpty() && !s.is(Blocks.SNOW))) break;
+            if (s.is(BlockTags.LEAVES) || s.is(BlockTags.LOGS)) break;
+            level.setBlock(at, Blocks.AIR.defaultBlockState(), 2);
+        }
+        at.set(x, top, z);
         level.setBlock(at, out, 2);
         return true;
     }
@@ -103,8 +180,66 @@ final class RoadPainter {
         return s.is(Blocks.GRASS_BLOCK) || s.is(Blocks.DIRT) || s.is(Blocks.COARSE_DIRT) || s.is(Blocks.PODZOL) || s.is(Blocks.ROOTED_DIRT)
                 || s.is(Blocks.MYCELIUM) || s.is(Blocks.MUD) || s.is(Blocks.MOSS_BLOCK) || s.is(Blocks.PALE_MOSS_BLOCK) || s.is(Blocks.SNOW_BLOCK);
     }
+    /** Whether the snow of a column lies on the ice of a glacier (GlacialSurface): no path is painted on a glacier. */
+    private static boolean glacier(WorldGenLevel level, int x, int top, int z, BlockPos.MutableBlockPos at) {
+        if (!level.getBlockState(at.set(x, top, z)).is(Blocks.SNOW_BLOCK)) return false;
+        for (int y = top - 1; y >= top - 8; y--) {
+            BlockState s = level.getBlockState(at.set(x, y, z));
+            if (s.is(Blocks.PACKED_ICE) || s.is(Blocks.BLUE_ICE)) return true;
+            if (!s.is(Blocks.SNOW_BLOCK)) return false;
+        }
+        return false;
+    }
+
+    /** The land of a column for the mix of path blocks: arid (deserts, badlands), dry (savanna), conifer (taiga, groves),
+     * forest, cold (snow, ice, peaks and slopes) or open. */
+    private static String climate(WorldGenLevel level, int x, int y, int z) {
+        String id = level.getNoiseBiome(x >> 2, y >> 2, z >> 2).unwrapKey().map(k -> k.identifier().getPath()).orElse("plains");
+        if (id.contains("desert") || id.contains("badlands")) return "arid";
+        if (id.contains("savanna")) return "dry";
+        if (id.contains("taiga") || id.contains("grove")) return "conifer";
+        if (id.contains("forest") || id.contains("jungle") || id.contains("cherry") || id.contains("pale_garden") || id.contains("swamp")) return "forest";
+        if (id.contains("snowy") || id.contains("frozen") || id.contains("ice") || id.contains("peaks") || id.contains("slopes")) return "cold";
+        return "open";
+    }
+    /** Shares of value noise (RoadHash.noise2) below a threshold: {share, threshold} - the noise is not uniform. */
+    private static final double[][] SHARE = {{0, 0}, {0.02, 0.095}, {0.05, 0.149}, {0.08, 0.189}, {0.10, 0.211}, {0.15, 0.259},
+            {0.20, 0.301}, {0.25, 0.338}, {0.30, 0.372}, {0.40, 0.439}, {0.50, 0.501}, {1, 1}};
+    /** The noise threshold under which about the given share of columns falls. */
+    static double threshold(double share) {
+        for (int k = 1; k < SHARE.length; k++)
+            if (share <= SHARE[k][0]) {
+                double t = (share - SHARE[k - 1][0]) / (SHARE[k][0] - SHARE[k - 1][0]);
+                return SHARE[k - 1][1] + (SHARE[k][1] - SHARE[k - 1][1]) * t;
+            }
+        return 1;
+    }
+    /** The block of a painted column: dirt path, gravel in stony patches across the whole path, and at the edges patches of
+     * coarse dirt, podzol (taiga), rooted dirt (forest) or mud (by the water). Only blocks of the native game; on the axis
+     * only those no tree or plant takes root in (dirt path, gravel). Pure function of the road, the column and its land. */
+    static BlockState material(int role, int surface, String climate, long id, int x, int z) {
+        boolean steep = (surface & RoadLine.STEEP) != 0, wet = (surface & RoadLine.WET) != 0, edge = role == EDGE;
+        double gravel = switch (climate) { case "cold" -> 0.08; case "arid", "dry" -> 0.05; case "conifer", "forest" -> 0.03; default -> 0.04; }
+                + (steep ? 0.12 : 0);
+        if (RoadHash.noise2(id ^ 0x6A11L, x / 6.0, z / 6.0) < threshold(gravel)) return Blocks.GRAVEL.defaultBlockState();
+        if (role == AXIS) return Blocks.DIRT_PATH.defaultBlockState();
+        if (wet && RoadHash.noise2(id ^ 0x3D17L, x / 4.0, z / 4.0) < threshold(edge ? 0.45 : 0.25)) return Blocks.MUD.defaultBlockState();
+        double coarse = switch (climate) { case "arid", "dry" -> edge ? 0.35 : 0.20; case "cold" -> edge ? 0.15 : 0.08;
+                case "conifer" -> edge ? 0.12 : 0.06; case "forest" -> edge ? 0.15 : 0.08; default -> edge ? 0.22 : 0.10; } + (steep ? 0.08 : 0);
+        double other = switch (climate) { case "conifer" -> edge ? 0.25 : 0.10; case "forest" -> edge ? 0.15 : 0.06; default -> 0; };
+        // Ragged at the fringe: the patch noise with a column's own share.
+        double v = RoadHash.noise2(id ^ 0x7731L, x / 3.5, z / 3.5);
+        if (edge) v = 0.7 * v + 0.3 * RoadHash.unit(id ^ 0x7732L, x, z);
+        if (v < threshold(coarse)) return Blocks.COARSE_DIRT.defaultBlockState();
+        if (v < threshold(coarse + other)) return (climate.equals("conifer") ? Blocks.PODZOL : Blocks.ROOTED_DIRT).defaultBlockState();
+        return Blocks.DIRT_PATH.defaultBlockState();
+    }
+    /** Whether a bridge block may go where this block is: air, water, plants, leaves and other replaceable blocks (a
+     * neighbour's decoration put leaves and flowers there when it came first: code audit 01.12 V-4); never lava. */
     private static boolean open(BlockState s) {
-        return s.isAir() || s.getFluidState().is(FluidTags.WATER) || (s.canBeReplaced() && !s.getFluidState().is(FluidTags.LAVA));
+        if (s.getFluidState().is(FluidTags.LAVA)) return false;
+        return s.isAir() || s.getFluidState().is(FluidTags.WATER) || s.canBeReplaced() || s.is(BlockTags.LEAVES)
+                || s.is(BlockTags.REPLACEABLE_BY_TREES) || s.is(BlockTags.FLOWERS) || s.is(BlockTags.SAPLINGS) || s.is(Blocks.SNOW);
     }
     private static Direction along(Bridge br, int dir) {
         return br.alongX ? (dir > 0 ? Direction.EAST : Direction.WEST) : (dir > 0 ? Direction.SOUTH : Direction.NORTH);
@@ -116,7 +251,7 @@ final class RoadPainter {
         boolean stone = br.type == Bridge.Type.STONE;
         boolean aged = variant == Bridge.AGED;
         switch (role) {
-            case Bridge.APPROACH -> { return path(level, x, z, 0, at); }
+            case Bridge.APPROACH -> { return path(level, x, z, AXIS, 0, br.seed, at); }
             case Bridge.PILLAR, Bridge.POST_UNDER -> {
                 BlockState s = role == Bridge.POST_UNDER ? m.fence().defaultBlockState()
                         : stone ? (aged ? m.agedStone() : m.stone()).defaultBlockState()

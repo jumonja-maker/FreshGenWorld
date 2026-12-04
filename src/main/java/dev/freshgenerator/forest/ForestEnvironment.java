@@ -79,7 +79,8 @@ public final class ForestEnvironment {
         var densities=registry.lookupOrThrow(Registries.DENSITY_FUNCTION);
         height=sampler(state,densities.get(key("coherent/terrain")).orElseGet(()->densities.getOrThrow(key("coherent/height"))).value());
         hydrology=dev.freshgenerator.hydrology.HydrologyDensity.field(state,generator.generatorSettings().value());
-        temperature=sampler(state,registry.lookupOrThrow(Registries.DENSITY_FUNCTION).getOrThrow(key("temperature")).value());
+        // Code audit 01.12 (06 2.3): the reference temperature with the island offset of the biome climate.
+        temperature=sampler(state,densities.get(key("landscape/climate/forest_temperature")).orElseGet(()->densities.getOrThrow(key("temperature"))).value());
         // 0.9.2 (audit "build10" F04): local moisture with the biome-lookup corrections (dry belt,
         // highland, boreal, frozen), so the trees agree with the biome they grow in.
         moisture=sampler(state,registry.lookupOrThrow(Registries.DENSITY_FUNCTION).getOrThrow(key("landscape/climate/forest_moisture")).value());
@@ -90,8 +91,19 @@ public final class ForestEnvironment {
         for(String name:ForestComposition.VARIANTS)variants.put(name,registry.lookupOrThrow(Registries.PLACED_FEATURE).getOrThrow(
                 ResourceKey.create(Registries.PLACED_FEATURE,Identifier.parse("minecraft:"+name))).value());
         memo=ForestWorldMemo.of(state);
-        var source=generator.getBiomeSource().createCachingResolver(state);
-        biomes=level.getBiomeManager().withDifferentSource((qx,qy,qz)->memo.biome(qx,qy,qz,source));
+        var raw=generator.getBiomeSource().createCachingResolver(state);
+        // The warm edge of the temperate forests as the chunks store it (landform.WarmForestBand): the forest model reads the
+        // same broadleaf forest and open jungle edge, not the source's jungle against birch.
+        net.minecraft.world.level.biome.BiomeResolver source=raw;
+        if(generator.getBiomeSource() instanceof net.minecraft.world.level.biome.MultiNoiseBiomeSource multi){
+            var band=dev.freshgenerator.landform.WarmForestBand.of(multi);
+            var climate=state.createClimateSampler(SamplerContext.builder().enableCaches().build());
+            source=(qx,qy,qz)->{var b=raw.getNoiseBiome(qx,qy,qz);
+                return dev.freshgenerator.landform.WarmForestBand.concerns(b.unwrapKey().map(k->k.identifier().toString()).orElse(""))
+                    ?band.apply(b,climate.sample(qx,qy,qz),(qx<<2)+2,(qz<<2)+2):b;};
+        }
+        var resolver=source;
+        biomes=level.getBiomeManager().withDifferentSource((qx,qy,qz)->memo.biome(qx,qy,qz,resolver));
         seed=region.getSeed()^0x6F7265737445434FL;sea=region.getSeaLevel();
     }
     private static DensitySampler sampler(RandomState state,DensityFunction f){return state.getSampler(f);}
@@ -290,8 +302,14 @@ public final class ForestEnvironment {
             double w=(cx==0?1-tx:tx)*(cz==0?1-tz:tz);if(w==0)continue;
             double[] p=proximity(gx+16*cx,gz+16*cz);shore+=w*p[0];edge+=w*p[1];
         }
-        return new ForestEcology.Site(h,waterReference(x,z),Math.hypot(sx,sz),h-neighbour/4,
-            temperature.sampleValue(context,x,0,z),moisture.sampleValue(context,x,0,z),shore,edge);
+        double t=temperature.sampleValue(context,x,0,z),m=moisture.sampleValue(context,x,0,z),water=waterReference(x,z);
+        // Code audit 01.12 (06 2.15): a non-finite climate field (a later graph change) is reported once and the site
+        // takes a neutral climate - ForestEcology.Site rejects it, and an exception in decoration stops the server.
+        if(!Double.isFinite(t)||!Double.isFinite(m)||!Double.isFinite(water)){
+            dev.freshgenerator.core.Diagnostics.broken("forest-climate","FreshGenerator forest: invalid climate at "+x+","+z);
+            if(!Double.isFinite(t))t=0;if(!Double.isFinite(m))m=0;if(!Double.isFinite(water))water=sea;
+        }
+        return new ForestEcology.Site(h,water,Math.hypot(sx,sz),h-neighbour/4,t,m,shore,edge);
     }
     private String biomeId(int x,float h,int z){return biomes.getBiome(x,(int)Math.ceil(h),z).unwrapKey().map(k->k.identifier().toString()).orElse("");}
     private double[] proximity(int x,int z){

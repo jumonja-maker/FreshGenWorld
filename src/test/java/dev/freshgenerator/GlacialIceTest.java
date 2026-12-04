@@ -41,7 +41,9 @@ class GlacialIceTest {
             long edgeEnergy=0,insideEnergy=0;int edgeOutlines=0,insideOutlines=0,connectedPairs=0;
             for(long seed:new long[]{42,-3356723558182187063L,91,37,0,8173})
             for(int boundary=-4;boundary<=4;boundary++)for(int axis=0;axis<2;axis++)for(int offset=0;offset<=1;offset++)
-            for(int along=-768;along<=768;along+=7){
+            // Bergs drift in fields since audit 01.12 (fewer in open water): a longer stretch along each seam keeps the
+            // sample as large as before.
+            for(int along=-2304;along<=2304;along+=7){
                 // Both sides matter: truncation toward zero changes its cell
                 // just AFTER a negative multiple, unlike floor division.
                 int seam=boundary*cell+offset;
@@ -68,6 +70,24 @@ class GlacialIceTest {
             assertTrue(edgeEnergy<insideEnergy*1.3,"Height cuts concentrate at cell "+cell);
             assertTrue(edgeOutlines<insideOutlines*1.3,"Outlines concentrate at cell "+cell);
         }
+    }
+    /** Audit 01.12: bergs dotted the cold sea evenly, all of one size. They drift in fields now: windows of 512 blocks
+     * differ strongly in their ice, and some hold almost none. */
+    @Test void bergsDriftInFieldsInsteadOfAnEvenDotting(){
+        int[] counts=new int[64];int k=0;
+        for(int wz=0;wz<8;wz++)for(int wx=0;wx<8;wx++){
+            int n=0;
+            for(int z=0;z<512;z+=8)for(int x=0;x<512;x+=8)
+                if(GlacialIce.ocean(42,wx*512+x-2048,wz*512+z-2048,63,-55,1).present())n++;
+            counts[k++]=n;
+        }
+        double mean=java.util.Arrays.stream(counts).average().orElse(0),var=0;
+        for(int c:counts)var+=(c-mean)*(c-mean);
+        double cv=Math.sqrt(var/counts.length)/mean;
+        int sparse=(int)java.util.Arrays.stream(counts).filter(c->c<mean*.35).count();
+        assertTrue(mean>20,"no ice: "+mean);
+        assertTrue(cv>.45,"bergs dotted evenly: coefficient of variation "+cv);
+        assertTrue(sparse>=4,"no open water between the drift fields: "+sparse);
     }
     @Test void sampledIceFieldHasManySmallFormsAndRarerHighMassifs(){
         int small=0,large=0,peak=0;Set<Integer> heights=new HashSet<>(),drafts=new HashSet<>();
@@ -203,5 +223,35 @@ class GlacialIceTest {
         assertThrows(IllegalArgumentException.class,()->new GlacialIce.LandSite(200,-.1,0,.9,1));
         assertThrows(IllegalArgumentException.class,()->new GlacialIce.LandSite(200,.1,0,.9,1,Double.NaN,0));
         assertThrows(NullPointerException.class,()->GlacialIce.land(1,0,0,null));
+    }
+    @Test void keelClearanceGrowsContinuouslyWithTheWaterDepth(){
+        // Code audit 01.12 (06 2.5): aground up to 12 blocks of water, 8 blocks clear from 24, no step at the 16-block isobath
+        // (before: aground at 15 blocks of water, 8 blocks up at 16 - a 7-block step on the underside of a berg).
+        assertEquals(1,GlacialIce.keelClearance(5),1e-12);assertEquals(1,GlacialIce.keelClearance(12),1e-12);
+        assertEquals(8,GlacialIce.keelClearance(24),1e-12);assertEquals(10,GlacialIce.keelClearance(50),1e-12);
+        double previous=GlacialIce.keelClearance(0);
+        for(int water=1;water<=120;water++){
+            double c=GlacialIce.keelClearance(water);
+            assertTrue(c>=previous-1e-12,"never less clearance in deeper water: "+water);
+            assertTrue(c-previous<=1.25,"no step at "+water+": "+previous+" -> "+c);
+            previous=c;
+        }
+        // The underside of the deepest bergs over a floor one block deeper moves by at most two blocks, and floating
+        // bergs over deep water keep their clearance.
+        int columns=0;
+        for(int z=-768;z<=768;z+=8)for(int x=-768;x<=768;x+=8){
+            var deep=GlacialIce.ocean(37,x,z,63,-64,1);if(!deep.present()||deep.baseY()>40)continue;
+            columns++;
+            int previousBase=Integer.MIN_VALUE;
+            for(int floor=55;floor>=0;floor--){
+                var c=GlacialIce.ocean(37,x,z,63,floor,1);if(!c.present())continue;
+                int water=63-floor;
+                assertTrue(c.baseY()>=floor+1,"never into the floor");
+                if(water>=24)assertTrue(c.baseY()>=floor+8,"floats over deep water: floor "+floor+" base "+c.baseY());
+                if(previousBase!=Integer.MIN_VALUE)assertTrue(Math.abs(c.baseY()-previousBase)<=2,"continuous underside at floor "+floor+": "+previousBase+" -> "+c.baseY());
+                previousBase=c.baseY();
+            }
+        }
+        assertTrue(columns>50,"columns "+columns);
     }
 }

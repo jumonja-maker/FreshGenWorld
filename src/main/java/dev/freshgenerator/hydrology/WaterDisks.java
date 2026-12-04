@@ -24,8 +24,12 @@ public final class WaterDisks {
         if (HydrologyDensity.field(state, noise.generatorSettings().value()) == null) return true;
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
         for (int d = 0; d < DX.length; d++)
-            for (int y = bottom + 1; y <= top + 1; y++)
-                if (level.getFluidState(p.set(x + DX[d], y, z + DZ[d])).is(FluidTags.WATER)) return true;
+            for (int y = bottom + 1; y <= top + 1; y++) {
+                p.set(x + DX[d], y, z + DZ[d]);
+                // Ice is the water a neighbour decorated before froze (its top layer): the disk keeps the same shape whichever
+                // chunk is decorated first (code review 01.12).
+                if (level.getFluidState(p).is(FluidTags.WATER) || level.getBlockState(p).is(net.minecraft.world.level.block.Blocks.ICE)) return true;
+            }
         return false;
     }
 }

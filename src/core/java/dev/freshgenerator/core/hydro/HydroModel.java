@@ -29,21 +29,44 @@ public final class HydroModel {
     final HydroInputs inputs;
     final long seed;
     private final ConcurrentHashMap<Long, Tile> tiles = new ConcurrentHashMap<>();
+    /** Keys of the node maps are hashed(node): a packed pair hashes as i ^ j in a HashMap and its bins turn into trees
+     * along the diagonals (AGENTS.md, audit 01.12 M-3). */
     private final ConcurrentHashMap<Long, Flood> raw = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Group> groups = new ConcurrentHashMap<>();
     final ConcurrentHashMap<Long, HydroReach> reaches = new ConcurrentHashMap<>();
 
     public HydroModel(HydroInputs inputs, long seed) {
-        this(Objects.requireNonNull(inputs), new BaseTerrain(inputs), seed);
+        this(Objects.requireNonNull(inputs), new BaseTerrain(inputs), seed, 0);
     }
-    private HydroModel(HydroInputs inputs, BaseTerrain terrain, long seed) {
-        this.inputs = inputs; this.terrain = terrain; this.seed = seed;
+    private HydroModel(HydroInputs inputs, BaseTerrain terrain, long seed, int generation) {
+        this.inputs = inputs; this.terrain = terrain; this.seed = seed; this.generation = generation;
+        this.canyons = new SeaCanyons(inputs, terrain, seed);
+        this.guyots = new SeaGuyots(inputs, terrain, seed);
+    }
+    /** Submarine canyons of the margin and guyots of the abyssal plain (pure functions of the inputs and the seed). */
+    final SeaCanyons canyons;
+    final SeaGuyots guyots;
+    public SeaCanyons canyons() { return canyons; }
+    public SeaGuyots guyots() { return guyots; }
+    /** The sea floor with the canyons cut into it and the guyots on it, from the floor before them (h0, the sea floor -
+     * the caller keeps to sea columns). A guyot only stands where it rises above h0: the guyot's floor is never below h0,
+     * and a max over it put back every canyon cut deeper than Y40 (code review 30.11). Pure: the monuments read it too. */
+    public double seaFloor(int x, int z, double h0) {
+        double f = canyons.floor(x, z, h0);
+        if (h0 < SeaGuyots.LEVEL + SeaGuyots.LEVEL_SPAN) {
+            double g = guyots.floor(x, z, h0);
+            if (g > h0) f = Math.max(f, g);
+        }
+        return f;
     }
     /** An empty model on the same inputs and seed, sharing the exact terrain cache (a pure function of the inputs).
      * Bounded memory replaces a full model by a fresh one: every derived value is recomputed from scratch, as in a new
      * session. Forgetting only part of the derived state is not possible - a depression whose pits lay on kept and
      * forgotten tiles stayed half registered (code audit 24.11 F-1). */
-    HydroModel fresh() { return new HydroModel(inputs, terrain, seed); }
+    HydroModel fresh() { return new HydroModel(inputs, terrain, seed, generation + 1); }
+    /** Renewals before this model (HydroField.renew): a query tile is ready only when the current model built it - after
+     * a renewal the old tiles stay valid for the columns, but the fresh model holds none of their nodes (audit 01.12). */
+    final int generation;
     public BaseTerrain terrain() { return terrain; }
 
     // ---------------------------------------------------------------- lattice
@@ -59,6 +82,9 @@ public final class HydroModel {
         final int[] x = new int[NODES], z = new int[NODES];
         final float[] h = new float[NODES], c = new float[NODES], t = new float[NODES], m = new float[NODES], e = new float[NODES];
         final byte[] setting = new byte[NODES], recv = new byte[NODES], chan = new byte[NODES], hollow = new byte[NODES];
+        /** Big waterfall planned on the reach leaving a node (its height) and the candidate height before the spacing
+         * rule (bigFall, bigCandidate); -1 unknown. */
+        final byte[] big = new byte[NODES], bigCand = new byte[NODES];
         final long[] term = new long[NODES], down = new long[NODES];
         /** Bit d: neighbour d drains into this node; -1 unknown. */
         final short[] donorBits = new short[NODES];
@@ -71,6 +97,7 @@ public final class HydroModel {
         Tile(int ti, int tj) {
             this.ti = ti; this.tj = tj;
             Arrays.fill(recv, UNKNOWN); Arrays.fill(chan, UNKNOWN); Arrays.fill(hollow, UNKNOWN); Arrays.fill(term, NONE); Arrays.fill(down, DOWN_UNKNOWN);
+            Arrays.fill(big, UNKNOWN); Arrays.fill(bigCand, UNKNOWN);
             Arrays.fill(donorBits, (short) -1);
             Arrays.fill(area, Float.NaN); Arrays.fill(flow, Float.NaN); Arrays.fill(water, Float.NaN);
             Arrays.fill(recvLevel, Float.NaN); Arrays.fill(bed, Float.NaN);
@@ -273,10 +300,10 @@ public final class HydroModel {
         return new Flood(region, pits.clone(), level, rim, beyond, path);
     }
     private Flood rawFlood(long pit) {
-        Flood f = raw.get(pit);
+        Flood f = raw.get(hashed(pit));
         if (f != null) return f;
         f = flood(new long[]{pit}, new long[]{pit}, h(pit), true);
-        Flood prior = raw.putIfAbsent(pit, f);
+        Flood prior = raw.putIfAbsent(hashed(pit), f);
         return prior != null ? prior : f;
     }
 
@@ -293,12 +320,21 @@ public final class HydroModel {
         HashMap<Long, Long> toward;
         /** A basin whose bottom lies in a sink (rift, active lava crater): its interior drains along toward to the sink. */
         boolean sink;
+        /** A ponor's basin (HydroInputs.ponor): it never fills, so its rim is no spill point - the rim drains down its own
+         * slope like any node (two ponors sharing a saddle sent each other's water round in a cycle). */
+        boolean ponor;
         /** Highest level at which the basin holds water on the block scale (ignoring channels), or NO_WATER. */
         int preLevel = NO_WATER;
         volatile int state = UNDECIDED;
         volatile double area = Double.NaN, flow = Double.NaN;
         volatile int water = NO_WATER - 1;
         volatile HydroLakes.Mask mask;
+        /** A dry basin of an arid or semi-arid climate with a proven level (a pan between the rains, decide): its floor is a
+         * salt flat. */
+        boolean pan;
+        /** The salt flat of a pan (playa), lazy: undecided until asked, then the mask or null. */
+        volatile HydroLakes.Mask playa;
+        volatile boolean playaDone;
         /** Outlet channel from the shore to the outlet river (lazy; NO_OUTLET when none is needed). */
         volatile HydroOutlet outlet;
         Group(Flood flood, long[] interior, long[] pits, int kind, long deepest) {
@@ -326,7 +362,7 @@ public final class HydroModel {
     }
 
     Group group(long pit) {
-        Group g = groups.get(pit);
+        Group g = groups.get(hashed(pit));
         if (g != null) return g;
         ArrayList<Flood> chain = new ArrayList<>();
         chain.add(rawFlood(pit));
@@ -334,6 +370,10 @@ public final class HydroModel {
         while (chain.size() < 4096) {
             Flood f = chain.get(chain.size() - 1);
             if (f.beyond == OCEAN_ID || f.beyond == NONE) break;
+            // A ponor never fills: its doline drains through the swallow hole, so its depression ends the chain - no spill
+            // over its rim into the next one, no merge with a neighbour spilling back (seed 42: two dolines 500 blocks
+            // apart merged and the water of one climbed out of it to the other). A depression spilling into it ends there.
+            if (ponorPit(f)) break;
             long q = terminal(f.beyond);
             if (q == OCEAN_ID) break;
             int at = -1;
@@ -355,7 +395,7 @@ public final class HydroModel {
                 chain.add(merged);
                 continue;
             }
-            Group known = groups.get(q);
+            Group known = groups.get(hashed(q));
             if (known != null) { stopAt = known; break; }
             chain.add(rawFlood(q));
         }
@@ -369,22 +409,201 @@ public final class HydroModel {
             if (nested) continue; // its pits are registered with the outer depression
             long[] pits = pitsIn(f);
             PitSet id = new PitSet(pits);
+            // No once-guard here: a wait for another thread inside a query tile's build let the waiting game worker take
+            // other chunks' tasks (ForkJoinPool helps while it joins), they waited for tiles in turn, and the workers closed
+            // a ring of waits - the server hung at the world spawn (seed 656023301501852, 01.12). A depression made twice is
+            // the same value; the duplicate is dropped.
             Group made = byPits.get(id);
             if (made == null) { made = makeGroup(f, pits); Group prior = byPits.putIfAbsent(id, made); if (prior != null) made = prior; }
-            for (long p : made.pits) groups.putIfAbsent(p, made);
+            for (long p : made.pits) groups.putIfAbsent(hashed(p), made);
         }
-        Group result = groups.get(pit);
-        if (result == null && stopAt != null) { groups.putIfAbsent(pit, stopAt); result = groups.get(pit); }
+        Group result = groups.get(hashed(pit));
+        if (result == null && stopAt != null) { groups.putIfAbsent(hashed(pit), stopAt); result = groups.get(hashed(pit)); }
         if (result == null) {
             // Defensive: never leave a pit without a depression (its own flood).
             Flood f = rawFlood(pit);
             long[] pits = pitsIn(f);
             PitSet id = new PitSet(pits);
             Group made = byPits.computeIfAbsent(id, k -> makeGroup(f, pits));
-            groups.putIfAbsent(pit, made);
-            result = groups.get(pit);
+            groups.putIfAbsent(hashed(pit), made);
+            result = groups.get(hashed(pit));
         }
         return result;
+    }
+    /** Whether a flood's pits hold the swallow hole of a ponor that takes its water (HydroInputs.ponor, ponorTakes). */
+    private boolean ponorPit(Flood f) {
+        for (long p : f.pits) if (inputs.ponor(x(p), z(p))) return ponorTakes(f);
+        return false;
+    }
+
+    /** Largest catchment of a ponor (km²) and the most lattice nodes of its depression. */
+    static final double PONOR_AREA = 0.6;
+    static final int PONOR_NODES = (int) (PONOR_AREA / CELL_KM2), PONOR_REGION = 24;
+    /** Steps of natural descent after the first within which a neighbour's water still reaches the doline's node (no
+     * capture: five steps in all), and the most a lattice neighbour draining into it stands above the doline's natural
+     * floor (gentle ground). */
+    static final int PONOR_PATH = 4;
+    static final double PONOR_RISE = 6;
+    private final ConcurrentHashMap<Long, Boolean> ponorTakes = new ConcurrentHashMap<>();
+    /** Whether the ponor at the bottom of a depression takes its water (audits of 30.11 on six seeds; otherwise the doline
+     * is an ordinary hollow of its valley: a pond, a lake or a breach by the rules of the climate):
+     * <ul><li>in a wet climate - not the frozen or the dry lands, where the karst holds no water either (HydroReach.resurgence,
+     * HydroAquifer): in badlands the ponors lengthened the streams that used to end in their dry basins by 200-400 blocks;</li>
+     * <li>a simple depression - one pit and a few nodes: the streams run down to the hole without climbing a saddle;</li>
+     * <li>gentle ground round it and no stream pulled into it off its own valley (graded down to the dry bottom, such
+     * streams cut gorges with walls of 24-31 blocks);</li>
+     * <li>a stream's catchment - at most PONOR_AREA with the shallow hollows the stream passes through, and no depression
+     * deep enough for a lake or a pond spilling into it (a doline on the rim of a lake basin became its lower outlet: the
+     * lake 500-800 blocks across ran dry through it, and the rivers below changed for kilometres - seed 31415926 X-2231
+     * Z3476).</li></ul>
+     * Steepest descent and floods only: no group is asked (this runs while the groups are made). One answer per pit. */
+    private boolean ponorTakes(Flood f) {
+        if (f.pits.length != 1) return false;
+        long pit = f.pits[0];
+        Boolean known = ponorTakes.get(hashed(pit));
+        if (known != null) return known;
+        boolean takes = ponorTakesOnce(f, pit);
+        ponorTakes.putIfAbsent(hashed(pit), takes);
+        return takes;
+    }
+    private boolean ponorTakesOnce(Flood f, long pit) {
+        if (f.beyond == NONE || f.region.length > PONOR_REGION || pitsIn(f).length != 1) return false;
+        HydroClimate.Setting s = setting(pit);
+        if (s == HydroClimate.Setting.ARCTIC || s == HydroClimate.Setting.DESERT || s == HydroClimate.Setting.BADLANDS) return false;
+        // The ground round the doline and the streams entering it: the doline lowers the node on its bottom by its depth,
+        // and the reaches into a dry bottom are graded down to it (seed 777 X1253 Z2568: three streams turned into it
+        // through walls of 24-31 blocks). For each neighbour draining into the bottom node:
+        double depth = inputs.ponorDepth(x(pit), z(pit));
+        for (int d = 0; d < 8; d++) {
+            long u = nb(pit, d);
+            byte r = receiver(u);
+            if (r >= 8 || nb(u, r) != pit) continue;
+            // Gentle ground: water coming down more than PONOR_RISE above the doline's natural floor, graded to the dry
+            // bottom, put its drop into a fall at the head of its reach and ran in a gorge below (X1277 Z2526: a wall of 24
+            // blocks over a slope of half a block). Ponors take the streams of gentle karst valleys and plateaus.
+            if (h(u) - h(pit) - depth > PONOR_RISE) return false;
+            // No captured channel: where its water went without the doline - a few steps of steepest descent over the
+            // ground without the bowls - leads to the bottom node all the same (a stream on the valley floor beside it), or
+            // it gathers too little for a channel; else it is a stream pulled off its own valley. A lake or a pond in the
+            // doline takes it at its level instead.
+            long to = naturalSteepest(u), v = to;
+            for (int k = 0; k < PONOR_PATH && v != NONE && v != pit; k++) v = naturalSteepest(v);
+            if (v == pit) continue;
+            double slope = to == NONE ? 0.01 : (h(u) - h(to)) / dist(u, to);
+            int need = (int) Math.ceil(HydroClimate.channelArea(tile(u).chanArea[idx(u)], slope, h(u)) / CELL_KM2);
+            if (upstream(u, need) >= need) return false;
+        }
+        HashSet<Long> catchment = new HashSet<>(), followed = new HashSet<>();
+        ArrayDeque<Long> queue = new ArrayDeque<>();
+        for (long k : f.region) if (catchment.add(k)) queue.add(k);
+        while (true) {
+            // Upstream by steepest descent.
+            while (!queue.isEmpty()) {
+                long n = queue.poll();
+                for (int d = 0; d < 8; d++) {
+                    long u = nb(n, d);
+                    if (catchment.contains(u)) continue;
+                    byte r = receiver(u);
+                    if (r < 8 && nb(u, r) == n) {
+                        catchment.add(u); queue.add(u);
+                        if (catchment.size() > PONOR_NODES) return false;
+                    }
+                }
+            }
+            // The depressions beside it whose spills end in it. One deep enough to hold a lake or a pond denies the ponor:
+            // its water would sink with it (the lake of seed 31415926 X-2231 Z3476 spilled through a sub-basin into the
+            // doline on its rim, which had become its lower outlet - a raw flood is not enough, hollows filling one another
+            // merge and spill on together). A shallow hollow the river passes through comes in with its own catchment.
+            boolean grew = false;
+            for (long n : catchment.toArray(new Long[0])) for (int d = 0; d < 8; d++) {
+                long u = nb(n, d);
+                if (catchment.contains(u)) continue;
+                long t = terminal(u);
+                if (t == OCEAN_ID || t == pit || !followed.add(t)) continue;
+                List<Flood> chain = spillsInto(t, catchment, pit);
+                if (chain == null) continue;
+                // Its depth as if the doline were no outlet: the chain filled together with the doline's own flood (a
+                // doline that became the outlet of a lake basin leaves it a shallow raw flood).
+                TreeSet<Long> region = new TreeSet<>(), pits = new TreeSet<>();
+                double level = f.level;
+                long low = NONE;
+                for (long k : f.region) region.add(k);
+                pits.add(pit);
+                for (Flood c : chain) {
+                    if (c.beyond == NONE) return false;
+                    for (long k : c.region) region.add(k);
+                    for (long p : c.pits) { pits.add(p); if (low == NONE || h(p) < h(low)) low = p; }
+                    level = Math.max(level, c.level);
+                }
+                Flood together = flood(region.stream().mapToLong(Long::longValue).toArray(), pits.stream().mapToLong(Long::longValue).toArray(), level, false);
+                if (together.beyond == NONE || together.level - h(low) >= paramsAt(low).lakeDepth()) return false;
+                for (Flood c : chain) for (long k : c.region) if (catchment.add(k)) { queue.add(k); grew = true; }
+                if (catchment.size() > PONOR_NODES) return false;
+            }
+            if (!grew) return true;
+        }
+    }
+    /** Steepest-descent receiver of node u over the ground without the dolines of ponors (receiver's rule without the
+     * flats), or NONE without a lower neighbour. */
+    private long naturalSteepest(long u) {
+        double hu = naturalH(u), best = 0;
+        long to = NONE;
+        for (int d = 0; d < 8; d++) {
+            long m = nb(u, d);
+            double dh = hu - naturalH(m);
+            if (dh <= 0) continue;
+            double s = dh / dist(u, m);
+            if (s > best) { best = s; to = m; }
+        }
+        return to;
+    }
+    private double naturalH(long k) { return h(k) + inputs.ponorDepth(x(k), z(k)); }
+    /** Nodes draining into u by steepest descent, u included, counted up to max. */
+    private int upstream(long u, int max) {
+        HashSet<Long> seen = new HashSet<>();
+        ArrayDeque<Long> queue = new ArrayDeque<>();
+        seen.add(u); queue.add(u);
+        while (!queue.isEmpty() && seen.size() < max) {
+            long n = queue.poll();
+            for (int d = 0; d < 8 && seen.size() < max; d++) {
+                long v = nb(n, d);
+                if (seen.contains(v)) continue;
+                byte r = receiver(v);
+                if (r < 8 && nb(v, r) == n) { seen.add(v); queue.add(v); }
+            }
+        }
+        return seen.size();
+    }
+    /** The chain of floods from pit t - fill, spill, merge on a mutual spill, as group() builds it - when it ends in the
+     * catchment or at the ponor, else null (undecided within its budget: a flood without an outlet, which denies). */
+    private List<Flood> spillsInto(long t, Set<Long> catchment, long ponor) {
+        ArrayList<Flood> chain = new ArrayList<>();
+        chain.add(rawFlood(t));
+        for (int step = 0; step < 64; step++) {
+            Flood c = chain.get(chain.size() - 1);
+            if (c.beyond == OCEAN_ID || c.beyond == NONE) return null;
+            if (catchment.contains(c.beyond)) return chain;
+            long q = terminal(c.beyond);
+            if (q == OCEAN_ID) return null;
+            if (q == ponor) return chain;
+            int at = -1;
+            for (int i = 0; i < chain.size(); i++) if (chain.get(i).hasPit(q) || chain.get(i).contains(q)) { at = i; break; }
+            if (at < 0) { chain.add(rawFlood(q)); continue; }
+            TreeSet<Long> region = new TreeSet<>(), pits = new TreeSet<>();
+            double level = Double.NEGATIVE_INFINITY;
+            for (int i = at; i < chain.size(); i++) {
+                Flood m = chain.get(i);
+                for (long r : m.region) region.add(r);
+                for (long p : m.pits) pits.add(p);
+                level = Math.max(level, m.level);
+            }
+            Flood merged = flood(region.stream().mapToLong(Long::longValue).toArray(), pits.stream().mapToLong(Long::longValue).toArray(), level, false);
+            while (chain.size() > at) chain.remove(chain.size() - 1);
+            chain.add(merged);
+        }
+        // Undecided: a chain that never ends is no shallow hollow beside a stream.
+        Flood last = chain.get(chain.size() - 1);
+        return List.of(new Flood(last.region, last.pits, last.level, last.rim, NONE, null));
     }
     /** One group object per depression, identified by its set of pits. */
     private record PitSet(long[] pits) {
@@ -392,6 +611,8 @@ public final class HydroModel {
         @Override public int hashCode() { return Arrays.hashCode(pits); }
     }
     private final ConcurrentHashMap<PitSet, Group> byPits = new ConcurrentHashMap<>();
+    /** Extra coarse depth a semi-arid hollow needs to hold a lake (blocks). */
+    static final double SEMI_ARID_DEPTH = 2.0;
     /** Every pit inside a flood region (nested hollows included). */
     private long[] pitsIn(Flood f) {
         TreeSet<Long> pits = new TreeSet<>();
@@ -405,6 +626,8 @@ public final class HydroModel {
         long[] interior = Arrays.stream(f.region).filter(k -> h(k) < f.level).toArray();
         HydroClimate.Params cp = paramsAt(deepest);
         boolean arid = cp.arid() >= 0.5;
+        // A ponor that takes the water of its depression (ponorTakes); the same answer ended the chain of spills at it.
+        boolean ponor = pits.length == 1 && inputs.ponor(x(deepest), z(deepest)) && ponorTakes(f);
         int kind, pre = NO_WATER;
         if (f.beyond == OCEAN_ID && f.level <= SEA_LEVEL) kind = Group.SEA;
         // Search budget exhausted: the outlet is unknown. The basin stays without a water body (DRY, see decide)
@@ -413,6 +636,9 @@ public final class HydroModel {
         // A rift or an active lava crater: the water that reaches it ends there - a dry basin with no lake level (no
         // block-scale fill either), whatever the climate.
         else if (inputs.sink(x(deepest), z(deepest))) kind = Group.BASIN;
+        // A ponor (karst doline with a swallow hole, Landforms.Ponor): the water that reaches its bottom sinks into the
+        // karst - a dry basin; its streams run down into it and end there (user request 30.11).
+        else if (ponor) kind = Group.BASIN;
         // Flash floods pass shallow desert hollows; only deep closed basins end in playas - and only when the hollow
         // is closed on the block scale too (otherwise the floods pass through it).
         else if (arid) {
@@ -423,7 +649,10 @@ public final class HydroModel {
                 kind = pre != NO_WATER && pre >= Math.floor(h(deepest)) + 1 ? Group.BASIN : Group.BREACH;
             }
         }
-        else if (f.level - h(deepest) < cp.lakeDepth()) kind = Group.BREACH;
+        // A semi-arid hollow holds water only when deep: savannas took hollows shallower than the temperate land (3 against
+        // 4 blocks) and a hot seed counted 44 lakes per 100 km2 of land, the density of a glacial lake district (audit
+        // 01.12) - seasonal pans there, permanent lakes only in deep basins with a river.
+        else if (f.level - h(deepest) < cp.lakeDepth() + SEMI_ARID_DEPTH * cp.semiArid()) kind = Group.BREACH;
         else {
             // Does the hollow hold water on the block scale? A lattice pit between sub-lattice outlets does not:
             // the water passes through as a river instead of ending in a lake without water.
@@ -443,6 +672,9 @@ public final class HydroModel {
         // the first node below the basin level (audit 29.11: a river of seed 31337 ended on flat forest at X-4600
         // Z-7470, 130 blocks before the rift its basin drains to).
         else if (kind == Group.BASIN && inputs.sink(x(deepest), z(deepest))) { g.sink = true; route(g, true); }
+        // So does a ponor's: its streams run on through the basin down to the swallow hole instead of ending where they
+        // enter it (each interior node of a lake basin drains into the lake itself).
+        else if (kind == Group.BASIN && ponor) { g.sink = true; g.ponor = true; route(g, true); }
         return g;
     }
 
@@ -500,7 +732,7 @@ public final class HydroModel {
                         }
                         return BASIN_FLAG;
                     }
-                    if (key == g.flood.rim && r != PIT) return g.flood.beyond;
+                    if (key == g.flood.rim && r != PIT && !g.ponor) return g.flood.beyond;
                 }
                 case Group.BREACH -> {
                     int i = g.pathIndex(key);
@@ -530,12 +762,12 @@ public final class HydroModel {
             bits = 0;
             for (int d = 0; d < 8; d++) if (down(nb(key, d)) == key) bits |= (short) (1 << d);
             Group[] lakes = rimLakes(key);
-            if (lakes.length > 0) { rimDonors.put(key, lakes); bits |= 0x100; }
+            if (lakes.length > 0) { rimDonors.put(hashed(key), lakes); bits |= 0x100; }
             tile.donorBits[k] = bits;
         }
         Group[] lakes = NO_GROUPS;
         if ((bits & 0x100) != 0) {
-            lakes = rimDonors.get(key);
+            lakes = rimDonors.get(hashed(key));
             if (lakes == null) lakes = rimLakes(key); // entry not yet visible to this thread
         }
         Object[] out = new Object[Integer.bitCount(bits & 0xFF) + lakes.length];
@@ -552,7 +784,8 @@ public final class HydroModel {
             long t = terminal(m);
             if (t == OCEAN_ID) continue;
             Group g = group(t);
-            if (g.kind == Group.BASIN && g.flood.rim == key) {
+            // A ponor's basin never overflows: its rim gets none of its water (Group.ponor).
+            if (g.kind == Group.BASIN && g.flood.rim == key && !g.ponor) {
                 if (lakes == null) lakes = new ArrayList<>(1);
                 if (!lakes.contains(g)) lakes.add(g);
             }
@@ -574,9 +807,13 @@ public final class HydroModel {
         final long key; final Group g; Object[] donors; int next; double area, flow;
         Frame(long key, Group g) { this.key = key; this.g = g; }
     }
+    /** Acquire/release access to the flow of a node: the flow publishes the pair area-flow of the node. With plain reads a
+     * thread could see the flow of a node another thread just computed and still its old NaN area, and add NaN to the
+     * area of everything downstream for good (audit 01.12 B-1). */
+    private static final java.lang.invoke.VarHandle FLOATS = java.lang.invoke.MethodHandles.arrayElementVarHandle(float[].class);
     private boolean computed(Object o) {
         if (o instanceof Group g) return !Double.isNaN(g.flow);
-        long k = (Long) o; return !Float.isNaN(tile(k).flow[idx(k)]);
+        long k = (Long) o; return !Float.isNaN((float) FLOATS.getAcquire(tile(k).flow, idx(k)));
     }
     /** Catchment area (km²) of a node. */
     public double area(long key) {
@@ -654,21 +891,25 @@ public final class HydroModel {
             } else {
                 onStack.remove(f.key);
                 Tile t = tile(f.key); int k = idx(f.key);
-                t.area[k] = (float) f.area; t.flow[k] = (float) f.flow;
+                t.area[k] = (float) f.area;
+                FLOATS.setRelease(t.flow, k, (float) f.flow);
             }
         }
     }
     private void decide(Group g, double area, double flow) {
         HydroClimate.Params cp = paramsAt(g.deepest);
         // Continuous lake rules: the inflow a basin needs to hold a through-flow lake grows with aridity (3.0 in
-        // deserts, 1.5 in savannas, 0 in humid land); below it, arid basins dry up and others keep a pond.
+        // deserts, 1.5 in savannas, 0 in humid land); below it, arid and semi-arid basins dry up and humid ones keep a pond.
         double need = 3.0 * cp.arid() + 1.5 * cp.semiArid();
         int state;
         // A water body needs a level proven watertight on the block scale before any river reads its state:
         // without one the basin is dry (no lake without water that still feeds a river).
         if (g.flood.beyond == NONE || g.preLevel == NO_WATER) state = Group.DRY;
         else if (flow >= need) state = Group.LAKE;
-        else state = cp.arid() >= 0.5 ? Group.DRY : Group.POND;
+        // Below that inflow an arid or semi-arid basin dries up between the rains (a pan); a humid one keeps a pond.
+        else state = cp.arid() >= 0.5 || cp.semiArid() >= 0.5 ? Group.DRY : Group.POND;
+        g.pan = state == Group.DRY && g.kind == Group.BASIN && g.preLevel != NO_WATER && g.flood.beyond != NONE
+                && (cp.arid() >= 0.5 || cp.semiArid() >= 0.5);
         g.area = area;
         g.state = state;
         g.flow = flow; // published last: computed() reads flow
@@ -833,6 +1074,142 @@ public final class HydroModel {
                 .mapToLong(d -> (Long) d).toArray();
     }
 
+    // ---------------------------------------------------------------- big waterfalls
+
+    /** Big waterfalls (user request 02.12, audit 01.12: every fall of 12 blocks and more was on a creek 2-4 wide, "no
+     * natural big waterfalls that form lakes and rivers"). Rivers wide enough to fall as a curtain run only on the coastal
+     * lowland near the sea level, where they have nothing to fall over: seed 656023301501852, 24 x 24 km - all 820 reaches
+     * wider than 8 blocks at water levels below Y70, 1300 of the 1338 losing less than a block; the larger rivers of the
+     * uplands (4.4-7.5 wide) lose their height gradually, a block or two per reach, and cross a step of the ground (an
+     * escarpment) only 29 times, at the sea level 22 of them. A knickpoint on a resistant rock band concentrates that
+     * descent: the river runs at its level on the cap rock, spreads over it and falls at its edge into a plunge pool, and
+     * below the fall it runs in the gorge the fall cut while it retreated, until the valley floor comes down to its level
+     * (Niagara, the Rhine Falls, Gullfoss; Lamb and Dietrich 2009).
+     * <p>The decision reads the lattice only (heights, flows, routing; never a water level - HydroReach.build reads it): a
+     * wet node whose river is at least BIG_WIDTH wide, the main stem of a wet channel node below it at least BIG_REACH_MIN
+     * blocks away, and a channel chain below that loses at least BIG_MIN + BIG_MARGIN blocks within BIG_CHAIN nodes
+     * without entering a lake basin, a sink or the sea level; then a seeded draw (BIG_CHANCE by the landscape) that is the
+     * lowest among the drawn candidates within BIG_SPACING nodes up and down the main stem (one fall per gorge). Height:
+     * the descent of the chain less BIG_MARGIN, at most bigMax(width). 0 for none. */
+    int bigFall(long key) {
+        Tile t = tile(key); int k = idx(key);
+        byte v = t.big[k];
+        if (v != UNKNOWN) return v;
+        int h = bigFallOnce(key);
+        t.big[k] = (byte) h;
+        return h;
+    }
+    private int bigFallOnce(long key) {
+        int h = bigCandidate(key);
+        if (h == 0) return 0;
+        double u = bigDraw(key);
+        if (u >= BIG_CHANCE * bigFactor(setting(key))) return 0;
+        long c = key;
+        for (int i = 0; i < BIG_SPACING; i++) {
+            c = mainDonor(c);
+            if (c == NONE || channel(c) != 2) break;
+            if (bigBeats(c, key, u)) return 0;
+        }
+        c = key;
+        for (int i = 0; i < BIG_SPACING; i++) {
+            long d = down(c);
+            if (d == NONE || d == OCEAN_ID || d == BASIN_FLAG || channel(d) != 2) break;
+            c = d;
+            if (bigBeats(c, key, u)) return 0;
+        }
+        return h;
+    }
+    /** Whether a drawn candidate other than key comes first (lower draw, then the smaller key). */
+    private boolean bigBeats(long other, long key, double u) {
+        if (bigCandidate(other) == 0) return false;
+        double v = bigDraw(other);
+        if (v >= BIG_CHANCE * bigFactor(setting(other))) return false;
+        return v < u || (v == u && other < key);
+    }
+    private double bigDraw(long key) { return (hash(seed ^ BIG_SALT, ni(key), nj(key)) >>> 11) * 0x1.0p-53; }
+    /** Height of a big waterfall a node could carry (BIG rules without the draw), 0 when it cannot. */
+    int bigCandidate(long key) {
+        Tile t = tile(key); int k = idx(key);
+        byte v = t.bigCand[k];
+        if (v != UNKNOWN) return v;
+        int h = bigCandidateOnce(key);
+        t.bigCand[k] = (byte) h;
+        return h;
+    }
+    private int bigCandidateOnce(long key) {
+        // The width first: most channels are creeks, and the landform lookups of the sink and the setting cost more (audit
+        // 03.12: bigCandidate held 13% of the samples of a window without a fall).
+        if (channel(key) != 2 || ocean(key)) return 0;
+        double width = HydroClimate.width(widthK(key), flow(key));
+        if (width < BIG_WIDTH) return 0;
+        if (bigFactor(setting(key)) <= 0 || inputs.sink(x(key), z(key))) return 0;
+        long n = down(key);
+        if (n == NONE || n == OCEAN_ID || n == BASIN_FLAG || channel(n) != 2 || mainDonor(n) != key) return 0;
+        if (springHead(key)) return 0;
+        double[] a = pathPoint(key), b = pathPoint(n);
+        if (Math.hypot(a[0] - b[0], a[1] - b[1]) < BIG_REACH_MIN) return 0;
+        double low = bigLow(key);
+        if (Double.isNaN(low)) return 0;
+        double height = Math.min(bigMax(width), h(key) - low - BIG_MARGIN);
+        return height >= BIG_MIN ? (int) Math.floor(height) : 0;
+    }
+    /** Lowest lattice height of the channel chain below a node within BIG_CHAIN nodes: wet channel nodes that are no lake
+     * interior, no sink and stand above the sea (the gorge comes back to the valley floor there); NaN when the first node
+     * below is none of these. */
+    double bigLow(long key) {
+        double low = Double.NaN;
+        long c = key;
+        for (int i = 0; i < BIG_CHAIN; i++) {
+            long d = down(c);
+            if (d == NONE || d == OCEAN_ID || d == BASIN_FLAG || ocean(d) || channel(d) != 2) break;
+            long dd = down(d);
+            if (dd == BASIN_FLAG || dd == OCEAN_ID || inputs.sink(x(d), z(d)) || h(d) < SEA_LEVEL + 1) break;
+            c = d;
+            low = Double.isNaN(low) ? h(d) : Math.min(low, h(d));
+        }
+        return low;
+    }
+    /** Highest big waterfall of a river of a given width: 8 + 3 blocks per block of width, BIG_TOP at most. */
+    static double bigMax(double width) { return Math.min(BIG_TOP, 8 + 3 * width); }
+    /** Share of the candidates that fall, by landscape: hard rock and plateau edges of the mountains, the tropics and the
+     * shields of the north more often; never in wetlands. */
+    static double bigFactor(HydroClimate.Setting s) {
+        return switch (s) {
+            case ALPINE, TROPICAL -> 1.0; case BOREAL -> 0.9; case SAVANNA -> 0.8; case ARCTIC, TEMPERATE -> 0.75;
+            case DESERT, BADLANDS -> 0.6; case WETLAND -> 0.0;
+        };
+    }
+    /** How far (blocks) the river at a node runs below the natural lattice level because of a big waterfall upstream on
+     * its main stem (its gorge), 0 outside a gorge. Lattice only: the valley form of the reaches reads it. */
+    double gorgeDepth(long key) {
+        double depth = 0;
+        long c = key;
+        for (int i = 0; i < BIG_CHAIN; i++) {
+            c = mainDonor(c);
+            if (c == NONE || channel(c) != 2) break;
+            int h = bigFall(c);
+            if (h > 0) depth = Math.max(depth, h(key) - (h(c) - h));
+        }
+        return depth;
+    }
+    /** Water level below a big waterfall of node key with water at level: the fall's height lower, but never below the
+     * natural water of the lowest node of the chain below (the gorge ends there), +infinity when less than BIG_APPLY
+     * blocks are left (a river already running deep below its node: no fall). */
+    double gorgeLevel(long key, double level, int height) {
+        double low = bigLow(key);
+        if (Double.isNaN(low)) return Double.POSITIVE_INFINITY;
+        double drop = Math.min(height, level - (low - 1));
+        return drop >= BIG_APPLY ? level - drop : Double.POSITIVE_INFINITY;
+    }
+    static final double BIG_APPLY = 6;
+    /** A river of BIG_WIDTH blocks (above the creeks' soft floor of 3-3.5: a stream that gathers a square kilometre or
+     * more of runoff), a fall of BIG_MIN blocks at least, the descent BIG_MARGIN short of the chain's (the gorge comes
+     * back to the valley floor before the chain ends), at least BIG_REACH_MIN blocks between the nodes (room for the
+     * pool), BIG_TOP blocks at most. */
+    static final double BIG_WIDTH = 3.6, BIG_MIN = 8, BIG_MARGIN = 2, BIG_REACH_MIN = 26, BIG_TOP = 40, BIG_CHANCE = 0.7;
+    static final int BIG_CHAIN = 10, BIG_SPACING = 10;
+    static final long BIG_SALT = 0x6B19FA11L;
+
     // ---------------------------------------------------------------- water levels
 
     /** Level of the first water body downstream (sea, lake, pond), or -infinity. */
@@ -871,27 +1248,42 @@ public final class HydroModel {
         int w = g.water;
         if (w != NO_WATER - 1) return w;
         decided(g);
-        int result = NO_WATER;
-        HydroLakes.Mask mask = null;
-        if (g.kind == Group.BASIN && (g.state == Group.LAKE || g.state == Group.POND)) {
-            double bottom = h(g.deepest);
-            int target = g.state == Group.LAKE ? (int) Math.ceil(g.flood.level) - 1
-                    : (int) Math.floor(bottom + 0.55 * (g.flood.level - bottom));
-            if (g.preLevel != NO_WATER) target = Math.min(target, g.preLevel);
-            mask = HydroLakes.contain(this, g, target);
-            if (mask != null) result = mask.level();
+        // One fill per lake (audit 01.12 B-3): every query tile within reach of a lake asks for it, each from its own
+        // worker thread, and the fill of a big lake (up to millions of cells, ~80 MB of queues) ran once per thread. A
+        // monitor, not a future: a thread blocked on it takes no other task (a join of a ForkJoinPool worker does, and that
+        // closed a ring of waits through the query tiles). The fill waits for nothing but its own helpers (HydroParallel:
+        // plain wait) and for upstream lakes only (the outlet of a lake whose rim lies in this one), so no cycle of monitors.
+        synchronized (g) {
+            w = g.water;
+            if (w != NO_WATER - 1) return w;
+            int result = NO_WATER;
+            HydroLakes.Mask mask = null;
+            if (g.kind == Group.BASIN && (g.state == Group.LAKE || g.state == Group.POND)) {
+                double bottom = h(g.deepest);
+                int target = g.state == Group.LAKE ? (int) Math.ceil(g.flood.level) - 1
+                        : (int) Math.floor(bottom + 0.55 * (g.flood.level - bottom));
+                if (g.preLevel != NO_WATER) target = Math.min(target, g.preLevel);
+                mask = HydroLakes.contain(this, g, target);
+                if (mask != null) result = mask.level();
+            }
+            g.mask = mask;
+            g.water = result;
+            return result;
         }
-        g.mask = mask;
-        g.water = result;
-        return result;
     }
 
     /** Outlet channel of a lake whose block-scale shore lies away from the start of its outlet river, or null. */
     public HydroOutlet outlet(Group g) {
         HydroOutlet o = g.outlet;
         if (o == null) {
-            o = water(g) == NO_WATER || g.state != Group.LAKE ? null : HydroOutlet.build(this, g);
-            g.outlet = o = o == null ? HydroOutlet.NONE : o;
+            int w = water(g);
+            synchronized (g) { // once per lake, as its water
+                o = g.outlet;
+                if (o == null) {
+                    o = w == NO_WATER || g.state != Group.LAKE ? null : HydroOutlet.build(this, g);
+                    g.outlet = o = o == null ? HydroOutlet.NONE : o;
+                }
+            }
         }
         return o == HydroOutlet.NONE ? null : o;
     }
@@ -933,7 +1325,12 @@ public final class HydroModel {
                 if (d instanceof Long dk) {
                     if (channel(dk) != 2 || Float.isNaN(tile(dk).water[idx(dk)])) continue;
                     HydroReach rr = reach(dk);
-                    w = Math.min(w, Math.min(tile(dk).water[idx(dk)], rr == null ? Double.POSITIVE_INFINITY : rr.bankCeiling()));
+                    double dw = tile(dk).water[idx(dk)];
+                    w = Math.min(w, Math.min(dw, rr == null ? Double.POSITIVE_INFINITY : rr.bankCeiling()));
+                    // Below a big waterfall on the main stem the river runs in its gorge, the fall's height lower, until
+                    // the valley floor comes down to it (bigFall): the minimum carries it on downstream.
+                    int big = bigFall(dk);
+                    if (big > 0) w = Math.min(w, gorgeLevel(dk, dw, big));
                 } else if (d instanceof Group g) {
                     int lw = water(g);
                     if (g.state == Group.LAKE && lw != NO_WATER) w = Math.min(w, lw);
@@ -985,15 +1382,55 @@ public final class HydroModel {
 
     /** Reach from a channel node to its downstream node (null when it has none). */
     public HydroReach reach(long key) {
-        HydroReach r = reaches.get(key);
+        HydroReach r = reaches.get(hashed(key));
         if (r != null) return r == HydroReach.ABSENT ? null : r;
         HydroReach made = HydroReach.build(this, key);
-        HydroReach prior = reaches.putIfAbsent(key, made == null ? HydroReach.ABSENT : made);
+        HydroReach prior = reaches.putIfAbsent(hashed(key), made == null ? HydroReach.ABSENT : made);
         HydroReach result = prior != null ? prior : made == null ? HydroReach.ABSENT : made;
         return result == HydroReach.ABSENT ? null : result;
     }
 
     /** Groups (lakes/ponds with water) whose region touches the lattice nodes in a box. */
+    /** The salt flat of a dry basin, or null (the basin is no pan, or its floor is too small or not watertight): the lowest
+     * flat of the basin, the cells under PLAYA_DEPTH blocks of a flood over its deepest point - where the water of a rain
+     * spreads and dries to a crust (Badwater, Uyuni: a playa is flat to a metre over its whole floor). At least PLAYA_MIN
+     * cells. Once per basin, under its monitor as the lake fills. */
+    public HydroLakes.Mask playa(Group g) {
+        if (g.playaDone) return g.playa;
+        decided(g);
+        synchronized (g) {
+            if (g.playaDone) return g.playa;
+            HydroLakes.Mask mask = null;
+            if (g.pan && !g.sink && !g.ponor) {
+                int target = Math.min((int) Math.floor(h(g.deepest)) + PLAYA_DEPTH, g.preLevel);
+                mask = HydroLakes.flood(this, g, target);
+                if (mask != null && mask.count < PLAYA_MIN) mask = null;
+            }
+            g.playa = mask;
+            g.playaDone = true;
+            return mask;
+        }
+    }
+    /** Flood depth over the deepest point of a dry basin that makes its salt flat, and the least flat (cells). */
+    static final int PLAYA_DEPTH = 2, PLAYA_MIN = 400;
+
+    /** Dry basins with a salt flat among the basins of a node rectangle (as lakesNear). */
+    List<Group> pansNear(int i0, int j0, int i1, int j1) {
+        LinkedHashSet<Group> out = new LinkedHashSet<>();
+        for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
+            long n = node(i, j);
+            if (ocean(n)) continue;
+            long t = terminal(n);
+            if (t == OCEAN_ID) continue;
+            Group g = group(t);
+            if (g.kind != Group.BASIN || !g.flood.contains(n)) continue;
+            out.add(g);
+        }
+        ArrayList<Group> pans = new ArrayList<>();
+        for (Group g : out) { decided(g); if (g.pan && playa(g) != null) pans.add(g); }
+        return pans;
+    }
+
     List<Group> lakesNear(int i0, int j0, int i1, int j1) {
         LinkedHashSet<Group> out = new LinkedHashSet<>();
         for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
@@ -1081,6 +1518,7 @@ public final class HydroModel {
     public Map<String, Number> integrity(int x0, int z0, int x1, int z1) {
         TreeMap<String, Number> out = new TreeMap<>();
         int junctions = 0, step1 = 0, step3 = 0, maxStep = 0, falls = 0, flatFalls = 0, chain = 0, nan = 0, knickOver = 0;
+        int bigFalls = 0, bigHigh = 0, bigPlanned = 0;
         LinkedHashSet<Group> basins = new LinkedHashSet<>();
         for (int j = Math.floorDiv(z0, SPACING); j <= Math.floorDiv(z1, SPACING); j++)
             for (int i = Math.floorDiv(x0, SPACING); i <= Math.floorDiv(x1, SPACING); i++) {
@@ -1115,7 +1553,12 @@ public final class HydroModel {
                     // A knickpoint keeps its capped height (bank ceilings below the lip may add a block or two).
                     if (fi < p.knick.length && p.knick[fi]
                             && p.fallTop[fi] - p.poolLevel[fi] > HydroReach.KNICK_BASE + HydroReach.KNICK_WIDTH * Math.max(r.w0, r.w1) + 2) knickOver++;
+                    if (fi < p.big.length && p.big[fi]) {
+                        bigFalls++;
+                        if (p.fallTop[fi] - p.poolLevel[fi] >= BIG_MIN) bigHigh++;
+                    }
                 }
+                if (r.big > 0) bigPlanned++;
                 int len = 0;
                 for (long c = n; len < 100_000; len++) { long md = mainDonor(c); if (md == NONE || channel(md) != 2) break; c = md; }
                 chain = Math.max(chain, len);
@@ -1153,6 +1596,7 @@ public final class HydroModel {
         out.put("junctions", junctions); out.put("junction_steps", step1); out.put("junction_steps_3plus", step3); out.put("junction_max_step", maxStep);
         out.put("falls", falls); out.put("falls_without_drop", flatFalls); out.put("longest_wet_chain", chain); out.put("nan_bed", nan);
         out.put("knick_falls_over_cap", knickOver);
+        out.put("big_falls_planned", bigPlanned); out.put("big_falls", bigFalls); out.put("big_falls_8plus", bigHigh);
         out.put("lakes", lakes); out.put("lakes_without_water", ghosts); out.put("dry_lakes_feeding_rivers", ghostOutlets);
         out.put("lake_outlets_detached", detached);
         return out;

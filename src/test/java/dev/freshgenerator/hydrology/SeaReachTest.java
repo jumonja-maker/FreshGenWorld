@@ -35,6 +35,10 @@ class SeaReachTest {
         assertTrue(r.open(-3000, 0), "sea");
         assertTrue(r.open(-1300, 2000), "small bay open through its strait");
         assertTrue(r.open(3000, 3000), "dry land far from water: unchanged");
+        // A beach keeps its sand only by the water (user screenshots 04.12): dry land tells "no water" from the sea.
+        assertEquals(SeaReach.NO_WATER, r.reach(3000, 3000), "dry land far from water");
+        assertEquals(SeaReach.SEA, r.reach(-2010, 0), "the sea shore");
+        assertEquals(SeaReach.POCKET, r.reach(600, 0), "pond");
     }
 
     @Test void verdictDoesNotDependOnTheOrderOfQueries() {

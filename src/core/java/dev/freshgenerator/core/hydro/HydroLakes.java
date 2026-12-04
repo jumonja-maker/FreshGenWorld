@@ -9,6 +9,14 @@ import java.util.Arrays;
  * columns belong to their rivers and are not filled. */
 final class HydroLakes {
     static final int MARGIN = 40, MAX_COLUMNS = 2_000_000, DIST_CAP = 31;
+    /** Largest box (columns) of a block-scale check of a basin: its lattice region with MARGIN on every side. A basin of
+     * a few square kilometres needs more than 4 x MAX_COLUMNS: without its check it became a breach whose river climbed
+     * from the bottom of the basin to the lattice rim, into the lake beyond it, at that lake's level - a river with its
+     * water 14 blocks over its ground for 600 blocks (audit 03.12 WATER-U4-EDGE, seed 5360502258521213839 X-396 Z954:
+     * a lowland of 3.7 km2 closed by a long ridge, box 9.9 million columns; the block-scale fill holds water at Y93).
+     * The fills of a check keep two bits per box column and a queue of the columns they reach (exclusions are null
+     * when nothing is excluded). */
+    static final long BOX_MAX = 8L * MAX_COLUMNS;
     private HydroLakes() { }
 
     static final class Mask {
@@ -19,10 +27,16 @@ final class HydroLakes {
         final double depthMax, depthMean;
         /** Columns holding at least two blocks of water. */
         final int deep;
-        Mask(int x0, int z0, int w, int h, int level, long[] bits, int count) { this(x0, z0, w, h, level, bits, count, 0, 0, 0); }
+        /** The shore cut into the valleys round the lake that this water was filled over (HydroShore), or null: the field
+         * lowers the ground of the shore by the same cut. */
+        final HydroShore shore;
+        Mask(int x0, int z0, int w, int h, int level, long[] bits, int count) { this(x0, z0, w, h, level, bits, count, 0, 0, 0, null); }
         Mask(int x0, int z0, int w, int h, int level, long[] bits, int count, double depthMax, double depthMean, int deep) {
+            this(x0, z0, w, h, level, bits, count, depthMax, depthMean, deep, null);
+        }
+        Mask(int x0, int z0, int w, int h, int level, long[] bits, int count, double depthMax, double depthMean, int deep, HydroShore shore) {
             this.x0 = x0; this.z0 = z0; this.w = w; this.h = h; this.level = level; this.bits = bits; this.count = count;
-            this.depthMax = depthMax; this.depthMean = depthMean; this.deep = deep;
+            this.depthMax = depthMax; this.depthMean = depthMean; this.deep = deep; this.shore = shore;
         }
         /** Share of the lake area with at least two blocks of water (depth = level + 0.5 - ground >= 1.5). */
         double deepShare() { return count == 0 ? 0 : deep / (double) count; }
@@ -103,7 +117,7 @@ final class HydroLakes {
             nj0 = Math.min(nj0, HydroModel.nj(k)); nj1 = Math.max(nj1, HydroModel.nj(k));
         }
         int x0 = minX - MARGIN, z0 = minZ - MARGIN, w = maxX - minX + 2 * MARGIN + 1, h = maxZ - minZ + 2 * MARGIN + 1;
-        if ((long) w * h > 4L * MAX_COLUMNS) return null;
+        if ((long) w * h > BOX_MAX) return null;
         boolean[] excluded = new boolean[w * h];
         // Channels of every reach whose start lies near the basin (inflows, outlet, passing rivers).
         for (int j = nj0 - 3; j <= nj1 + 3; j++) for (int i = ni0 - 3; i <= ni1 + 3; i++) {
@@ -111,25 +125,35 @@ final class HydroLakes {
             if (m.channel(n) == 0) continue;
             HydroReach r = m.reach(n);
             if (r == null) continue;
-            stamp(r, excluded, x0, z0, w, h);
+            stamp(r, excluded, null, x0, z0, w, h);
         }
         Search s = new Search(m, x0, z0, w, h);
         int bottom = (int) Math.floor(m.h(g.deepest));
         Mask first = highest(s, g.interior, target, bottom, excluded);
-        if (first != FAILED) return first;
+        if (first != FAILED) return shaped(m, g, first);
         // The channels can cover every low interior seed (inflows end on the interior nodes). The basin was proven
         // watertight without channels (preCheck), so its water stands: fill without the channel exclusion, from the
         // target down, and finally at the proven level itself. A decided lake never ends up without water.
-        boolean[] none = new boolean[w * h];
-        Mask open = highest(s, g.interior, target, bottom, none);
+        Mask open = highest(s, g.interior, target, bottom, null);
         if (open != FAILED) return open;
         if (g.preLevel != HydroModel.NO_WATER && g.preLevel > target) {
-            Mask mask = fill(s, g.interior, g.preLevel, none);
+            Mask mask = fill(s, g.interior, g.preLevel, null);
             if (mask != FAILED) return mask;
         }
         return null;
     }
     static final Mask FAILED = new Mask(0, 0, 0, 0, 0, new long[0], 0);
+
+    /** The floor of a dry basin under a flood up to target (the highest enclosed level from target down), or null: the salt
+     * flat of a pan (HydroModel.playa). No channel is excluded - the dry washes run out onto the flat - and no shore is cut. */
+    static Mask flood(HydroModel m, HydroModel.Group g, int target) {
+        int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (long k : g.flood.region) { minX = Math.min(minX, m.x(k)); maxX = Math.max(maxX, m.x(k)); minZ = Math.min(minZ, m.z(k)); maxZ = Math.max(maxZ, m.z(k)); }
+        int x0 = minX - MARGIN, z0 = minZ - MARGIN, w = maxX - minX + 2 * MARGIN + 1, h = maxZ - minZ + 2 * MARGIN + 1;
+        if ((long) w * h > BOX_MAX) return null;
+        Mask mask = highest(new Search(m, x0, z0, w, h), g.interior, target, (int) Math.floor(m.h(g.deepest)), null);
+        return mask == FAILED ? null : mask;
+    }
 
     /** Block-scale containment of a hollow before any channel exists: the fill at the highest level (from the
      * target down) at which the water stays enclosed (with its depth), or null. */
@@ -137,10 +161,9 @@ final class HydroLakes {
         int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
         for (long k : f.region) { minX = Math.min(minX, m.x(k)); maxX = Math.max(maxX, m.x(k)); minZ = Math.min(minZ, m.z(k)); maxZ = Math.max(maxZ, m.z(k)); }
         int x0 = minX - MARGIN, z0 = minZ - MARGIN, w = maxX - minX + 2 * MARGIN + 1, h = maxZ - minZ + 2 * MARGIN + 1;
-        if ((long) w * h > 4L * MAX_COLUMNS || interior.length == 0) return null;
-        boolean[] none = new boolean[w * h];
+        if ((long) w * h > BOX_MAX || interior.length == 0) return null;
         int bottom = (int) Math.floor(m.h(deepest));
-        Mask mask = highest(new Search(m, x0, z0, w, h), interior, target, bottom, none);
+        Mask mask = highest(new Search(m, x0, z0, w, h), interior, target, bottom, null);
         return mask != FAILED ? mask : null;
     }
 
@@ -154,12 +177,27 @@ final class HydroLakes {
         final BaseTerrain.Window terrain;
         private final int ni0, nj0, nw;
         private final byte[] ocean;
+        /** The shore cut the fill sees (HydroShore), or null for the natural ground. */
+        final HydroShore shore;
         Search(HydroModel m, int x0, int z0, int w, int h) {
             this.m = m; this.x0 = x0; this.z0 = z0; this.w = w; this.h = h;
             terrain = m.terrain.window(x0, z0, w, h);
             ni0 = Math.floorDiv(x0, HydroModel.SPACING); nj0 = Math.floorDiv(z0, HydroModel.SPACING);
             nw = Math.floorDiv(x0 + w - 1, HydroModel.SPACING) + 1 - ni0;
             ocean = new byte[nw * (Math.floorDiv(z0 + h - 1, HydroModel.SPACING) + 1 - nj0)];
+            shore = null;
+        }
+        /** The same box and terrain window over the ground cut by a shore. */
+        Search(Search base, HydroShore shore) {
+            m = base.m; x0 = base.x0; z0 = base.z0; w = base.w; h = base.h; terrain = base.terrain;
+            ni0 = base.ni0; nj0 = base.nj0; nw = base.nw; ocean = base.ocean; this.shore = shore;
+        }
+        /** Ground the water fills over at (x0 + a, z0 + b) as far as a fill at the level can tell: the natural ground, less
+         * the shore's cut where the natural ground stands above the level (below it the column is water whatever the cut;
+         * a lake of half a square kilometre cut every column of its bed: +11% on its first chunks). */
+        double ground(int a, int b, int level) {
+            double t = terrain.at(a, b);
+            return shore == null || t <= level ? t : t - shore.incision(x0 + a, z0 + b, t);
         }
         /** m.ocean(HydroModel.nodeAt(x0 + a, z0 + b)), once per lattice node. */
         boolean ocean(int a, int b) {
@@ -187,7 +225,7 @@ final class HydroLakes {
         double lowest = Double.POSITIVE_INFINITY;
         for (long k : interior) {
             int a = m.x(k) - s.x0, b = m.z(k) - s.z0;
-            if (!excluded[a + s.w * b]) lowest = Math.min(lowest, s.terrain.at(a, b));
+            if (excluded == null || !excluded[a + s.w * b]) lowest = Math.min(lowest, s.terrain.at(a, b));
         }
         if (lowest == Double.POSITIVE_INFINITY) return FAILED;
         int lo = (int) Math.max(bottom + 1, Math.ceil(lowest));     // the lowest level with a seed
@@ -210,8 +248,8 @@ final class HydroLakes {
         return kept;
     }
 
-    /** Exclude exactly the columns the field treats as this reach's channel. */
-    private static void stamp(HydroReach r, boolean[] excluded, int x0, int z0, int w, int h) {
+    /** Exclude exactly the columns the field treats as this reach's channel (and mark them in also, when given). */
+    private static void stamp(HydroReach r, boolean[] excluded, boolean[] also, int x0, int z0, int w, int h) {
         double half = r.maxWidth() / 2 + 1;
         double[] scratch = new double[2];
         int ax = (int) Math.floor(Arrays.stream(r.px).min().orElse(0) - half), bx = (int) Math.ceil(Arrays.stream(r.px).max().orElse(0) + half);
@@ -219,16 +257,42 @@ final class HydroLakes {
         for (int z = Math.max(az, z0); z <= Math.min(bz, z0 + h - 1); z++)
             for (int x = Math.max(ax, x0); x <= Math.min(bx, x0 + w - 1); x++) {
                 int i = (x - x0) + w * (z - z0);
-                if (!excluded[i] && r.inChannel(x, z, scratch)) excluded[i] = true;
+                if ((also == null || also[i]) && excluded[i]) continue;
+                if (r.inChannel(x, z, scratch)) { excluded[i] = true; if (also != null) also[i] = true; }
             }
     }
+
+    /** The lake at the level found over the natural ground, with its shore drawn into the valleys of its slopes
+     * (HydroShore): the same level and seeds over the cut ground in a box COVE_PAD blocks larger (the coves reach out of
+     * the plain lake's box), only the wet channels left out (a dry wash drowned in a cove is lake); the plain mask when
+     * there is nothing to cut or the water would leave that box (a cove through a low divide). */
+    private static Mask shaped(HydroModel m, HydroModel.Group g, Mask plain) {
+        HydroShore shore = HydroShore.build(m, g, plain);
+        if (shore == null) return plain;
+        int x0 = plain.x0 - COVE_PAD, z0 = plain.z0 - COVE_PAD, w = plain.w + 2 * COVE_PAD, h = plain.h + 2 * COVE_PAD;
+        if ((long) w * h > 4L * MAX_COLUMNS) return plain;
+        boolean[] wetOnly = new boolean[w * h];
+        int ni0 = Math.floorDiv(x0, HydroModel.SPACING) - 2, ni1 = Math.floorDiv(x0 + w, HydroModel.SPACING) + 2;
+        int nj0 = Math.floorDiv(z0, HydroModel.SPACING) - 2, nj1 = Math.floorDiv(z0 + h, HydroModel.SPACING) + 2;
+        for (int j = nj0; j <= nj1; j++) for (int i = ni0; i <= ni1; i++) {
+            long n = HydroModel.node(i, j);
+            if (m.channel(n) != 2) continue;
+            HydroReach r = m.reach(n);
+            if (r != null && r.wet) stamp(r, wetOnly, null, x0, z0, w, h);
+        }
+        Mask mask = fill(new Search(new Search(m, x0, z0, w, h), shore), g.interior, plain.level, wetOnly);
+        return mask == FAILED || mask.count < plain.count ? plain : mask;
+    }
+    /** Extra box round a lake for the fill over its cut shore (the coves reach at most about DEPTH_MAX / SLOPE_REF beyond
+     * the plain shore). */
+    static final int COVE_PAD = 64;
 
     /** A fill on its own box (tests). */
     static Mask fill(HydroModel m, long[] interior, int level, boolean[] excluded, int x0, int z0, int w, int h) {
         return fill(new Search(m, x0, z0, w, h), interior, level, excluded);
     }
     /** Watertight fill at a level, or FAILED when the water escapes (box edge or the open sea) or has no seed. The
-     * fill is bounded by its box (at most 4 x MAX_COLUMNS cells, checked by the callers): there is no separate
+     * fill is bounded by its box (at most BOX_MAX cells, checked by the callers): there is no separate
      * column budget, so a large watertight lake is never lowered just to fit a budget (audit 22.11 N-01). */
     static Mask fill(Search s, long[] interior, int level, boolean[] excluded) {
         // Channel columns belong to their rivers (not to the mask) but the water still connects through them: with
@@ -245,10 +309,11 @@ final class HydroLakes {
         int head = 0, tail = 0, count = 0;
         double depthSum = 0, depthMax = 0;
         int deep = 0;
+        boolean cut = s.shore != null;
         for (long k : interior) {
             int a = m.x(k) - x0, b = m.z(k) - z0, i = a + w * b;
-            double t = terrain.at(a, b);
-            if (excluded[i] || t > level) continue;
+            double t = cut ? s.ground(a, b, level) : terrain.at(a, b);
+            if (excluded != null && excluded[i] || t > level) continue;
             if ((seen[i >>> 6] & (1L << (i & 63))) != 0) continue;
             seen[i >>> 6] |= 1L << (i & 63);
             bits[i >>> 6] |= 1L << (i & 63);
@@ -270,10 +335,10 @@ final class HydroLakes {
                 if (na < 0 || nb < 0 || na >= w || nb >= h) return FAILED;
                 int ni = na + w * nb;
                 if ((seen[ni >>> 6] & (1L << (ni & 63))) != 0) continue;
-                double t = terrain.at(na, nb);
+                double t = cut ? s.ground(na, nb, level) : terrain.at(na, nb);
                 if (t > level) continue;
                 seen[ni >>> 6] |= 1L << (ni & 63);
-                if (!excluded[ni]) {
+                if (excluded == null || !excluded[ni]) {
                     bits[ni >>> 6] |= 1L << (ni & 63);
                     count++;
                     double dep = level + 0.5 - t; depthSum += dep; depthMax = Math.max(depthMax, dep); if (dep >= 1.5) deep++;
@@ -282,7 +347,7 @@ final class HydroLakes {
                 qa[tail] = na; qb[tail] = nb; tail++;
             }
         }
-        return new Mask(x0, z0, w, h, level, bits, count, depthMax, depthSum / count, deep);
+        return new Mask(x0, z0, w, h, level, bits, count, depthMax, depthSum / count, deep, s.shore);
     }
 
     /** Smallest wave (queued columns) and smallest set of missing corners worth handing to other cores. */

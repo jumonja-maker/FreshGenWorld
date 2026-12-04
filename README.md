@@ -16,11 +16,21 @@ A world-generation mod for **Minecraft Java 26.3** (Fabric). It reshapes terrain
 2. Download `FreshGenerator-Fabric-26.3-<version>.jar` from the [latest release](https://github.com/jumonja-maker/FreshGenWorld/releases/latest) and put it into the `mods` folder.
 3. Create a new world with the normal **Default** world type: FreshGenerator replaces it, no extra option to pick.
 
-Existing chunks are never rebuilt; new terrain appears only in new chunks. **Start a new world for 0.9.5:** heights, mountains, snow lands, oceans, coasts, volcanoes, craters and rifts changed since 0.9.4, so continuing an older world leaves seams where old and new chunks meet. The mod is in beta: back up your worlds.
+Existing chunks are never rebuilt; new terrain appears only in new chunks. **Start a new world for 0.9.6:** caves, mountains, biomes, coasts, rifts and water changed since 0.9.5, so continuing an older world leaves seams where old and new chunks meet. The mod is in beta: back up your worlds.
 
 **Compatibility notes.** FreshGenerator replaces the `minecraft:normal` (Default) world preset. In its own world it switches off all cave carvers (including carvers added by other mods) and uses its own sets of shipwrecks, ocean ruins and monuments. Since 0.9.4 it also uses its own village and pillager outpost sets (`freshgenerator:villages`, `freshgenerator:pillager_outposts`, built from the vanilla lists): mods or datapacks that change the vanilla `minecraft:villages` or `minecraft:pillager_outposts` sets have no effect in a FreshGenerator world. Surface structures of other mods are not checked against its rivers and lakes. Its mixins wrap parts of chunk generation (`NoiseChunk`, `NoiseBasedChunkGenerator`, `ChunkGenerator`, `ServerLevel`, `FeaturePlacer`); mods that rewrite the same code (for example C2ME) and Distant Horizons have not been tested with it.
 
-### What's new in 0.9.5 (beta)
+### What's new in 0.9.6 (beta)
+- **Living caves:** caves are dry at noise stage and get water only where it belongs: lakes in hollows held by the rock, drips under rivers and lakes, underground rivers with falls. Ordinary caves are dressed by climate and place (dripstone, roots and vines under forests, lichen and soil near entrances); hot depths have basalt and blackstone walls with magma veins. Cave biomes have their own halls: azalea gardens, ice halls with columns and frozen falls, dripstone cathedrals, a deep dark that climbs the walls, lava tubes. No more "pools" hanging out of cave walls.
+- **Underground and ocean:** big underground lakes across chunk borders, karst sinkholes and springs where underground rivers come out, submarine canyons, guyots and sea caves, ores by geology.
+- **Mountains by climate:** dry ranges have a steep front, a gentle pediment and gullies; humid tropical ones sharp ridges and V-valleys; glacial ones troughs, cirques with small lakes and arêtes; valleys branch down the slopes instead of a comb. Long ranges with higher saddles, and no flat tables cut by the top of the world.
+- **Seven transitional biomes from vanilla blocks:** volcanic field, cold steppe, semi-desert, salt flat, arid highlands, páramo and cloud forest, each with a real ground profile in depth.
+- **Logical biome neighbours:** birch forest → oak forest → sparse jungle → jungle instead of jungle against birches; mangroves only by the sea; no swamps against snow; no windswept savanna or flowering meadows in cold zones; volcanic fields not in deserts; small biome islands inside another biome are gone; no beach sand or stony shore far from the sea.
+- **Water and landforms:** big waterfalls on wide rivers, ragged lake shores, three kinds of rifts (gorges, grabens, fissures), icebergs in drifts and four sizes, fewer odd lakes in savannas.
+- **Villages, roads and bridges:** roads avoid sinkholes and fissures, stone bridges, more natural paths; a village plan lost to a failure no longer leaves a road decision behind.
+- **Stability and speed:** many fixes from independent audits; generation speed is about the same as 0.9.5.
+
+### In 0.9.5
 - **Land heights:** the general land floor is lower and mountains and ranges a little higher, so meadows no longer sit up near the clouds and snow caps stand on real mountains, not on hills. Ranges stay continuous instead of breaking into single peaks.
 - **Snow lands:** the frozen belt has mountains, ranges and a wide spread of heights again instead of a flat plain, with a drier frozen core. **Ice spikes** are taller (9-17 blocks, rare giants on a pillar), and giant spikes stand on their pillar down to the ground instead of hanging in the air. No snow layers are left on ice along chunk borders, and springs no longer pour out of ice spikes.
 - **Deep ocean and coasts:** the open ocean is deep (an abyssal floor far below the old shallow shelf); ocean monuments sit on the real sea floor. Stony shores no longer line flat plains, and no small "oceans" are trapped inland as ponds.
@@ -77,7 +87,7 @@ Existing chunks are never rebuilt; new terrain appears only in new chunks. **Sta
 
 ### How the generator works
 
-Everything is built from Minecraft's own density functions, noise and material rules, compiled into a datapack at build time. Runtime hooks handle forests, glaciers, the drainage model of rivers and lakes (it decides where water stands when chunks generate; the game's own fluid rules then run unchanged) and village roads. The mod adds no new biomes or blocks. Native biome selection, structures, aquifers and fluids stay in charge.
+Everything is built from Minecraft's own density functions, noise and material rules, compiled into a datapack at build time. Runtime hooks handle forests, glaciers, the drainage model of rivers and lakes (it decides where water stands when chunks generate; the game's own fluid rules then run unchanged) and village roads. The mod adds no new blocks; its own biomes are three cave biomes (ice caves, lava tubes, magma caves). Native biome selection, structures, aquifers and fluids stay in charge.
 
 **Terrain.** One continuous height envelope replaces the native 3-D surface noise, so there are no floating islands or overhanging slabs. On top of that envelope:
 - regional landforms: massifs, ridges, plateaus with broad foothill aprons, and rare giant mountain provinces that rise on wide flanks instead of sheer walls;
@@ -141,11 +151,21 @@ If a dependency cannot be resolved, add `--init-script scripts/central-fallback.
 2. Скачайте `FreshGenerator-Fabric-26.3-<версия>.jar` из [последнего релиза](https://github.com/jumonja-maker/FreshGenWorld/releases/latest) и положите в папку `mods`.
 3. Создайте новый мир в обычном режиме **«По умолчанию»**: его создаёт FreshGenerator, отдельно выбирать ничего не нужно.
 
-Существующие чанки не перестраиваются: новая генерация появляется только в новых чанках. **Для 0.9.5 создайте новый мир:** с 0.9.4 изменились высоты суши, горы, снежные земли, океан, берега, вулканы, кратеры и расщелины, и в старом мире на стыке старых и новых чанков останутся швы. Мод в стадии beta, делайте резервные копии миров.
+Существующие чанки не перестраиваются: новая генерация появляется только в новых чанках. **Для 0.9.6 создайте новый мир:** с 0.9.5 изменились пещеры, горы, биомы, берега, расщелины и вода, и в старом мире на стыке старых и новых чанков останутся швы. Мод в стадии beta, делайте резервные копии миров.
 
 **Совместимость.** FreshGenerator заменяет набор мира `minecraft:normal` («По умолчанию»). В своём мире он выключает все карверы пещер (в том числе добавленные другими модами) и использует свои наборы кораблекрушений, подводных руин и монументов. С 0.9.4 он использует и свои наборы деревень и аванпостов разбойников (`freshgenerator:villages`, `freshgenerator:pillager_outposts`, собраны из ванильных списков): моды и датапаки, которые меняют ванильные наборы `minecraft:villages` или `minecraft:pillager_outposts`, в мире FreshGenerator не действуют. Наземные постройки других модов с его реками и озёрами не сверяются. Его миксины оборачивают части генерации чанков (`NoiseChunk`, `NoiseBasedChunkGenerator`, `ChunkGenerator`, `ServerLevel`, `FeaturePlacer`); моды, которые переписывают тот же код (например, C2ME), и Distant Horizons вместе с ним не проверялись.
 
-### Что нового в 0.9.5 (beta)
+### Что нового в 0.9.6 (beta)
+- **Живые пещеры:** пещеры сухие на стадии шума, а вода появляется только где ей место: озёра в ложбинах, которые держит порода, капель под реками и озёрами, подземные реки с водопадами. Обычные пещеры отделаны по климату и месту (натёки, корни и лианы под лесом, лишайник и почва у входов); на горячей глубине — стены из базальта и чернокамня с жилами магмы. У пещерных биомов свои залы: сады азалий, ледяные залы с колоннами и замёрзшими водопадами, капельниковые соборы, глубокая тьма по стенам и сводам, лавовые трубки. Больше нет «бассейнов», торчащих из стен пещер.
+- **Подземный мир и океан:** большие подземные озёра через границы чанков, карстовые поноры и родники на выходах подземных рек, подводные каньоны, гайоты и морские гроты, руды по геологии.
+- **Горы по климатам:** у засушливых хребтов крутой фронт, пологий педимент и овраги; у влажных тропических — острые гребни и V-долины; у ледниковых — троги, кары с маленькими озёрами и арэты; долины ветвятся вниз по склону, а не идут гребёнкой. Длинные хребты с более высокими седловинами, без плоских столов, срезанных верхом мира.
+- **Семь переходных биомов из ванильных блоков:** вулканическое поле, холодная степь, полупустыня, солончак, сухое высокогорье, парамо и облачный лес — у каждого настоящий разрез грунта по глубине.
+- **Логичные соседства биомов:** березняк → дубовый лес → редкие джунгли → джунгли вместо джунглей вплотную к берёзам; мангры только у моря; нет болот у снега; нет ветреной саванны и цветущих лугов в холодных зонах; вулканические поля не в пустынях; мелкие островки биомов внутри другого биома убраны; нет пляжного песка и каменистого берега вдали от моря.
+- **Вода и формы рельефа:** большие водопады на широких реках, изрезанные берега озёр, три вида расщелин (ущелья, грабены, трещины), айсберги скоплениями и четырёх размеров, меньше странных озёр в саваннах.
+- **Деревни, дороги и мосты:** дороги обходят поноры и трещины, каменные мосты, тропы естественнее; потерянный из-за сбоя план деревни больше не оставляет за собой решение о дороге.
+- **Надёжность и скорость:** много исправлений по независимым аудитам; скорость генерации примерно как в 0.9.5.
+
+### В 0.9.5
 - **Высоты суши:** общий пол суши ниже, горы и хребты немного выше: луга больше не стоят под облаками, а снежные шапки лежат на настоящих горах, а не на холмах. Хребты остаются связными и не распадаются на одиночные вершины.
 - **Снежные земли:** в морозном поясе снова горы, хребты и большой разброс высот вместо плоской равнины, с более сухим морозным ядром. **Ледяные шипы** выше (9–17 блоков, редкие гиганты на столбе), и гигантский шип стоит на столбе до самой земли, а не висит в воздухе. На льду у границ чанков не остаётся слоёв снега, из ледяных шипов не льются родники.
 - **Глубокий океан и берега:** открытый океан глубокий (абиссальное дно далеко ниже прежней мелкой полки), океанские монументы стоят на настоящем дне. Каменистые берега больше не тянутся вдоль равнин, внутри суши нет запертых «океанов»-прудов.

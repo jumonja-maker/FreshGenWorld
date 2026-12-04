@@ -36,16 +36,29 @@ public final class OceanEnvironment {
         // made it read 0 water, and 0 used to pass the filter unchecked.
         int top = at.getY();
         // The real water column above the floor, wherever its surface is (0.9.1 audit E1:
-        // depth from the sea level misjudged rivers, lakes and swamps above or below it).
+        // depth from the sea level misjudged rivers, lakes and swamps above or below it). The scan stops where the light
+        // of the community is gone (code audit 01.12, 06 2.9: on the abyssal floor every candidate read 64 blocks of
+        // water in the sequential decoration stage, for a suitability of 0 from 18-34 blocks down).
+        int zero = (int) Math.ceil(zero(community));
         int depth = 0;
         var cursor = new BlockPos.MutableBlockPos(x, top, z);
-        while (depth < 64 && level.getFluidState(cursor).is(FluidTags.WATER)) { depth++; cursor.move(0, 1, 0); }
+        while (depth < zero && level.getFluidState(cursor).is(FluidTags.WATER)) { depth++; cursor.move(0, 1, 0); }
         // No water at the candidate: a sea plant cannot grow there (the native feature would fail too).
         if (depth <= 0) return false;
+        // As deep as the light limit or deeper: no community (suitability 0), as before.
+        if (depth >= zero) return false;
         var ground = ground(level.getBlockState(new BlockPos(x, top - 1, z)));
         double patch = EcotoneModel.noise(seed ^ 0x6B3E1F5AL, x / 56.0, z / 56.0);
         double keep = OceanEcology.suitability(community, depth, ground, patch);
         return OceanEcology.roll(seed, x, z, community.ordinal() + 17) < keep;
+    }
+    /** Water depth where a community is gone (OceanEcology: suitability 0 from here down). */
+    static double zero(OceanEcology.Community community) {
+        // Comparisons, not an enum switch: a switch adds a synthetic switch-map class to the JAR.
+        if (community == OceanEcology.Community.SEAGRASS) return OceanEcology.SEAGRASS_ZERO;
+        if (community == OceanEcology.Community.KELP) return OceanEcology.KELP_ZERO;
+        if (community == OceanEcology.Community.REEF) return OceanEcology.REEF_ZERO;
+        return 64;
     }
     private static OceanEcology.Ground ground(BlockState s) {
         if (s.is(Blocks.SAND) || s.is(Blocks.GRAVEL) || s.is(Blocks.RED_SAND)) return OceanEcology.Ground.SEDIMENT;

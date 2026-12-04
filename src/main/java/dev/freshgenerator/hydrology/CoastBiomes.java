@@ -32,6 +32,8 @@ public final class CoastBiomes {
     /** Flat lowland: ground at most FLAT_TOP, relief over +-FLAT_STEP blocks at most FLAT_RELIEF above the sea. */
     static final double FLAT_TOP = 70, FLAT_RELIEF = 4;
     static final int FLAT_STEP = 8;
+    /** Highest ground (before the rivers) a beach biome keeps: beaches lie at the sea, a few blocks over it. */
+    static final double BEACH_TOP = 78;
     private static final long INLAND = Climate.quantizeCoord(0.05f), SOFT_EROSION = Climate.quantizeCoord(-0.2f);
     private static final int[][] DIRS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
 
@@ -52,7 +54,7 @@ public final class CoastBiomes {
     /** Only answers SeaReach already knows (the level's fallback resolver runs on the server thread). */
     private final boolean knownOnly;
 
-    private CoastBiomes(MultiNoiseBiomeSource source, RandomState state, NoiseGeneratorSettings settings, BaseTerrain terrain, boolean knownOnly) {
+    private CoastBiomes(MultiNoiseBiomeSource source, RandomState state, BaseTerrain terrain, boolean knownOnly) {
         this.source = source; this.state = state; this.terrain = terrain; this.knownOnly = knownOnly;
         this.sea = SeaReach.of(state, terrain);
         java.util.Arrays.fill(keys, Long.MIN_VALUE);
@@ -65,7 +67,7 @@ public final class CoastBiomes {
     /** knownOnly: the fallback resolver of the level (server thread) - no exploration, no flatness sampling there. */
     public static CoastBiomes of(RandomState state, NoiseGeneratorSettings settings, BiomeSource source, HydroField field, boolean knownOnly) {
         if (!(source instanceof MultiNoiseBiomeSource multi) || field == null) return null;
-        return new CoastBiomes(multi, state, settings, field.model().terrain(), knownOnly);
+        return new CoastBiomes(multi, state, field.model().terrain(), knownOnly);
     }
 
     static boolean coastal(Holder<Biome> b) {
@@ -80,7 +82,16 @@ public final class CoastBiomes {
     public Holder<Biome> on(Holder<Biome> biome, int qx, int qy, int qz, double base) {
         if (!coastal(biome)) return biome;
         int x = (qx << 2) + 2, z = (qz << 2) + 2, slot = slot(qx, qz, x, z);
-        if (open[slot] == 0) {
+        // A beach high over the sea is no beach: the climate of the coast band over ground a volcano, a crater rim or a
+        // range raised (audit 03.12: sand on a dry volcano slope at Y146, a caldera at Y131, tuff under a beach biome at
+        // Y99, the nearest water 245-395 blocks away). Stony shores keep their rock (cliffs).
+        // Nor is a beach with no sea-level water within two cells (SeaReach.NO_WATER): sand far inland under a forest
+        // (user screenshots 04.12, seed 3826903492542346437 X-1250 Z-262, the sea 150-250 blocks away).
+        // So is a stony shore with no sea water near: the native coast band over the low shore of a lake of the drainage
+        // model (seed 8675309 X2250 Z-2040, a lake at Y71 on ground Y65) left stony shore and its flat-lowland beach in a
+        // jungle 400 blocks from the sea (subagent audit of 2a4fb38a).
+        if (open[slot] == SeaReach.POCKET || open[slot] == SeaReach.NO_WATER && (biome.is(BiomeTags.IS_BEACH) || stony(biome))
+                || base > BEACH_TOP && biome.is(BiomeTags.IS_BEACH)) {
             if (land[slot] == null) {
                 Climate.TargetPoint t = surface(qx, qz, base);
                 Holder<Biome> l = source.getNoiseBiome(new Climate.TargetPoint(t.temperature(), t.humidity(),
@@ -115,10 +126,13 @@ public final class CoastBiomes {
         int slot = (qx & 3) | (qz & 3) << 2;
         if (keys[slot] != key) {
             keys[slot] = key;
-            int k = knownOnly ? sea.known(x, z) : (openSea(x, z) ? 1 : 0);
+            int k = knownOnly ? sea.known(x, z) : sea.reach(x, z);
             open[slot] = (byte) (k < 0 ? 1 : k);   // unknown: as the sea (the source biome stays)
             flat[slot] = -1;
             land[slot] = null; beach[slot] = null;
+            // Not yet known: answered as the sea now, asked again next time - a cached "unknown" stayed the sea for good
+            // after SeaReach had found the pocket (audit 03.12, CODE-02).
+            if (k < 0) { keys[slot] = Long.MIN_VALUE; return slot; }
         }
         return slot;
     }

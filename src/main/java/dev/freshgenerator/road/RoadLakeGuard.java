@@ -42,8 +42,53 @@ public final class RoadLakeGuard {
     public static boolean opensToSky(WorldGenLevel level, ChunkGenerator generator, BlockPos at) {
         if (!(generator instanceof NoiseBasedChunkGenerator noise) || !noise.generatorSettings().is(WORLD)) return false;
         int top = at.getY() + 3;
-        for (int dz = -8; dz <= 7; dz += 5) for (int dx = -8; dx <= 7; dx += 5)
-            if (level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG, at.getX() + dx, at.getZ() + dz) <= top + 2) return true;
+        // The ground of the drainage model, not the height maps of the chunks round the lake (code audit 01.12 M-5: a
+        // neighbour decorated first counted its trees as ground, and the lake stayed where the ground was low).
+        HydroField field = HydrologyDensity.field(level.getLevel().getChunkSource().randomState(), noise.generatorSettings().value());
+        HydroField.Column c = field == null ? null : new HydroField.Column();
+        for (int dz = -8; dz <= 7; dz += 5) for (int dx = -8; dx <= 7; dx += 5) {
+            int x = at.getX() + dx, z = at.getZ() + dz;
+            double surface;
+            if (c != null) { field.column(x, z, c); surface = Math.ceil(c.terrain); }
+            else surface = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG, x, z);
+            if (surface <= top + 2) return true;
+        }
+        return false;
+    }
+
+    /** Whether a native lava lake or lava spring at a block would lie in the lush caves of the current world: the garden
+     * halls and the rock round them hold water and a forest (CaveHalls), and the native lava pools and falls of the
+     * lush caves stood in them (audit 01.12, seed 2718281828: four lava pools of 16-127 blocks in lush pockets at Y22-28)
+     * - lava among the azaleas would also set the forest on fire. */
+    public static boolean inLush(WorldGenLevel level, ChunkGenerator generator, BlockPos at) {
+        if (!(generator instanceof NoiseBasedChunkGenerator noise) || !noise.generatorSettings().is(WORLD)) return false;
+        if (level.getBiome(at).is(net.minecraft.world.level.biome.Biomes.LUSH_CAVES)) return true;
+        // A lake reaches 8 blocks round its origin: none whose box comes into a garden hall either (its edge opened into
+        // the hall from beyond the lush rock, review 01.12).
+        var halls = dev.freshgenerator.landform.CaveHallDensity.model(level.getLevel().getChunkSource().randomState(), noise.generatorSettings().value());
+        if (halls == null) return false;
+        for (var h : halls.all(at.getX(), at.getZ(), 12))
+            if (h.kind == dev.freshgenerator.core.CaveHalls.Kind.GARDEN && h.near(at.getX(), at.getY(), at.getZ(), 12)) return true;
+        return false;
+    }
+
+    /** Whether a native spring would open where it must not: a lava spring in the lush caves (inLush), a water spring in a
+     * garden hall or in the shaft of a skylight (a dozen springs in the walls and domes of a hall flooded its forest floor
+     * with hundreds of blocks of running water, washing away its plants, audit 01.12). The placed feature decides (its
+     * feature, spring_lava_overworld, is not named as the placement is: review 01.12). */
+    public static boolean springOff(WorldGenLevel level, ChunkGenerator generator, net.minecraft.world.level.levelgen.placement.PlacedFeature placed, BlockPos at) {
+        if (!(generator instanceof NoiseBasedChunkGenerator noise) || !noise.generatorSettings().is(WORLD)) return false;
+        String id = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.PLACED_FEATURE).getResourceKey(placed)
+                .map(k -> k.identifier().toString()).orElse("");
+        if (id.equals("minecraft:spring_lava")) return inLush(level, generator, at);
+        if (!id.equals("minecraft:spring_water")) return false;
+        var halls = dev.freshgenerator.landform.CaveHallDensity.model(level.getLevel().getChunkSource().randomState(), noise.generatorSettings().value());
+        if (halls == null) return false;
+        for (var h : halls.all(at.getX(), at.getZ(), dev.freshgenerator.core.CaveHalls.SKY_REACH)) {
+            if (h.kind != dev.freshgenerator.core.CaveHalls.Kind.GARDEN) continue;
+            if (h.near(at.getX(), at.getY(), at.getZ(), 4)) return true;
+            if (h.hasSky() && h.fromSky(at.getX() + 0.5, at.getZ() + 0.5) < dev.freshgenerator.core.CaveHalls.SKY_REACH + 2 && at.getY() > h.floor0) return true;
+        }
         return false;
     }
 
@@ -83,13 +128,43 @@ public final class RoadLakeGuard {
         HydroField.Column c = new HydroField.Column();
         field.column(origin.getX(), origin.getZ(), c);
         if (origin.getY() + 3 < c.terrain - 8) return true; // a buried lake stays under the road
-        RoadNetwork roads = RoadNetwork.of(server, noise, state);
-        if (roads == null) return true;
-        int x0 = origin.getX() - 8 - MARGIN, x1 = origin.getX() + 7 + MARGIN, z0 = origin.getZ() - 8 - MARGIN, z1 = origin.getZ() + 7 + MARGIN;
-        for (int cx = x0 >> 4; cx <= x1 >> 4; cx++)
-            for (int cz = z0 >> 4; cz <= z1 >> 4; cz++)
-                for (RoadNetwork.Road road : roads.roadsAt(state, field, cx, cz))
-                    if (road.line().crosses(x0, z0, x1, z1)) return false;
-        return true;
+        return !nearRoad(server, noise, state, field, origin.getX() - 8 - MARGIN, origin.getZ() - 8 - MARGIN, origin.getX() + 7 + MARGIN, origin.getZ() + 7 + MARGIN);
     }
+
+    /** Whether a road's line or bridge reaches into a block box. A failure of the planner here counts as no road (code
+     * audit 01.12 M-6: an error of its pool came out of the lake step as a crash of feature placement; VillageRoads skips
+     * the chunk's roads the same way). */
+    static boolean nearRoad(ServerLevel server, NoiseBasedChunkGenerator noise, RandomState state, HydroField field, int x0, int z0, int x1, int z1) {
+        RoadNetwork roads = RoadNetwork.of(server, noise, state);
+        if (roads == null) return false;
+        try {
+            for (int cx = x0 >> 4; cx <= x1 >> 4; cx++)
+                for (int cz = z0 >> 4; cz <= z1 >> 4; cz++)
+                    for (RoadNetwork.Road road : roads.roadsAt(state, field, cx, cz))
+                        if (road.line().crosses(x0, z0, x1, z1)) return true;
+        } catch (RuntimeException e) {
+            dev.freshgenerator.core.Diagnostics.warnOnce("road-guard", "FreshGenerator: village roads unknown beside a lake or an ice spike (" + e + ")");
+        }
+        return false;
+    }
+
+    /** Ice spikes and ice patches keep off the roads and bridges of the current world (audit 01.12, seed 1341870483470475
+     * X-7485 Z3712-3721: spikes of the same generation step stood on both ends of a boardwalk, three blocks up from its
+     * deck; on a path they broke it off). The feature is not placed where its reach round its origin comes onto a road's
+     * line or bridge - the road walked round the spikes. Roads are pure functions of the seed: the same answer in any
+     * generation order. */
+    public static boolean iceSpikeOff(WorldGenLevel level, ChunkGenerator generator, net.minecraft.world.level.levelgen.placement.PlacedFeature placed, BlockPos at) {
+        if (!(level instanceof WorldGenRegion region) || !(generator instanceof NoiseBasedChunkGenerator noise) || !noise.generatorSettings().is(WORLD)) return false;
+        String id = placed.feature().unwrapKey().map(k -> k.identifier().toString()).orElse("");
+        int r = id.equals("minecraft:ice_spike") ? SPIKE_REACH : id.equals("minecraft:ice_patch") ? PATCH_REACH : 0;
+        if (r == 0) return false;
+        ServerLevel server = region.getLevel();
+        if (!server.structureManager().shouldGenerateStructures()) return false;
+        RandomState state = server.getChunkSource().randomState();
+        HydroField field = HydrologyDensity.field(state, noise.generatorSettings().value());
+        if (field == null) return false;
+        return nearRoad(server, noise, state, field, at.getX() - r, at.getZ() - r, at.getX() + r, at.getZ() + r);
+    }
+    /** Reach of an ice spike round its origin (its widest body, 5 blocks, and a margin) and of an ice patch (a disk). */
+    static final int SPIKE_REACH = 7, PATCH_REACH = 4;
 }

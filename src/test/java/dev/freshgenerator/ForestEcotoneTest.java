@@ -119,4 +119,22 @@ class ForestEcotoneTest {
         assertFalse(ForestEcotone.mayBorrowPalette(forest.biome(),pale.biome()));
         assertTrue(ForestEcotone.mayBorrowPalette(pale.biome(),pale.biome()));
     }
+    @Test void broadleafForestAndJungleShareACanopyInTheWarmLowland(){
+        // Code audit 01.12 (06 2.4): forest and jungle are neighbours in the warm column of the biome table; each saw the
+        // other as treeless and both sides of every border thinned. Compatible in the warm lowland, never in the cold.
+        var warm=new ForestEcology.Site(90,63,.1,0,.40,.30,0,.5);
+        assertEquals(1,ForestEcotone.compatibility("minecraft:forest","minecraft:jungle",warm),1e-9);
+        assertEquals(1,ForestEcotone.compatibility("minecraft:bamboo_jungle","minecraft:birch_forest",warm),1e-9);
+        var cold=new ForestEcology.Site(90,63,.1,0,-.20,.30,0,.5);
+        assertEquals(0,ForestEcotone.compatibility("minecraft:forest","minecraft:jungle",cold),1e-9,"no tropical palette in the cold");
+        var high=new ForestEcology.Site(230,63,.1,0,.40,.30,0,.5);
+        assertEquals(0,ForestEcotone.compatibility("minecraft:forest","minecraft:jungle",high),1e-9,"not in the montane belt");
+        double previous=-1;
+        for(double t=-.5;t<=.6;t+=.0005){
+            double c=ForestEcotone.compatibility("minecraft:forest","minecraft:jungle",new ForestEcology.Site(90,63,.1,0,t,.30,0,.5));
+            assertTrue(c>=previous-1e-12&&c>=0&&c<=1,"continuous ramp at "+t);previous=c;
+        }
+        // Conifers and the jungle stay apart (CONIFER and TROPICAL have no shared niche).
+        assertEquals(0,ForestEcotone.compatibility("minecraft:taiga","minecraft:jungle",warm),1e-9);
+    }
 }

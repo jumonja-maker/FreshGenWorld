@@ -58,6 +58,13 @@ public final class ForestEcotone {
         if((af==ForestEcology.Family.DRY_WOODLAND&&bf==ForestEcology.Family.TROPICAL)
             ||(bf==ForestEcology.Family.DRY_WOODLAND&&af==ForestEcology.Family.TROPICAL))
             return above(t,0,CLIMATE_RAMP)*above(m,-.45,CLIMATE_RAMP)*below(m,.35,CLIMATE_RAMP)*below(h,200,HEIGHT_RAMP);
+        // Code audit 01.12 (06 2.4): broadleaf forest and jungle are neighbours in the warm column of the table (forest at
+        // humidity 2, jungle at 3-4); with no rule each saw the other as treeless and both sides thinned to about half
+        // over ~48 blocks. Subtropical and tropical forest meet under a closed canopy: compatible in the warm climate
+        // (never in the cold - no tropical palette there) and below the montane height.
+        if((af==ForestEcology.Family.TEMPERATE&&bf==ForestEcology.Family.TROPICAL)
+            ||(bf==ForestEcology.Family.TEMPERATE&&af==ForestEcology.Family.TROPICAL))
+            return above(t,.15,CLIMATE_RAMP)*below(h,200,HEIGHT_RAMP);
         return 0;
     }
     /** Width of the compatibility ramps in climate units and in blocks of height. */

@@ -13,12 +13,15 @@ import java.util.*;
  * summit field and a slow size field so that peaks and whole massifs differ in height.
  * Only the land mask is raised; coasts and oceans stay. Outside the cold cores the branch is
  * not evaluated (range_choice).
- * <p>Altitude belts (all mountains; lower in cold regions): the native table picked mountain biomes from the erosion
- * and weirdness slices, independent of the real height, so peaks could stand at the height of
- * the surrounding forest and a high massif could stay "snowy plains". There the lookup axes
- * (only the classifier, never the terrain) follow height: from BELT_SLOPE the erosion falls into
- * the slope rows and weirdness into the peak band, from BELT_PEAK the erosion reaches the peak
- * rows (frozen or jagged peaks by the sign of weirdness, snowy slopes or grove below them). */
+ * <p>Altitude belts (all mountains; user request 01.12 after the audit of 9d73e920): the native table picks mountain
+ * biomes from the erosion and weirdness slices, independent of the real height, and its own vertical order puts the
+ * meadow (plateau rows) under the grove (slope rows) - a treeless belt under a forest. The lookup axes (only the
+ * classifier, never the terrain) now follow the natural altitude zonation along height contours that rise with the
+ * zone temperature ({@link #BELT_OFFSET}): montane forest from {@link #BELT_MONTANE} (middle rows, or the plateau rows
+ * that hold forest), in cold columns (lookup T &lt; {@link #T_COLD}) a snowy conifer belt (grove) from
+ * {@link #BELT_SLOPE}, the treeline at {@link #BELT_TREE}, above it the alpine belt - meadow where the lookup column is
+ * temperate, snowy slopes where it is cold, bare stony peaks where it is warm - and the nival belt (peak rows) from
+ * {@link #BELT_PEAK}. */
 public final class SnowMassifCompiler {
     public static final String P = CoherentSurfaceCompiler.PREFIX, L = P + "landscape/", M = L + "massif/";
     /** Zone temperature where the massif starts (just inside the snow line) and where it is full. */
@@ -28,32 +31,56 @@ public final class SnowMassifCompiler {
     /** Share of the massif that is a regional highland base; the rest follows the crests. */
     public static final double BASE = .30;
     public static final int PEAK_OCTAVE = -7, SIZE_OCTAVE = -9;
-    /** Altitude belts: zone temperature band where they act, and the heights of the slope and peak rows. */
-    public static final double BELT_T_FULL = -.62, BELT_T_OUT = -.48, BELT_COLD_SHIFT = 25;
-    /** Belt contours (belt height = H + BELT_COLD_SHIFT x coldness): temperate mountains get slopes
-     * from Y168 and peaks from Y212, cold regions from Y143 and Y187; each switch takes +-BELT_EDGE of height. */
-    public static final double BELT_SLOPE = 168, BELT_PEAK = 212, BELT_EDGE = .5;
-    /** High ground: from HIGH_IN to HIGH_FULL blocks of belt height the cap and the weirdness push act at any weirdness
-     * (audit 26.11 Opus N-3: plains and forest up to Y235 under an icy summit - 23% of the land above Y180, 31.5% on
-     * volcano flanks - wherever |W| < 0.3 kept the native rows). The valley-band guard dates from the river slice of the
-     * biome table, which the drainage model replaced (22.11). */
-    public static final double HIGH_IN = BELT_SLOPE + 8, HIGH_FULL = BELT_SLOPE + 22;
-    /** Erosion floor below the slope contour (just above the slope row, native -0.375) and the
-     * |weirdness| over which it fades in (valley band |W| &lt; 0.05 untouched). */
+    /** Altitude belts: contours of the belt height, the surface height (coherent/height) plus the zone offset
+     * {@link #BELT_OFFSET} (in temperate zones the belt height is the surface height). Montane forest from the surface
+     * height BELT_MONTANE (no meadow or cherry plateau rows below the treeline); in cold lookup columns a snowy conifer
+     * belt (grove) from BELT_SLOPE; the treeline BELT_TREE; the nival peak rows from BELT_PEAK. Each switch is a
+     * contour: one height, one belt, for any erosion and weirdness. */
+    public static final double BELT_MONTANE = 110, BELT_SLOPE = 168, BELT_TREE = 194, BELT_PEAK = 212;
+    /** Offset of the belt height over the zone temperature {zone T, blocks, derivative}: cold regions 25 blocks lower (as
+     * since 0.9.1), and the treeline and the snow line climb with warmth: 15 blocks higher at zone T 0.15, 25 from 0.35
+     * on (in nature the treeline climbs from ~1 km in boreal to ~2 km in temperate and 3.5-4 km in tropical mountains;
+     * the forest model's own treeline, ForestEcology.altitude, gives 205-221 for broadleaf and dry woodland at T 0.15-0.55).
+     * Monotonic (Fritsch-Carlson on each piece). Replaces the warm peak shift of 0.9.1 R7/R8, which lowered
+     * the peak contour of warm mountains by 55 blocks: bare stony_peaks from Y157 and snowy peaks from ~Y170 under a
+     * temperate treeline of Y212 (audit 9d73e920: the treeline of warm mountains lay below the temperate one). */
+    public static final double[][] BELT_OFFSET = {{-.62, 25, 0}, {-.48, 0, 0}, {-.15, 0, 0}, {.15, -15, -50}, {.35, -25, 0}};
+    /** Columns of the native table on the lookup temperature: cold (snowy slopes and grove in the slope rows, snow on the
+     * conifer belt) below T_COLD, temperate up to T_WARM (meadow and cherry in the plateau rows), warm from T_WARM
+     * (plateau woodland, stony_peaks). */
+    public static final double T_COLD = -.15, T_WARM = .2, T_HOT = .55;
+    /** Row targets on the lookup erosion: the peak rows, the slope rows, the plateau rows (far and mid inland with |W| in
+     * the high band) and the middle rows (forest, taiga, birch, dark forest by humidity; clear of the windswept and
+     * swamp rows above 0.45). */
+    public static final double E_PEAK = -.9, E_SLOPE = -.6, E_PLATEAU = -.3, E_MIDDLE_LO = .06, E_MIDDLE_HI = .44;
+    /** Humidity cap of the alpine belt (the dry columns of the table, below -0.1): meadow in the plateau rows of both
+     * the cold and the temperate column, snowy slopes (not grove) in the slope rows. Cap of the forest column (0.1) for
+     * the montane forest below the snow line where the dither of the lowland borders puts a point into the cold column. */
+    public static final double M_ALPINE = -.12, M_FOREST = .09;
+    /** Upper edge of the dry humidity columns of the table (the forest column starts here). */
+    public static final double M_DRY = -.1;
+    /** Montane humidity (temperate and cold lookup columns, from BELT_MONTANE to the treeline): mountains are wetter than
+     * the plain below (orographic rain). A dry lookup humidity rises by M_RAIN, up to the forest column of the table
+     * (M_MONTANE, as the highland band of 0.9.1 R4): the moderately dry montane belt is forest, not the open plains or
+     * the snowy slopes of the dry columns; the driest keeps its open land (plains, dappled forest, cherry grove).
+     * The frozen column (polar) and the warm one (savanna, woodland) keep their humidity. */
+    public static final double M_MONTANE = -.05, M_RAIN = .2, T_FROZEN = -.45;
+    /** Contours as ecotones, not ruled lines (user request 26.11): the snowy conifer belt, the treeline and the nival line
+     * move by ROUGH_K blocks per unit of a two-octave noise (TREELINE_OCTAVE: 64 and 32 blocks; about +-5 blocks) - tongues
+     * of forest up the hollows, alpine patches down the spurs. The noise is read only within ROUGH_BAND blocks of these
+     * contours (ROUGH_BAND above ROUGH_K times the largest noise, so the belts agree at the band edges). */
+    public static final double ROUGH_K = 8, ROUGH_BAND = 10;
+    public static final int TREELINE_OCTAVE = -6;
+    /** Erosion floor below the montane belt (just above the slope row, native -0.375) and the |weirdness| over which it
+     * fades in (valley band |W| &lt; 0.05 untouched there). */
     public static final double FLOOR_E = -.37, W_FLOOR_IN = .05, W_FLOOR_FULL = .0502;
-    /** Erosion floor in the slope belt: just above the peak rows (native -0.78). */
-    public static final double SLOPE_FLOOR_E = -.77;
-    /** Warm mountains: peak contour lowered by WARM_PEAK_SHIFT, fading in over zone T WARM_T_IN..WARM_T_FULL.
-     * Zone 0.32 still has lookup T 0.22 at Y157 (altitude cooling 0.10 there), the native stony_peaks
-     * column; higher summits cool into the jagged/frozen columns, so warm ranges carry snowy peaks above rock. */
-    public static final double WARM_PEAK_SHIFT = 55, WARM_T_IN = .29, WARM_T_FULL = .32;
-    /** |weirdness| of the native "high" band (slopes, PV about 0.44) and of the peak band (PV 1). */
+    /** |weirdness| of the native "high" band (slopes and plateaus, PV about 0.44) and of the peak band (PV 1). */
     public static final double W_HIGH = .48, W_PEAK = 2 / 3.0;
     public static final String SETTINGS = SurfaceOnlyCompiler.SETTINGS, CL = L + "climate/";
     /** Lookup lerps that share the surface/deep weight. */
     public static final List<String> LOOKUP_LERPS = List.of(P + "regions/biome_temperature", P + "regions/biome_vegetation", CL + "biome_continents");
     public static final Set<String> REPLACED = Set.of(path(L + "uplift"), SETTINGS, path(P + "regions/biome_temperature"),
-            path(P + "regions/biome_vegetation"), path(CL + "biome_continents"));
+            path(P + "regions/biome_vegetation"), path(CL + "biome_continents"), path(CL + "frozen_moisture"));
     private static final Gson G = new Gson();
     private SnowMassifCompiler() { }
 
@@ -62,7 +89,7 @@ public final class SnowMassifCompiler {
         if (staged.containsKey(path(M + "massif"))) throw new IllegalStateException("Snow massif layer already present");
         JsonObject uplift = Objects.requireNonNull(staged.get(path(L + "uplift")), "Missing uplift").getAsJsonObject();
         if (!"minecraft:cache".equals(uplift.get("type").getAsString())) throw new IllegalStateException("Unexpected uplift");
-        noise(staged, "massif_peaks", PEAK_OCTAVE, 2); noise(staged, "massif_size", SIZE_OCTAVE, 1);
+        noise(staged, "massif_peaks", PEAK_OCTAVE, 2); noise(staged, "massif_size", SIZE_OCTAVE, 1); noise(staged, "massif_treeline", TREELINE_OCTAVE, 2);
         String zone = L + "climate/zone_temperature", ridges = P + "ridges_folded";
         // 0 at the edge, 1 in the cold core (cubic, zero slope at both ends).
         node(staged, "interior", cache(spline(zone, new double[][]{{T_CORE, 1, 0}, {T_EDGE, 0, 0}})));
@@ -76,60 +103,88 @@ public final class SnowMassifCompiler {
         node(staged, "massif", cache(obj("type", "minecraft:range_choice", "input", zone, "min_inclusive", -2.0, "max_exclusive", T_EDGE,
                 "when_in_range", body, "when_out_of_range", 0.0)));
         staged.put(path(L + "uplift"), cache(add(uplift.get("input").deepCopy(), mul(HEIGHT, M + "massif"))));
-        // Altitude belts on the lookup axes for all mountains. Belt height = H + BELT_COLD_SHIFT x
-        // coldness, so the belts sit lower in cold regions. Below the slope belt the erosion is
-        // kept above the slope and peak rows (no frozen peaks or snowy slopes at the height of the
-        // surrounding forest); above it the erosion falls into the slope rows and, on the summits,
-        // the peak rows, while weirdness moves to the high band and then the peak band.
+        // Altitude belts on the lookup axes (only the classifier, never the terrain). Belt height = H + offset(zone T):
+        // lower in cold regions, higher in warm ones. The rows follow height contours and the column of the lookup
+        // temperature, which already holds the altitude cooling: a column only gets colder uphill, so the belts never
+        // return downhill.
         JsonObject settings = staged.get(SETTINGS).deepCopy().getAsJsonObject();
         JsonObject router = settings.getAsJsonObject("noise_router");
         String erosion = router.get("erosion").getAsString(), ridgesIn = router.get("ridges").getAsString();
-        node(staged, "belt_cold", cache(spline(zone, new double[][]{{BELT_T_FULL, 1, 0}, {BELT_T_OUT, 0, 0}})));
-        node(staged, "belt_height", cache(add(P + "coherent/height", mul(BELT_COLD_SHIFT, M + "belt_cold"))));
-        String bh = M + "belt_height";
-        // Warm mountains (stony_peaks and plateaus, no snow) have no snow line; their peak contour sits
-        // WARM_PEAK_SHIFT lower (stony_peaks from about Y157, as before the contours). Audit R8 D-01: the
-        // shift reads the zone temperature, not the lookup temperature, which already includes altitude
-        // cooling - a higher surface removed the shift faster than it added height (stony_peaks at H160,
-        // forest at H161). With the zone field the peak height grows one block per block of height.
-        node(staged, "belt_peak_height", cache(add(bh, mul(WARM_PEAK_SHIFT, spline(zone, new double[][]{{WARM_T_IN, 0, 0}, {WARM_T_FULL, 1, 0}})))));
-        String bp = M + "belt_peak_height";
-        // Audit R7 (BIO-02): the belts follow height contours. Up to 0.9.1 R6 the floor and cap ramped over
-        // 15..25 blocks of height and the gate over erosion 0.1..0.2; inside those ramps the native erosion
-        // still chose the row, so jagged_peaks met pale_garden (seed 0, X-6865 Z-5661, Y151) and snowy_slopes
-        // met cherry_grove (X1242 Z1987, Y169) on one height. Now the slope row starts at the BELT_SLOPE
-        // contour and the peak row at BELT_PEAK, each within +-BELT_EDGE of height, for any erosion.
-        // Floor (no slope or peak rows below the slope contour, no peak rows below the peak contour):
-        // from the low weirdness band up. In the
-        // valley band (|W| < 0.05) a raised erosion turns the native valley rows into river (first try:
-        // 27 725 river samples on dry ground above Y70), so the floor starts at the native valley-slice
-        // edge. The low slice beyond it has no river rows; own audit 21.11: a fade over |W| 0.05..0.1
-        // left 3 420 grove/snowy_slopes samples below Y90 on seven seeds.
+        String ts = CL + "surface_temperature";
+        node(staged, "belt_offset", cache(spline(zone, BELT_OFFSET)));
+        node(staged, "belt_height", cache(add(P + "coherent/height", M + "belt_offset")));
+        String bh = M + "belt_height", h = P + "coherent/height";
+        // The belt of a column, 0..4: below the montane belt (surface height below BELT_MONTANE), montane forest, snowy
+        // conifer belt (from BELT_SLOPE; the cold column only), alpine (from the treeline), nival (from BELT_PEAK). The
+        // three upper contours are ecotones (ROUGH_K x noise, read only near them). One node for the erosion, the
+        // weirdness and the humidity: they switch together.
+        node(staged, "belt_rough", cache(add(bh, mul(ROUGH_K, noiseRef("massif_treeline")))));
+        String rough = M + "belt_rough";
+        node(staged, "belt_zone", cache(range(h, -1.0e6, BELT_MONTANE, 0.0, range(bh, -1.0e6, BELT_SLOPE - ROUGH_BAND, 1.0,
+                range(bh, BELT_PEAK + ROUGH_BAND, 1.0e6, 4.0, range(rough, -1.0e6, BELT_SLOPE, 1.0, range(rough, -1.0e6, BELT_TREE, 2.0,
+                        range(rough, -1.0e6, BELT_PEAK, 3.0, 4.0))))))));
+        String belt = M + "belt_zone";
         node(staged, "belt_abs_w", cache(obj("type", "minecraft:abs", "input", ridgesIn)));
-        node(staged, "belt_erosion_floor", cache(add(-1, mul(spline(M + "belt_abs_w", new double[][]{{W_FLOOR_IN, 0, 0}, {W_FLOOR_FULL, 1, 0}}),
-                add(1, obj("type", "minecraft:min", "left", spline(bh, new double[][]{{BELT_SLOPE - BELT_EDGE, FLOOR_E, 0}, {BELT_SLOPE + BELT_EDGE, SLOPE_FLOOR_E, 0}}),
-                        "right", spline(bp, new double[][]{{BELT_PEAK - BELT_EDGE, 1, 0}, {BELT_PEAK + BELT_EDGE, -1, 0}})))))));
-        // Cap (slope rows above the slope contour, peak rows above the peak contour) in the mountain band;
-        // the gate fades it in over |W| 0.3..0.4 (continuous inputs at the guard edge, audit R6).
-        node(staged, "belt_gate", cache(spline(M + "belt_abs_w", new double[][]{{.3, 0, 0}, {.4, 1, 0}})));
-        node(staged, "belt_high", cache(spline(bh, new double[][]{{HIGH_IN, 0, 0}, {HIGH_FULL, 1, 0}})));
-        node(staged, "belt_gate_high", cache(obj("type", "minecraft:max", "left", M + "belt_gate", "right", M + "belt_high")));
-        node(staged, "belt_erosion_cap", cache(add(1, mul(M + "belt_gate_high", add(-1, obj("type", "minecraft:min",
-                "left", spline(bh, new double[][]{{BELT_SLOPE - BELT_EDGE, 1, 0}, {BELT_SLOPE + BELT_EDGE, -.6, 0}}),
-                "right", spline(bp, new double[][]{{BELT_PEAK - BELT_EDGE, 1, 0}, {BELT_PEAK + BELT_EDGE, -.9, 0}})))))));
-        // Evaluated only where it can act (range_choice); the router erosion is also read by the
-        // aquifer (an unguarded height read cost the massif ~12%). The floor can act only on erosion
-        // below FLOOR_E, the cap only above the slope contour; elsewhere both are identities.
-        node(staged, "belt_erosion", cache(erosionGuard(erosion, bp, obj("type", "minecraft:min", "right", M + "belt_erosion_cap",
-                "left", obj("type", "minecraft:max", "left", erosion, "right", M + "belt_erosion_floor")))));
-        // Weirdness: high band (slopes, not peaks, on the slope rows) from just below the slope contour,
-        // peak band from the peak contour.
-        node(staged, "belt_target", cache(spline(bp, new double[][]{{BELT_PEAK - BELT_EDGE, W_HIGH, 0}, {BELT_PEAK + BELT_EDGE, W_PEAK, 0}})));
-        node(staged, "belt_weight", cache(mul(M + "belt_gate_high", obj("type", "minecraft:max",
-                "left", spline(bh, new double[][]{{BELT_SLOPE - 3 * BELT_EDGE, 0, 0}, {BELT_SLOPE - BELT_EDGE, 1, 0}}),
-                "right", spline(bp, new double[][]{{BELT_PEAK - 3 * BELT_EDGE, 0, 0}, {BELT_PEAK - BELT_EDGE, 1, 0}})))));
-        node(staged, "belt_ridges", cache(ridgesGuard(ridgesIn, bp, add(ridgesIn, mul(M + "belt_weight", add(obj("type", "minecraft:range_choice", "input", ridgesIn,
-                "min_inclusive", 0.0, "max_exclusive", 2.0, "when_in_range", M + "belt_target", "when_out_of_range", mul(-1, M + "belt_target")), mul(-1, ridgesIn)))))));
+        // Below the montane belt (as since R7): the erosion is kept above the slope and peak rows (no frozen peaks or
+        // snowy slopes at the height of the surrounding forest), from the edge of the native valley slice up (own audit
+        // 21.11: a fade over |W| 0.05..0.1 left grove and snowy slopes below Y90).
+        node(staged, "belt_erosion_floor", cache(add(-1, mul(1 + FLOOR_E, spline(M + "belt_abs_w", new double[][]{{W_FLOOR_IN, 0, 0}, {W_FLOOR_FULL, 1, 0}})))));
+        // Middle rows: forest, birch, taiga and dark forest by humidity.
+        node(staged, "belt_middle", cache(obj("type", "minecraft:clamp", "input", erosion, "min", E_MIDDLE_LO, "max", E_MIDDLE_HI)));
+        // The snow line of the upper belts is the lookup temperature T_COLD before the ecotone dither of the lowland
+        // borders (EcotoneBorderCompiler, later in the chain): on a summit plateau the dither left snow islands in the
+        // forest. Near that line the rows are chosen so that both columns of the table give the same biome (forest,
+        // grove, meadow, snowy slopes), whichever side the dither puts the point on.
+        node(staged, "belt_temperature", Objects.requireNonNull(staged.get(path(ts)), "Missing lookup temperature").deepCopy());
+        String tb = M + "belt_temperature";
+        String middle = M + "belt_middle";
+        // Montane forest (belts 1 and 2). Audit 9d73e920 (seed 2882621773566059, X600 Z2400): the plateau rows put meadow
+        // on 90-98% of the flanks at Y120-164 (0.1-2 trunks per 1000 columns) under the grove of Y165-209.
+        // Warm column: the native rows, without the slope and peak rows (savanna plateau, forest, jungle). Temperate and
+        // cold columns: the middle rows (forest, birch, dark forest; taiga in the cold column), and on the driest ground
+        // of the temperate column with positive weirdness the plateau rows - the cherry grove (the plateau rows would
+        // also hold the meadow and, humid, the pale garden). Belt 2 above the snow line: the slope rows (grove) - the
+        // snowy conifer belt. The montane humidity (below) moves the moderately dry belt into the forest columns; the
+        // cherry test reads the lookup humidity itself (at the dry/forest column edge both rows give forest).
+        // Warm column: its native rows without the slope and peak rows; in the hot column (T_HOT, desert in the middle
+        // rows) the slope rows - badlands, wooded and eroded badlands on hot mountains, no desert on their flanks (before,
+        // the warm peak contour put badlands and stony peaks there from Y157; the native rows would add desert).
+        JsonObject warmE = range(ts, T_HOT, 1.0e6, E_SLOPE, obj("type", "minecraft:max", "left", erosion, "right", FLOOR_E));
+        JsonObject temperateE = range(ridgesIn, 0.0, 1.0e6, range(CL + "frozen_moisture", -1.0e6, M_DRY, E_PLATEAU, middle), middle);
+        JsonObject montaneE = range(ts, T_WARM, 1.0e6, warmE, range(ts, T_COLD, T_WARM, temperateE, middle));
+        // Warm column in belt 2: the slope rows as since 0.9.1 (plateau woodland: savanna plateau, forest, jungle,
+        // badlands) - the native middle rows would add desert on hot flanks.
+        JsonObject coniferE = range(ts, T_WARM, 1.0e6, E_SLOPE, range(tb, -1.0e6, T_COLD, E_SLOPE,
+                range(ts, T_COLD, T_WARM, temperateE.deepCopy(), middle)));
+        // Alpine belt (3): meadow (plateau rows, negative weirdness, dry humidity: meadow in both columns) below the snow
+        // line, snowy slopes (slope rows) above it, bare stony peaks (peak rows) in the warm column. Nival belt (4): the
+        // peak rows.
+        JsonObject alpineE = range(ts, T_WARM, 1.0e6, E_PEAK, range(tb, -1.0e6, T_COLD, E_SLOPE, E_PLATEAU));
+        node(staged, "belt_erosion", cache(range(belt, -1.0, .5, obj("type", "minecraft:max", "left", erosion, "right", M + "belt_erosion_floor"),
+                range(belt, .5, 1.5, montaneE, range(belt, 1.5, 2.5, coniferE, range(belt, 2.5, 3.5, alpineE, E_PEAK))))));
+        // Weirdness: the high band (slopes, plateaus) keeps its sign (snowy slopes or grove either way; plateau forest
+        // needs a positive one, the alpine meadow a negative one), the peak band keeps its sign (jagged or frozen peaks).
+        JsonObject temperateW = range(ridgesIn, 0.0, 1.0e6, range(CL + "frozen_moisture", -1.0e6, M_DRY, W_HIGH, ridgesIn), ridgesIn);
+        JsonObject montaneW = range(ts, T_WARM, 1.0e6, range(ts, T_HOT, 1.0e6, sign(ridgesIn, W_HIGH), ridgesIn), range(ts, T_COLD, T_WARM, temperateW, ridgesIn));
+        JsonObject coniferW = range(ts, T_WARM, 1.0e6, sign(ridgesIn, W_HIGH), range(tb, -1.0e6, T_COLD, sign(ridgesIn, W_HIGH),
+                range(ts, T_COLD, T_WARM, temperateW.deepCopy(), ridgesIn)));
+        JsonObject alpineW = range(ts, T_WARM, 1.0e6, sign(ridgesIn, W_PEAK), range(tb, -1.0e6, T_COLD, sign(ridgesIn, W_HIGH), -W_HIGH));
+        node(staged, "belt_ridges", cache(range(belt, -1.0, .5, ridgesIn, range(belt, .5, 1.5, montaneW,
+                range(belt, 1.5, 2.5, coniferW, range(belt, 2.5, 3.5, alpineW, sign(ridgesIn, W_PEAK)))))));
+        // Lookup humidity of the belts. Montane: dry places wetter, up to the forest column, in the temperate and cold
+        // columns (orographic rain; M_RAIN, M_MONTANE); below the snow line of belt 2 a dithered cold column stays in the
+        // forest column (no taiga: it snows from Y160). Alpine: dry columns (meadow in both columns of the table below the
+        // snow line, snowy slopes above it, never grove). The forest model reads the same lookup humidity
+        // (forest_moisture), so the trees agree with the belt. Below the montane belt the humidity is not touched.
+        String lookupMoisture = path(CL + "frozen_moisture");
+        node(staged, "belt_moisture_in", Objects.requireNonNull(staged.get(lookupMoisture), "Missing lookup humidity").deepCopy());
+        String in = M + "belt_moisture_in";
+        JsonObject lifted = range(in, -1.0e6, M_MONTANE, obj("type", "minecraft:min", "left", add(in, M_RAIN), "right", M_MONTANE), in);
+        JsonObject montaneM = range(ts, T_FROZEN, T_WARM, lifted, in);
+        JsonObject coniferM = range(ts, T_FROZEN, T_WARM, range(tb, T_COLD, 1.0e6, range(ts, -1.0e6, T_COLD,
+                obj("type", "minecraft:min", "left", lifted.deepCopy(), "right", M_FOREST), lifted.deepCopy()), lifted.deepCopy()), in);
+        JsonObject alpineM = range(ts, -1.0e6, T_WARM, obj("type", "minecraft:min", "left", in, "right", M_ALPINE), in);
+        staged.put(lookupMoisture, cache(range(belt, .5, 1.5, montaneM, range(belt, 1.5, 2.5, coniferM, range(belt, 2.5, 3.5, alpineM, in)))));
         // Audit R8 D-02: temperature, humidity and continentalness return to their native fields 24..64
         // blocks below the surface (the lookup lerp); the belt E/W did not, so a surface belt switched
         // deep cave biomes (deep_dark, sulfur caves) while the aquifer dry guard read the raw erosion.
@@ -164,21 +219,9 @@ public final class SnowMassifCompiler {
                 range(M + "belt_depth", 1 - 1.0e-9, 1.0e6, deep,
                         obj("type", "minecraft:lerp", "alpha", M + "belt_depth", "first", surface, "second", deep)));
     }
-    /** Belt erosion only where floor or cap can act; the identity elsewhere (one branch evaluated). The height
-     * guard reads the peak height, which is never below the belt height. */
-    private static JsonObject erosionGuard(String erosion, String bh, Object inside) {
-        return range(M + "belt_abs_w", W_FLOOR_IN, 2.0,
-                range(erosion, -2.0, FLOOR_E, inside,
-                        range(M + "belt_abs_w", .3, 2.0, range(bh, BELT_SLOPE - BELT_EDGE, 1.0e6, inside, erosion), high(bh, inside, erosion))),
-                high(bh, inside, erosion));
-    }
-    /** The belt value on high ground at any weirdness, the given value below it. */
-    private static JsonObject high(String bh, Object inside, Object below) {
-        return range(bh, HIGH_IN, 1.0e6, inside, below);
-    }
-    /** Belt weirdness only in the mountain band from just below the slope contour. */
-    private static JsonObject ridgesGuard(String ridges, String bh, Object inside) {
-        return range(M + "belt_abs_w", .3, 2.0, range(bh, BELT_SLOPE - 3 * BELT_EDGE, 1.0e6, inside, ridges), high(bh, inside, ridges));
+    /** The value with the sign of the weirdness (zero counts as positive, as the native variant split). */
+    private static JsonObject sign(String ridges, double value) {
+        return range(ridges, 0.0, 1.0e6, value, -value);
     }
     private static JsonObject range(String input, double min, double max, Object in, Object out) {
         return obj("type", "minecraft:range_choice", "input", input, "min_inclusive", min, "max_exclusive", max, "when_in_range", in, "when_out_of_range", out);

@@ -105,11 +105,46 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
         @Override public boolean riftShore(int x, int z) { return landforms != null && landforms.nearRift(x, z, RIFT_SHORE); }
         @Override public int[] snap(int cx, int cz, int half) { return landforms == null ? null : landforms.snapToRift(cx, cz, half); }
         @Override public double infiltration(int x, int z) { return landforms == null ? 0 : landforms.infiltration(x, z); }
+        @Override public boolean ponor(int x, int z) { return landforms != null && landforms.ponor(x, z) != null; }
+        @Override public double ponorDepth(int x, int z) {
+            var p = landforms == null ? null : landforms.ponor(x, z);
+            return p == null ? 0 : p.drop(x + 0.5, z + 0.5);
+        }
+        @Override public double karst(int x, int z) { return landforms == null ? -1 : landforms.karst(x, z); }
         public double height(int x, int z) { return height.sampleValue(context.get(), x, 0, z); }
         public double continents(int x, int z) { return continents.sampleValue(context.get(), x, 0, z); }
         public double temperature(int x, int z) { return temperature.sampleValue(context.get(), x, 0, z); }
         public double moisture(int x, int z) { return moisture.sampleValue(context.get(), x, 0, z); }
         public double erosion(int x, int z) { return erosion.sampleValue(context.get(), x, 0, z); }
+    }
+
+    /** The thread whose reads of the density of the world build no drainage model, or null: the search of a cave biome
+     * on the server thread (CaveSpot) samples the density of the world, which reads the carved ground through this node -
+     * every probe in unexplored land built tiles of the model there, at any distance (code review 01.12). On that thread a
+     * column the model has not built (HydroBiomes.readable) reads the ground before the rivers, and its dry banks as away
+     * from water (the place found is checked against the blocks of the world, CaveSpot.refine). One such thread at a time (the biome search runs on the server thread);
+     * another thread never finds itself here and reads the model as before. */
+    private static volatile Thread builtOnly;
+    /** The column last asked on the builtOnly thread and whether it was readable (read and written by that thread only). */
+    private static HydroField memoField;
+    private static int memoX, memoZ;
+    private static boolean memoReadable;
+
+    /** Makes the reads of the calling thread build no drainage model (on) or ends that (off); returns whether it was on. */
+    public static boolean readBuiltOnly(boolean on) {
+        Thread self = Thread.currentThread();
+        boolean was = builtOnly == self;
+        if (on) { builtOnly = self; memoField = null; }
+        else if (was) { builtOnly = null; memoField = null; }
+        return was;
+    }
+    /** Whether the column may be read from the model on the builtOnly thread. */
+    private static boolean readable(HydroField field, int x, int z) {
+        if (field != memoField || x != memoX || z != memoZ) {
+            memoField = field; memoX = x; memoZ = z;
+            memoReadable = HydroBiomes.readable(field, x, z);
+        }
+        return memoReadable;
     }
 
     public static final class Sampler implements DensitySampler {
@@ -123,6 +158,12 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
         public HydroField field() { return field; }
         /** The value of the column read from the field's memo (one thread-local lookup, no copy of the column). */
         private float value(int x, int z) {
+            if (builtOnly == Thread.currentThread() && !readable(field, x, z)) {
+                if (!dry) return (float) field.model().terrain().at(x, z);
+                // Away from water, as most land lies (the place found is checked against the blocks of the world): with the
+                // mouths shut the search missed the places in the entrances of the karst (lush caves under high ground).
+                return landforms == null ? 1f : (float) (1 - landforms.volcanicGround(x, z));
+            }
             if (!dry) return (float) field.terrainAt(x, z);
             double v = field.dryBanksAt(x, z);
             if (v > 0 && landforms != null) v *= 1 - landforms.volcanicGround(x, z);

@@ -28,6 +28,10 @@ public final class SpeleoCaveCompiler {
 
     /** Debug label of the chamber density (CaveRoomDensity.model finds the chamber model through it). */
     public static final String ROOM_LABEL = "FG cave rooms";
+    /** Debug label of the halls of the cave biomes (CaveHallDensity.model finds the hall model through it). */
+    public static final String HALL_LABEL = "FG cave halls";
+    /** Height band of the halls: floors over the main (Y-29..-19) or the upper karst level (Y0-12), domes up to 56 blocks. */
+    public static final double HALL_LOW = -44, HALL_HIGH = 80;
 
     public static void apply(Map<String, JsonElement> output) {
         var staged = new TreeMap<>(Objects.requireNonNull(output));
@@ -81,6 +85,15 @@ public final class SpeleoCaveCompiler {
         String shell = node(staged, "room_shell", cache(obj("type", "freshgenerator:cave_rooms", "output", "shell")));
         String holes = node(staged, "room_holes", range(shell, 1.0e-4, 2.0,
                 add(mul(6, sub(.34, noise3("room_holes", 1.0))), mul(4.0, sub(1.0, shell))), 4.0));
+        // 8. Halls of the cave biomes (freshgenerator:cave_halls, user 01.12): garden halls under warm wet land, ice halls
+        // under frozen land, dripstone halls in the karst; their floors over the upper or the main karst level and linked to
+        // its galleries (the level tubes; the main one after its presence above), the land over them read from the ground
+        // before the rivers and the climate inputs, none under volcanic ground.
+        String biomeHall = node(staged, "biome_hall", cache(obj("type", "freshgenerator:cave_halls", "terrain", HydrologyCompiler.TERRAIN,
+                "upper_level", K + "level_upper", "main_level", K + "level_main", "landforms", CoherentSurfaceCompiler.PREFIX + "landscape/dry_floor",
+                "temperature", CoherentSurfaceCompiler.PREFIX + "landscape/climate/zone_temperature",
+                "moisture", CoherentSurfaceCompiler.PREFIX + "landscape/climate/biome_moisture", "erosion", CoherentSurfaceCompiler.PREFIX + "erosion",
+                "upper_tube", K + "level_upper_tube", "main_tube", K + "level_main_tube")));
 
         // Height bands: each part is evaluated only where it can open.
         JsonObject deep = range(Y, FLOOR_Y - 8, LOWER_C + LOWER_A + 14 + LOWER_HALF * 2 + 6,
@@ -88,7 +101,8 @@ public final class SpeleoCaveCompiler {
         JsonObject canyons = range(Y, LOWER_C - LOWER_A - 14 - 4, -8.0, canyon, 4.0);
         JsonObject sponges = range(Y, -104.0, -18.0, sponge, 4.0);
         JsonObject rooms = range(Y, -116.0, 44.0, min(room, holes), 4.0);
-        String network = node(staged, "network", min(min(deep, canyons), min(sponges, rooms)));
+        JsonObject halls = range(Y, HALL_LOW, HALL_HIGH, biomeHall, 4.0);
+        String network = node(staged, "network", min(min(deep, canyons), min(sponges, min(rooms, halls))));
 
         JsonElement oldNetwork = staged.get(path(K + "network")).deepCopy();
         staged.put(path(K + "network"), min(oldNetwork, network));
@@ -99,6 +113,10 @@ public final class SpeleoCaveCompiler {
         debug.addProperty("label", ROOM_LABEL);
         debug.addProperty("function", room);
         settings.getAsJsonArray("debug_functions").add(debug);
+        JsonObject hallDebug = new JsonObject();
+        hallDebug.addProperty("label", HALL_LABEL);
+        hallDebug.addProperty("function", biomeHall);
+        settings.getAsJsonArray("debug_functions").add(hallDebug);
         staged.put(SurfaceOnlyCompiler.SETTINGS, settings);
         output.putAll(staged);
     }

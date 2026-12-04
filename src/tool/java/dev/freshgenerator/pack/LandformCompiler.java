@@ -3,9 +3,10 @@ package dev.freshgenerator.pack;
 import com.google.gson.*;
 import java.util.*;
 
-/** Rare large landforms (user request 26.11): volcanoes and impact craters ({@link dev.freshgenerator.core.Landforms})
- * applied over the finished dry-land height, before the drainage network: rivers, lakes (calderas, old craters),
- * climate and materials all see them.
+/** Rare large landforms (user request 26.11): volcanoes, impact craters and rifts ({@link dev.freshgenerator.core.Landforms})
+ * applied over the finished dry-land height, before the drainage network: rivers, lakes (calderas, old craters, grabens),
+ * climate and materials all see them. The cracks of the rifts (user request 02.12) are cut after the network, into the
+ * solid ground of the surface density, where the network's field is dry.
  * <p>Escarpments (user request 26.11, "I did not see big waterfalls"): the drainage model makes a big waterfall only
  * where a river crosses a cliff in the ground (elsewhere a step is capped at 3 + width blocks and the rest runs as
  * riffles). In escarpment regions (a slow mask, ~25% of the land) the ground above a regional contour (Y88-128) is
@@ -55,10 +56,23 @@ public final class LandformCompiler {
         JsonObject landforms = new JsonObject();
         landforms.addProperty("type", "freshgenerator:landforms");
         landforms.addProperty("height", e + "height");
+        // The aridity of the climate at a rift site: a fissure of a dry plateau (user request 02.12).
+        landforms.addProperty("arid", e + "arid");
         JsonObject wrapped = new JsonObject();
         wrapped.addProperty("type", "minecraft:cache");
         wrapped.add("input", landforms);
         staged.put(floor, wrapped);
+        // The cracks of the rifts (a fissure, the ends of a gorge; user request 02.12) are narrower than the terrain grid
+        // of 4 blocks and the drainage lattice: the solid ground follows the carved ground of the drainage model with the
+        // cracks cut into it where the model's dry-bank mask is dry (Landforms.crackGround). HydrologyCompiler rewires the
+        // ground read here (coherent/height) to the carved ground, as for the rest of the surface density.
+        String densityPath = path(P + "coherent/surface_density");
+        if (staged.containsKey(densityPath)) {
+            JsonElement density = staged.get(densityPath).deepCopy();
+            if (replaceRef(density, P + "coherent/height", fissure(P + "coherent/height")) != 1)
+                throw new IllegalStateException("The surface density reads the ground once");
+            staged.put(densityPath, density);
+        }
         // Ground cover of the landforms first in the surface sequence (passes elsewhere): the floor block and the
         // blocks under it, never under deep water.
         String surfacePath = VanillaAssets.path("material_rule", P + "surface");
@@ -73,6 +87,18 @@ public final class LandformCompiler {
             sequence.forEach(updated::add);
             surface.add("sequence", updated);
             staged.put(surfacePath, surface);
+        }
+        // The floors and walls of the cracks first in the whole material sequence: their floor lies far under the
+        // preliminary surface, below which the surface sequence does not run (it passes at once away from the cracks).
+        String rootPath = VanillaAssets.path("material_rule", P + "material_root");
+        if (staged.containsKey(rootPath)) {
+            JsonObject root = staged.get(rootPath).deepCopy().getAsJsonObject();
+            JsonArray sequence = root.getAsJsonArray("sequence");
+            JsonArray updated = new JsonArray();
+            updated.add(cracks());
+            sequence.forEach(updated::add);
+            root.add("sequence", updated);
+            staged.put(rootPath, root);
         }
         JsonObject settings = staged.get(SurfaceOnlyCompiler.SETTINGS).deepCopy().getAsJsonObject();
         JsonObject debug = new JsonObject();
@@ -116,6 +142,46 @@ public final class LandformCompiler {
         o.addProperty("height", L + "dry_floor");
         o.addProperty("top", top);
         return o;
+    }
+    /** The rule of the floors and walls of the cracks (at every depth; it passes at once away from them). It reads the
+     * carved ground of the drainage model (HydrologyCompiler.TERRAIN, which that compiler adds later) and its dry-bank
+     * mask, as the cut itself does. */
+    private static JsonObject cracks() {
+        JsonObject o = rule(false);
+        o.addProperty("cracks", true);
+        o.addProperty("terrain", P + "coherent/terrain");
+        o.addProperty("dry_banks", P + "hydrology/dry_banks");
+        return o;
+    }
+    /** The ground with the cracks of the rifts cut in where the drainage field is dry (freshgenerator:landforms, output
+     * fissure, over the landform height of this pack). */
+    static JsonObject fissure(String terrain) {
+        JsonObject o = new JsonObject();
+        o.addProperty("type", "freshgenerator:landforms");
+        o.addProperty("height", L + "dry_floor");
+        o.addProperty("output", "fissure");
+        o.addProperty("terrain", terrain);
+        o.addProperty("dry_banks", P + "hydrology/dry_banks");
+        return o;
+    }
+    /** Replaces every string reference equal to from in the tree by a copy of to; returns how many. */
+    private static int replaceRef(JsonElement e, String from, JsonElement to) {
+        int n = 0;
+        if (e.isJsonObject()) {
+            for (var entry : e.getAsJsonObject().entrySet()) {
+                JsonElement v = entry.getValue();
+                if (v.isJsonPrimitive() && v.getAsJsonPrimitive().isString() && v.getAsString().equals(from)) { entry.setValue(to.deepCopy()); n++; }
+                else n += replaceRef(v, from, to);
+            }
+        } else if (e.isJsonArray()) {
+            JsonArray a = e.getAsJsonArray();
+            for (int i = 0; i < a.size(); i++) {
+                JsonElement v = a.get(i);
+                if (v.isJsonPrimitive() && v.getAsJsonPrimitive().isString() && v.getAsString().equals(from)) { a.set(i, to.deepCopy()); n++; }
+                else n += replaceRef(v, from, to);
+            }
+        }
+        return n;
     }
     private static JsonObject condition(String test, JsonObject then) {
         JsonObject o = new JsonObject();

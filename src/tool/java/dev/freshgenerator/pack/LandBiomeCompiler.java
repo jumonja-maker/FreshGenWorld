@@ -1,0 +1,338 @@
+package dev.freshgenerator.pack;
+
+import com.google.gson.*;
+import dev.freshgenerator.core.LandBiomeRules;
+import java.io.IOException;
+import java.util.*;
+
+/** The transitional land biomes of the mod (user request 03.12, {@link LandBiomeRules}): built from vanilla blocks, vanilla
+ * features and vanilla mobs, as the transitional biomes of Terralith are. Each biome is a native biome with its own climate,
+ * colours, mobs and vegetation; its ground is a profile in depth (MATERIALS), not a top block over dirt: the steppe has its
+ * carbonate horizon, the semi-desert its caliche, the salt flat its mud and clay under the crust.
+ * <p>Sources for the profiles and plants (research summary of 03.12): chestnut soils of the dry steppe with a humus horizon of
+ * 25-50 cm and lime from about 1 m (FAO lecture notes, set 8); Calcisols of the semi-deserts with lime within 1 m and a gravel
+ * pavement (FAO set 7; Anderson et al. 2002); playas with a salt crust of polygons 0.5-3 m over moist sand and clay (ESSD
+ * 2020); the paramo belt of tussock grass, cushions and mossy wet ground on andosols (Luteyn 1999); the dry puna of bunch
+ * grass (ichu) and shrubs (tola) over gravel (WWF dry puna); cloud forest with moss and ferns (Helmer 2019). Plants are
+ * placed only on blocks they survive on (tag supports_dry_vegetation: grass, dirt, coarse dirt, sand, terracotta, mud, moss).
+ * <p>The vegetation of a biome is a set of native placed features; its order is the order every native overworld biome
+ * agrees on (a topological order of their lists), so the feature order of the world keeps no cycle. */
+public final class LandBiomeCompiler {
+    private LandBiomeCompiler() { }
+
+    public static final String P = CoherentSurfaceCompiler.PREFIX;
+    public static final String OVERWORLD_TAG = UndergroundCompiler.OVERWORLD_TAG;
+    /** Native biome tags the land biomes join (gameplay: animal variants, rabbits, mountains, forests). */
+    public static final Map<String, List<String>> TAGS = new TreeMap<>(Map.of(
+            "spawns_warm_variant_farm_animals", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.SALT_FLAT, LandBiomeRules.CLOUD_FOREST, LandBiomeRules.VOLCANIC_FIELD),
+            "spawns_cold_variant_farm_animals", List.of(LandBiomeRules.COLD_STEPPE, LandBiomeRules.PARAMO, LandBiomeRules.ARID_HIGHLANDS),
+            "spawns_warm_variant_frogs", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.CLOUD_FOREST),
+            "spawns_gold_rabbits", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.SALT_FLAT),
+            "is_mountain", List.of(LandBiomeRules.ARID_HIGHLANDS, LandBiomeRules.PARAMO),
+            "is_forest", List.of(LandBiomeRules.CLOUD_FOREST)));
+    public static final Set<String> FILES;
+    static {
+        Set<String> f = new TreeSet<>();
+        for (String id : LandBiomeRules.BIOMES) f.add(VanillaAssets.path("biome", id));
+        for (String t : TAGS.keySet()) f.add("data/minecraft/tags/worldgen/biome/" + t + ".json");
+        FILES = Collections.unmodifiableSet(f);
+    }
+
+    public static void apply(Map<String, JsonElement> output, VanillaAssets vanilla) throws IOException {
+        for (String p : FILES) if (output.containsKey(p)) throw new IllegalStateException("Land biome layer already present: " + p);
+        List<String> order = vegetalOrder(vanilla);
+        output.put(VanillaAssets.path("biome", LandBiomeRules.VOLCANIC_FIELD), biome(vanilla, "minecraft:savanna", order,
+                .9, .25, true, "#5f6b6e", "#8a8a5c", "#7c7b4e", null, null,
+                creatures(e("minecraft:rabbit", 4, 2, 3), e("minecraft:goat", 3, 1, 3)),
+                List.of("minecraft:glow_lichen", "minecraft:patch_grass_badlands", "minecraft:patch_dead_bush", "minecraft:patch_bush")));
+        output.put(VanillaAssets.path("biome", LandBiomeRules.COLD_STEPPE), biome(vanilla, "minecraft:plains", order,
+                .35, .25, true, "#3f76e4", "#a9a86a", "#9b9a5c", null, null,
+                creatures(e("minecraft:horse", 5, 2, 6), e("minecraft:donkey", 1, 1, 3), e("minecraft:sheep", 12, 4, 4),
+                        e("minecraft:rabbit", 6, 2, 3), e("minecraft:cow", 6, 4, 4)),
+                List.of("minecraft:glow_lichen", "minecraft:patch_grass_badlands", "minecraft:patch_dry_grass_badlands", "minecraft:patch_bush",
+                        "minecraft:flower_default", "minecraft:patch_dead_bush")));
+        output.put(VanillaAssets.path("biome", LandBiomeRules.SEMI_DESERT), biome(vanilla, "minecraft:desert", order,
+                1.6, .05, false, "#3f76e4", "#b8aa6c", "#a59b5a", null, null,
+                creatures(e("minecraft:rabbit", 6, 2, 3), e("minecraft:armadillo", 6, 1, 2), e("minecraft:goat", 1, 1, 2)),
+                List.of("minecraft:glow_lichen", "minecraft:patch_grass_badlands", "minecraft:patch_dry_grass_desert", "minecraft:patch_dead_bush_2",
+                        "minecraft:patch_bush", "minecraft:patch_cactus_desert")));
+        output.put(VanillaAssets.path("biome", LandBiomeRules.SALT_FLAT), biome(vanilla, "minecraft:desert", order,
+                1.6, 0, false, "#5ea3b8", "#c4bc8a", "#b3ab7a", "#e9eef2", null,
+                creatures(e("minecraft:rabbit", 2, 1, 2)),
+                List.of("minecraft:patch_dead_bush")));
+        output.put(VanillaAssets.path("biome", LandBiomeRules.ARID_HIGHLANDS), biome(vanilla, "minecraft:savanna", order,
+                .7, .1, false, "#3f76e4", "#b5a86b", "#9e955a", null, null,
+                creatures(e("minecraft:llama", 5, 2, 4), e("minecraft:rabbit", 4, 2, 3), e("minecraft:goat", 4, 1, 3), e("minecraft:sheep", 4, 2, 3)),
+                List.of("minecraft:glow_lichen", "minecraft:patch_grass_badlands", "minecraft:patch_dry_grass_badlands", "minecraft:patch_bush",
+                        "minecraft:patch_dead_bush")));
+        output.put(VanillaAssets.path("biome", LandBiomeRules.PARAMO), biome(vanilla, "minecraft:meadow", order,
+                .45, .9, true, "#3a6a7a", "#93a46a", "#7c9156", "#b9c4c9", "#9fb6cc",
+                creatures(e("minecraft:rabbit", 4, 2, 3), e("minecraft:sheep", 6, 2, 4), e("minecraft:frog", 2, 2, 4)),
+                List.of("minecraft:glow_lichen", "minecraft:patch_tall_grass", "minecraft:patch_grass_meadow", "minecraft:patch_large_fern",
+                        "minecraft:patch_bush", "minecraft:flower_meadow")));
+        output.put(VanillaAssets.path("biome", LandBiomeRules.CLOUD_FOREST), biome(vanilla, "minecraft:jungle", order,
+                .8, 1.0, true, "#3a7f8f", "#5f9b49", "#4f8a39", "#c2cbcf", "#a4bccf",
+                creatures(e("minecraft:parrot", 20, 1, 2), e("minecraft:frog", 4, 2, 4), e("minecraft:chicken", 4, 2, 4), e("minecraft:pig", 4, 2, 4)),
+                List.of("minecraft:glow_lichen", "minecraft:trees_jungle", "minecraft:flower_warm", "minecraft:patch_grass_jungle",
+                        "minecraft:patch_large_fern", "minecraft:patch_leaf_litter", "minecraft:brown_mushroom_normal", "minecraft:red_mushroom_normal",
+                        "minecraft:vines")));
+        // The overworld tag gains the land biomes; the gameplay tags each their members.
+        JsonObject overworld = Objects.requireNonNull(output.get(OVERWORLD_TAG), "Missing overworld tag").getAsJsonObject().deepCopy();
+        for (String id : LandBiomeRules.BIOMES) overworld.getAsJsonArray("values").add(id);
+        output.put(OVERWORLD_TAG, overworld);
+        for (Map.Entry<String, List<String>> t : TAGS.entrySet()) {
+            JsonObject tag = new JsonObject();
+            tag.addProperty("replace", false);
+            JsonArray values = new JsonArray();
+            for (String id : t.getValue()) values.add(id);
+            tag.add("values", values);
+            output.put("data/minecraft/tags/worldgen/biome/" + t.getKey() + ".json", tag);
+        }
+        materials(output);
+        // The zone temperature the land rules read (IslandBiomes.ZONE_TEMPERATURE); the regional moisture has its label.
+        String settingsPath = SurfaceOnlyCompiler.SETTINGS;
+        JsonObject settings = output.get(settingsPath).deepCopy().getAsJsonObject();
+        JsonObject label = new JsonObject();
+        label.addProperty("label", "FG zone temperature");
+        label.addProperty("function", P + "landscape/climate/zone_temperature");
+        settings.getAsJsonArray("debug_functions").add(label);
+        output.put(settingsPath, settings);
+    }
+
+    /** A land biome from a native template: its steps and monsters, with its own climate, colours, creatures and vegetation. */
+    private static JsonObject biome(VanillaAssets vanilla, String template, List<String> order, double temperature, double downfall,
+                                    boolean precipitation, String water, String grass, String foliage, String fog, String sky,
+                                    JsonArray creatures, List<String> vegetation) throws IOException {
+        JsonObject b = vanilla.read(VanillaAssets.path("biome", template)).getAsJsonObject().deepCopy();
+        b.addProperty("temperature", temperature);
+        b.addProperty("downfall", downfall);
+        b.addProperty("has_precipitation", precipitation);
+        JsonObject effects = new JsonObject();
+        effects.addProperty("water_color", water);
+        effects.addProperty("grass_color", grass);
+        effects.addProperty("foliage_color", foliage);
+        b.add("effects", effects);
+        JsonObject a = b.getAsJsonObject("attributes");
+        if (fog != null) a.addProperty("minecraft:visual/fog_color", fog);
+        if (sky != null) a.addProperty("minecraft:visual/sky_color", sky);
+        JsonObject spawns = a.getAsJsonObject("minecraft:gameplay/natural_mob_spawns").getAsJsonObject("argument").getAsJsonObject("spawns_by_category");
+        spawns.add("creature", creatures);
+        JsonArray steps = b.getAsJsonArray("features");
+        if (steps.size() != 11) throw new IllegalStateException("Native feature steps changed: " + steps.size());
+        List<String> sorted = new ArrayList<>(vegetation);
+        for (String f : sorted) if (!order.contains(f)) throw new IllegalStateException("Unknown native vegetation feature: " + f);
+        sorted.sort(Comparator.comparingInt(order::indexOf));
+        JsonArray veg = new JsonArray();
+        for (String f : sorted) veg.add(f);
+        steps.set(9, veg);
+        // No surface lava lakes on the land of the mod (the vents replace them, docs/volcanic-vents.md).
+        JsonArray lakes = new JsonArray();
+        for (JsonElement f : steps.get(1).getAsJsonArray()) if (!f.getAsString().equals("minecraft:lake_lava_surface")) lakes.add(f);
+        steps.set(1, lakes);
+        return b;
+    }
+    private static JsonObject e(String type, int weight, int min, int max) {
+        JsonObject o = new JsonObject();
+        o.addProperty("type", type);
+        o.addProperty("weight", weight);
+        if (min == max) o.addProperty("count", min);
+        else {
+            JsonObject c = new JsonObject();
+            c.addProperty("type", "minecraft:uniform");
+            c.addProperty("min_inclusive", min);
+            c.addProperty("max_inclusive", max);
+            o.add("count", c);
+        }
+        return o;
+    }
+    private static JsonArray creatures(JsonObject... entries) {
+        JsonArray a = new JsonArray();
+        for (JsonObject o : entries) a.add(o);
+        return a;
+    }
+
+    /** One order of the vegetation features that every native overworld biome agrees on: a topological order of the
+     * precedence their lists give (ties by name). */
+    static List<String> vegetalOrder(VanillaAssets vanilla) throws IOException {
+        JsonArray overworld = vanilla.read("data/minecraft/tags/worldgen/biome/is_overworld.json").getAsJsonObject().getAsJsonArray("values");
+        Map<String, Set<String>> after = new TreeMap<>();
+        Map<String, Integer> before = new TreeMap<>();
+        for (JsonElement id : overworld) {
+            String biome = id.getAsString();
+            if (biome.startsWith("#")) continue;
+            JsonArray steps = vanilla.read(VanillaAssets.path("biome", biome)).getAsJsonObject().getAsJsonArray("features");
+            if (steps.size() <= 9) continue;
+            JsonArray veg = steps.get(9).getAsJsonArray();
+            for (int i = 0; i < veg.size(); i++) {
+                String f = veg.get(i).getAsString();
+                after.computeIfAbsent(f, k -> new TreeSet<>());
+                before.putIfAbsent(f, 0);
+                if (i > 0) {
+                    String prev = veg.get(i - 1).getAsString();
+                    if (after.get(prev).add(f)) before.merge(f, 1, Integer::sum);
+                }
+            }
+        }
+        List<String> order = new ArrayList<>();
+        TreeSet<String> ready = new TreeSet<>();
+        for (Map.Entry<String, Integer> e : before.entrySet()) if (e.getValue() == 0) ready.add(e.getKey());
+        while (!ready.isEmpty()) {
+            String f = ready.pollFirst();
+            order.add(f);
+            for (String g : after.get(f)) if (before.merge(g, -1, Integer::sum) == 0) ready.add(g);
+        }
+        if (order.size() != before.size()) throw new IllegalStateException("Native vegetation order has a cycle");
+        return order;
+    }
+
+    /* ---- Ground profiles ---- */
+
+    /** The ground of each land biome by depth below the top (1 = the top block): first in the surface sequence after the
+     * landform rules (the volcanic materials of the cones and flows stay theirs). Under water the native rules answer. */
+    private static void materials(Map<String, JsonElement> output) {
+        String path = VanillaAssets.path("material_rule", P + "surface");
+        JsonObject surface = Objects.requireNonNull(output.get(path), "Missing surface rule").getAsJsonObject().deepCopy();
+        JsonArray seq = surface.getAsJsonArray("sequence");
+        JsonArray mine = new JsonArray();
+        mine.add(biomeIs(LandBiomeRules.COLD_STEPPE, coldSteppe()));
+        mine.add(biomeIs(LandBiomeRules.SEMI_DESERT, semiDesert()));
+        mine.add(biomeIs(LandBiomeRules.SALT_FLAT, saltFlat()));
+        mine.add(biomeIs(LandBiomeRules.ARID_HIGHLANDS, aridHighlands()));
+        mine.add(biomeIs(LandBiomeRules.PARAMO, paramo()));
+        mine.add(biomeIs(LandBiomeRules.CLOUD_FOREST, cloudForest()));
+        mine.add(biomeIs(LandBiomeRules.VOLCANIC_FIELD, volcanicField()));
+        // After the two landform rules (top and below it), before every biome rule.
+        JsonArray now = new JsonArray();
+        for (int i = 0; i < seq.size(); i++) {
+            if (i == 2) now.add(sequence(mine));
+            now.add(seq.get(i));
+        }
+        surface.add("sequence", now);
+        output.put(path, surface);
+    }
+
+    /** Cold steppe (kastanozem): grass with patches of bare coarse soil and a gravel pavement, a dark topsoil of two blocks,
+     * coarse subsoil, a carbonate horizon of calcite lenses about a metre down, then weathered rock (andesite) over the
+     * rock. No loose blocks below the top: gravel there hung over cave voids opened after the surface rules (review of
+     * 03.12: 36 in a window of 128). Steep: rock and scree. */
+    private static JsonObject coldSteppe() {
+        return profile(sequence(steep(block("minecraft:stone"), loose("minecraft:gravel")),
+                        noise("minecraft:surface", -.12, .12, block("minecraft:coarse_dirt")),
+                        noise("minecraft:gravel", .75, 9, loose("minecraft:gravel")),
+                        block("minecraft:grass_block")),
+                List.of(layer(2, block("minecraft:dirt")), layer(3, block("minecraft:coarse_dirt")),
+                        layer(5, sequence(noise("minecraft:calcite", .1, 9, block("minecraft:calcite")), block("minecraft:coarse_dirt"))),
+                        layer(7, sequence(noise("minecraft:gravel", -.2, 9, block("minecraft:andesite")), block("minecraft:stone")))));
+    }
+    /** Semi-desert (calcisol): coarse grey soil with sand patches, a gravel pavement and sparse grass; caliche (calcite) at
+     * the third and fourth block, sandstone of the old fans below. Steep: rock. */
+    private static JsonObject semiDesert() {
+        return profile(sequence(steep(block("minecraft:stone"), loose("minecraft:gravel")),
+                        noise("minecraft:surface", .40, 9, loose("minecraft:sand")),
+                        noise("minecraft:surface", -9, -.65, loose("minecraft:red_sand")),
+                        noise("minecraft:gravel", .70, 9, loose("minecraft:gravel")),
+                        noise("minecraft:surface", -.08, .08, block("minecraft:grass_block")),
+                        block("minecraft:coarse_dirt")),
+                List.of(layer(1, sequence(noise("minecraft:surface", .40, 9, loose("minecraft:sand")), block("minecraft:coarse_dirt"))),
+                        layer(3, sequence(noise("minecraft:calcite", -.5, 9, block("minecraft:calcite")), block("minecraft:coarse_dirt"))),
+                        layer(6, block("minecraft:sandstone"))));
+    }
+    /** Salt flat (playa): a crust of calcite with the grey-white grain of diorite along the zero lines of a fine noise (the
+     * ridges of the salt polygons; white terracotta read as pink dots, first form 03.12), moist mud under it, clay, then
+     * sand. Flat by nature: no steep rule. */
+    private static JsonObject saltFlat() {
+        return profile(sequence(noise("minecraft:surface_swamp", -.08, .08, block("minecraft:diorite")), block("minecraft:calcite")),
+                List.of(layer(2, block("minecraft:mud")), layer(4, block("minecraft:clay")), layer(7, loose("minecraft:sand"))));
+    }
+    /** Arid highlands (puna, alpine steppe of dry ranges): gravel and coarse soil with tufts of bunch grass, rock on the
+     * steep; coarse regolith and scree gravel below. */
+    private static JsonObject aridHighlands() {
+        return profile(sequence(steep(block("minecraft:stone"), block("minecraft:andesite")),
+                        noise("minecraft:surface", -.22, .22, block("minecraft:grass_block")),
+                        noise("minecraft:gravel", .55, 9, loose("minecraft:gravel")),
+                        block("minecraft:coarse_dirt")),
+                List.of(layer(2, block("minecraft:coarse_dirt")), layer(4, block("minecraft:andesite"))));
+    }
+    /** Paramo: tussock grass with cushions of moss and podzol, dark andosol, volcanic ash (tuff) below. Steep: rock. */
+    private static JsonObject paramo() {
+        return profile(sequence(steep(block("minecraft:stone"), block("minecraft:mossy_cobblestone")),
+                        noise("minecraft:surface", -9, -.32, block("minecraft:moss_block")),
+                        noise("minecraft:surface", .42, 9, block("minecraft:podzol")),
+                        block("minecraft:grass_block")),
+                List.of(layer(3, block("minecraft:dirt")), layer(5, block("minecraft:tuff"))));
+    }
+    /** Cloud forest: grass and moss carpets, podzol under the dense crowns, deep dirt with clay pockets. Steep: mossy rock. */
+    private static JsonObject cloudForest() {
+        return profile(sequence(steep(block("minecraft:stone"), block("minecraft:mossy_cobblestone")),
+                        noise("minecraft:surface", -9, -.25, block("minecraft:moss_block")),
+                        noise("minecraft:surface", .40, 9, block("minecraft:podzol")),
+                        block("minecraft:grass_block")),
+                List.of(layer(1, block("minecraft:rooted_dirt")), layer(3, block("minecraft:dirt")),
+                        layer(5, sequence(noise("minecraft:calcite", .3, 9, block("minecraft:clay")), block("minecraft:dirt")))));
+    }
+    /** Volcanic field outside the volcanic materials of the landforms (old ash plains round the cones): ash (coarse soil and
+     * tuff) with sparse grass, tuff below, basalt deeper. */
+    private static JsonObject volcanicField() {
+        return profile(sequence(steep(block("minecraft:tuff"), block("minecraft:basalt")),
+                        noise("minecraft:surface", .2, 9, block("minecraft:coarse_dirt")),
+                        noise("minecraft:surface", -9, -.3, block("minecraft:tuff")),
+                        block("minecraft:grass_block")),
+                List.of(layer(2, block("minecraft:coarse_dirt")), layer(5, block("minecraft:tuff")), layer(8, block("minecraft:basalt"))));
+    }
+
+    /** A ground profile: the top block (on the floor, not under water) and the layers below it (each to a depth). */
+    private static JsonObject profile(JsonObject top, List<JsonObject> layers) {
+        JsonArray seq = new JsonArray();
+        seq.add(cond("minecraft:on_floor", cond("minecraft:not_underwater", top)));
+        for (JsonObject l : layers) seq.add(l);
+        return obj("type", "minecraft:sequence", "sequence", seq);
+    }
+    /** A layer of the profile: stone depth up to depth + 1 (the top block has depth 1, so a layer reaches depth blocks below
+     * it), above the water floor rules. */
+    private static JsonObject layer(int depth, JsonObject rule) {
+        JsonObject d = obj("type", "minecraft:stone_depth", "offset", depth, "add_surface_depth", false, "secondary_depth_range", 0, "surface_type", "floor");
+        return cond(d, cond("minecraft:not_underwater", rule));
+    }
+    /** A block that falls (gravel, sand): stone where it would roof a cave (on a ceiling), as the native sand and gravel rules
+     * do (review of 03.12: gravel of the profiles over cave voids, 36 in a window of 128). */
+    private static JsonObject loose(String id) {
+        String rock = id.equals("minecraft:sand") ? "minecraft:sandstone" : id.equals("minecraft:red_sand") ? "minecraft:red_sandstone" : "minecraft:stone";
+        return sequence(cond("minecraft:on_ceiling", block(rock)), block(id));
+    }
+    private static JsonObject steep(JsonObject rock, JsonObject scree) {
+        return cond(obj("type", "minecraft:steep"), sequence(noise("minecraft:gravel", .3, 9, scree), rock));
+    }
+    private static JsonObject noise(String noise, double min, double max, JsonObject then) {
+        return cond(obj("type", "minecraft:noise_threshold", "noise", noise, "min_threshold", min, "max_threshold", max), then);
+    }
+    private static JsonObject biomeIs(String id, JsonObject then) {
+        JsonArray ids = new JsonArray();
+        ids.add(id);
+        return cond(obj("type", "minecraft:biome", "biome_is", ids), then);
+    }
+    private static JsonObject block(String id) { return obj("type", "minecraft:block", "result_state", id); }
+    private static JsonObject sequence(JsonObject... rules) {
+        JsonArray a = new JsonArray();
+        for (JsonObject r : rules) a.add(r);
+        return obj("type", "minecraft:sequence", "sequence", a);
+    }
+    private static JsonObject sequence(JsonArray rules) { return obj("type", "minecraft:sequence", "sequence", rules); }
+    private static JsonObject cond(Object condition, JsonObject then) {
+        JsonObject o = new JsonObject();
+        o.addProperty("type", "minecraft:condition");
+        o.add("if_true", condition instanceof String s ? new JsonPrimitive(s) : (JsonElement) condition);
+        if (then != null) o.add("then_run", then);
+        return o;
+    }
+    private static JsonObject obj(Object... p) {
+        JsonObject o = new JsonObject();
+        for (int i = 0; i < p.length; i += 2) {
+            Object v = p[i + 1];
+            if (v instanceof JsonElement j) o.add((String) p[i], j);
+            else if (v instanceof Number n) o.addProperty((String) p[i], n);
+            else if (v instanceof Boolean b) o.addProperty((String) p[i], b);
+            else o.addProperty((String) p[i], String.valueOf(v));
+        }
+        return o;
+    }
+}

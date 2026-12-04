@@ -2,6 +2,7 @@ package dev.freshgenerator.pack;
 
 import com.google.gson.*;
 import java.util.*;
+import static dev.freshgenerator.core.MountainRanges.*;
 
 /** Climate shape of the current world (user request 23.11, audits 22.11 B-2/B-4).
  * <ul>
@@ -9,18 +10,20 @@ import java.util.*;
  * of the column (no fade to the unstretched native climate 24-64 blocks down: deserts and jungles under forests,
  * warm-sea water in caves under a temperate sea). Erosion, weirdness and continentalness keep their depth routing
  * (the aquifer's dry protection reads them).</li>
- * <li><b>Natural climate borders.</b> The stretched regional temperature and moisture get a large two-octave domain
- * warp in three layers (up to ~1500 blocks at 8 km, ~400 at 2 km, ~130 at 1 km) on top of the 0.8.2 bend: borders
- * meander instead of running as km-long straight lines, circles and ellipses. Zone sizes stay the same.</li>
+ * <li><b>Natural climate borders.</b> The stretched regional temperature and moisture get a domain warp in four layers
+ * (WARPS: 2200/550/280/110 blocks per unit of noise, displacements up to ~1300/330/170/66 blocks at wavelengths of
+ * 8 km to 512 blocks) on top of the 0.8.2 bend: borders meander instead of running as km-long straight lines, circles
+ * and ellipses. Zone sizes stay the same.</li>
  * <li><b>Island climate.</b> Zone temperature and biome moisture become freshgenerator:island_climate over their
  * former definitions: a small island takes the mean climate of its land (core/IslandClimate).</li>
  * </ul> */
 public final class ClimateShapeCompiler {
     public static final String P = CoherentSurfaceCompiler.PREFIX, L = P + "landscape/", C = L + "climate/";
     /** Domain warp layers: name, noise octave (wavelength 2^-octave blocks), blocks per unit of noise. The noise
-     * reaches about +-0.6, so the large layer moves borders up to ~1500 blocks over 8 km (circles and ellipses lose
-     * their shape), the mid layer up to ~330 blocks over 2 km and the fine one ~110 over 1 km (meanders). Each stays below a displacement gradient
-     * of 1: the warp folds nothing, so it creates no new climate islands. */
+     * reaches about +-0.6, so the large layer moves borders up to ~1300 blocks over 8 km (circles and ellipses lose
+     * their shape), the mid layer up to ~330 blocks over 2 km, the fine one ~170 over 1 km and the detail one ~66 over
+     * 512 blocks (meanders). Each stays below a displacement gradient of 1: the warp folds nothing, so it creates no new
+     * climate islands. */
     static final Object[][] WARPS = {{"warp_large", -13, 2200.0}, {"warp_mid", -11, 550.0}, {"warp_fine", -10, 280.0}, {"warp_detail", -9, 110.0}};
     /** The summed warp (blocks) of an axis is read from a lattice (freshgenerator:lattice): the shortest layer
      * wavelength is 512 blocks, so a 32-block lattice moves borders by about a block, while evaluating the eight
@@ -34,13 +37,14 @@ public final class ClimateShapeCompiler {
     static final Object[][] DITHERS = {{"dither_coarse", -10, 0.035, 0.045}, {"dither_fine", -9, 0.02, 0.025}, {"dither_detail", -8, 0.014, 0.018}};
     public static final Set<String> ADDED;
     static {
-        Set<String> added = new TreeSet<>(Set.of(path(C + "zone_temperature_local"), path(C + "biome_moisture_local")));
+        Set<String> added = new TreeSet<>(Set.of(path(C + "zone_temperature_local"), path(C + "biome_moisture_local"), path(C + "forest_temperature")));
         for (Object[] warp : WARPS) for (String axis : List.of("x", "z")) {
             added.add(path(C + warp[0] + "_" + axis)); added.add(VanillaAssets.path("noise", C + warp[0] + "_" + axis));
         }
         for (String axis : List.of("x", "z")) added.add(path(C + "warp_field_" + axis));
         for (Object[] d : DITHERS) for (String f : List.of("t", "m")) added.add(VanillaAssets.path("noise", C + d[0] + "_" + f));
         added.add(path(C + "dither_temperature")); added.add(path(C + "dither_moisture"));
+        added.add(path(C + "surface_continents_point"));
         ADDED = Collections.unmodifiableSet(added);
     }
     public static final Set<String> REPLACED = Set.of(path(P + "regions/biome_temperature"), path(P + "regions/biome_vegetation"),
@@ -94,7 +98,9 @@ public final class ClimateShapeCompiler {
                         "right", object("type", "minecraft:mul", "left", scale, "right", C + "warp_field_" + axis));
                 noise.add(field, shift);
             }
-            staged.put(path(C + name), noise);
+            // Code audit 01.12 (06 2.12): two consumers each (zone and reference temperature; biome and local moisture) read
+            // the shifted noise at the same position - once, through a cache. Same values.
+            staged.put(path(C + name), object("type", "minecraft:cache", "input", noise));
         }
 
         // 3. Snow line of hot mountains: the cooling scaled down by the zone temperature (island climate included).
@@ -128,6 +134,18 @@ public final class ClimateShapeCompiler {
         for (String[] o : new String[][]{{"zone_temperature", "temperature"}, {"biome_moisture", "moisture"}})
             staged.put(path(C + o[0]), object("type", "minecraft:cache", "input", object("type", "freshgenerator:island_climate",
                     "height", L + "native_height", "temperature", C + "zone_temperature_local", "moisture", C + "biome_moisture_local", "output", o[1])));
+        // Code audit 01.12 (06 2.3): the forest reads the island climate too. The biome of a small island takes the
+        // island's median climate, the forest model read the climate without it (a dry island grew trees for the humidity
+        // of its moist half; tree line and growth of a wintry island followed its warm half). The island offsets (island
+        // value minus the local one: 0 on large land and at sea) are added to the forest temperature and humidity.
+        staged.put(path(C + "forest_temperature"), object("type", "minecraft:cache", "input", object("type", "minecraft:clamp", "min", -1.0, "max", 1.0,
+                "input", object("type", "minecraft:add", "left", C + "reference_temperature",
+                        "right", object("type", "minecraft:sub", "left", C + "zone_temperature", "right", C + "zone_temperature_local")))));
+        JsonObject forestMoisture = Objects.requireNonNull(staged.get(path(C + "forest_moisture")), "Missing forest moisture").getAsJsonObject();
+        if (!"minecraft:cache".equals(forestMoisture.get("type").getAsString())) throw new IllegalStateException("Unexpected forest moisture");
+        staged.put(path(C + "forest_moisture"), object("type", "minecraft:cache", "input", object("type", "minecraft:add",
+                "left", forestMoisture.get("input").deepCopy(),
+                "right", object("type", "minecraft:sub", "left", C + "biome_moisture", "right", C + "biome_moisture_local"))));
 
         // 5. Coastal biome continentalness for ground under the sea only (audit 24.11 B-1). The historical rule
         // (LandscapeBiomeCompiler, unchanged) lowered C toward the coast band up to Y75, fading from Y61: dry land at the
@@ -138,9 +156,17 @@ public final class ClimateShapeCompiler {
         JsonElement coastal = object("type", "minecraft:sub", "left", 1.0, "right", smooth(-0.11, 0.03, P + "continents"));
         JsonElement upper = object("type", "minecraft:add", "left", -0.20,
                 "right", object("type", "minecraft:mul", "left", 1.30, "right", smooth(SUBMERGED_LOW, SUBMERGED_HIGH, P + "coherent/height")));
-        staged.put(path(C + "surface_continents"), object("type", "minecraft:cache", "input", object("type", "minecraft:sub",
+        JsonElement submerged = object("type", "minecraft:sub",
                 "left", P + "continents", "right", object("type", "minecraft:mul", "left", coastal, "right", object("type", "minecraft:max",
-                        "left", object("type", "minecraft:sub", "left", P + "continents", "right", upper), "right", 0.0)))));
+                        "left", object("type", "minecraft:sub", "left", P + "continents", "right", upper), "right", 0.0)));
+        // High ground of a range in the beach band is not beach and stony shore (audit 02.12: the ranges cross dips of the
+        // continentalness instead of leaving holes in them): the biome continentalness under it is raised to the land band.
+        staged.put(path(C + "surface_continents_point"), object("type", "minecraft:cache", "input", submerged));
+        String point = C + "surface_continents_point";
+        staged.put(path(C + "surface_continents"), object("type", "minecraft:cache", "input", object("type", "minecraft:add",
+                "left", point, "right", object("type", "minecraft:mul", "left",
+                        MountainRangeCompiler.spline(MountainRangeCompiler.R + "uplift", new double[][]{{RAISE_FROM, 0, 0}, {RAISE_FULL, 1, 0}}),
+                        "right", object("type", "minecraft:max", "left", object("type", "minecraft:sub", "left", RAISE_TO, "right", point), "right", 0.0)))));
         out.putAll(staged);
     }
     /** Height band (Y) over which the coastal reconciliation of the biome continentalness fades out. */

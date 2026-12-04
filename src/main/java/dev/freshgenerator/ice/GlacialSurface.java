@@ -144,18 +144,28 @@ public final class GlacialSurface {
                 // One continuous climate curve. A per-ID factor cut every iceberg
                 // straddling the frozen/cold border into a vertical step. The
                 // cold-ocean fringe still fades out well before temperate seas.
-                cold=oceanColdness(climate.temperature().sampleValue(x,sea,z));
+                double temperature=climate.temperature().sampleValue(x,sea,z);
+                // Code audit 01.12 (06 2.15): a non-finite climate (a later graph change) gives no iceberg, reported once.
+                if(!Double.isFinite(temperature)){
+                    dev.freshgenerator.core.Diagnostics.broken("glacier-climate","FreshGenerator ice: invalid climate at "+x+","+z);
+                    temperature=1;
+                }
+                cold=oceanColdness(temperature);
                 cold*=smooth(sea-5,sea-19,h);
             }
             return GlacialIce.ocean(state.seed(),x,z,sea,(int)Math.floor(h),Math.clamp(cold,0,1));
         }
         public GlacialIce.LandColumn land(int x,int z){
             double h=height(x,z);
-            // The climate router restores the original cave climate deep under
-            // H. Sampling it at Y0 therefore disagreed with the surface biome
-            // region. Read the actual surface climate once; its compiler already
-            // applies altitude cooling, so a second lapse rate is incorrect.
+            // The surface climate of the column (the router climate equals it at any depth since 0.10,
+            // ClimateShapeCompiler), read once at the real ground; its compiler already applies the
+            // altitude cooling, so a second lapse rate would be wrong.
             double temperature=surfaceTemperature(x,z);
+            // Code audit 01.12 (06 2.15): a non-finite climate gives no glacier (GlacialIce.LandSite rejects it), reported once.
+            if(!Double.isFinite(temperature)||!Double.isFinite(h)){
+                dev.freshgenerator.core.Diagnostics.broken("glacier-climate","FreshGenerator ice: invalid climate at "+x+","+z);
+                return new GlacialIce.LandColumn(0,0,0,false,0);
+            }
             double cold=smooth(.25,-.50,temperature);
             if(h<115||cold<=.50)return new GlacialIce.LandColumn(0,0,0,false,0);
             double gx=(height(x+16,z)-height(x-16,z))/32,gz=(height(x,z+16)-height(x,z-16))/32;

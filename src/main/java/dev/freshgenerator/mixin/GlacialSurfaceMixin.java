@@ -32,23 +32,29 @@ abstract class GlacialSurfaceMixin {
             original.call(system,state,biomes,context,chunk,noise,rule,possibleBiomes);
             return;
         }
+        // Code audit 01.12 (02 M-3, 06 2.13): every scope is entered inside the try of its own restore - a failure in the
+        // landform model or the sampler lookup left the ice flag of this worker thread set (GlacialMaterialMixin then
+        // cancelled the native frozen-ocean extension of other worlds on the thread) or a landform scope entered.
         boolean previous=GlacialSurface.begin();
-        // The landform model of the world for the native surface pass: no badlands pillars in rifts and crater bowls.
-        var world=dev.freshgenerator.landform.LandformDensity.world(state,generator.generatorSettings().value());
-        var landforms=dev.freshgenerator.landform.LandformSurfaceScope.enter(world);
-        // The landform heights at the grid nodes of this chunk, kept for the native pass and its sampling context
-        // (the context the material rules read their fields through): LandformSurfaceScope.Corners.
-        var corners=dev.freshgenerator.landform.LandformSurfaceScope.remember(world,
-            noise.cachingSamplers().get(generator.generatorSettings().value().noiseRouter().finalDensity()).context());
         try {
+            // The landform model of the world for the native surface pass: no badlands pillars in rifts and crater bowls.
+            var world=dev.freshgenerator.landform.LandformDensity.world(state,generator.generatorSettings().value());
+            var landforms=dev.freshgenerator.landform.LandformSurfaceScope.enter(world);
             try {
-                original.call(system,state,biomes,context,chunk,noise,rule,possibleBiomes);
+                // The landform heights at the grid nodes of this chunk, kept for the native pass and its sampling context
+                // (the context the material rules read their fields through): LandformSurfaceScope.Corners.
+                var corners=dev.freshgenerator.landform.LandformSurfaceScope.remember(world,
+                    noise.cachingSamplers().get(generator.generatorSettings().value().noiseRouter().finalDensity()).context());
+                try {
+                    original.call(system,state,biomes,context,chunk,noise,rule,possibleBiomes);
+                } finally {
+                    dev.freshgenerator.landform.LandformSurfaceScope.forget(corners);
+                }
+                GlacialSurface.apply(chunk,state,system,biomes,possibleBiomes,generator.generatorSettings().value());
             } finally {
-                dev.freshgenerator.landform.LandformSurfaceScope.forget(corners);
+                dev.freshgenerator.landform.LandformSurfaceScope.exit(landforms);
             }
-            GlacialSurface.apply(chunk,state,system,biomes,possibleBiomes,generator.generatorSettings().value());
         } finally {
-            dev.freshgenerator.landform.LandformSurfaceScope.exit(landforms);
             GlacialSurface.end(previous);
         }
     }

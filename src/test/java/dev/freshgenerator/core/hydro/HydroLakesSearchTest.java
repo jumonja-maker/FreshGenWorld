@@ -57,6 +57,7 @@ class HydroLakesSearchTest {
                     HydroLakes.Mask a = HydroLakes.highest(m, g.interior, top, bottom, none, x0, z0, w, h);
                     HydroLakes.Mask b = scan(m, g.interior, top, bottom, none, x0, z0, w, h);
                     assertSameMask(b, a, "field " + fi + " pit " + pit + " top " + top);
+                    assertSameMask(b, HydroLakes.highest(m, g.interior, top, bottom, null, x0, z0, w, h), "field " + fi + " pit " + pit + " top " + top + " no exclusions");
                     if (a == HydroLakes.FAILED) failed++; else held++;
                 }
                 // Excluded columns (channels) remove seeds and split the water.
@@ -150,8 +151,9 @@ class HydroLakesSearchTest {
                 List<Integer> levels = new ArrayList<>();
                 for (int level = bottom - 1; level <= rim + 12; level++) levels.add(level);
                 Collections.shuffle(levels, random);
-                for (int level : levels) for (boolean[] ex : new boolean[][]{none, excluded}) {
-                    HydroLakes.Mask want = referenceFill(m, g.interior, level, ex, x0, z0, w, h);
+                // null: no exclusions (the block-scale checks of big basins pass no array, audit 03.12).
+                for (int level : levels) for (boolean[] ex : new boolean[][]{none, excluded, null}) {
+                    HydroLakes.Mask want = referenceFill(m, g.interior, level, ex == null ? none : ex, x0, z0, w, h);
                     assertSameMask(want, HydroLakes.fill(shared, g.interior, level, ex), "field " + fi + " pit " + pit + " level " + level + " shared");
                     assertSameMask(want, HydroLakes.fill(m, g.interior, level, ex, x0, z0, w, h), "field " + fi + " pit " + pit + " level " + level + " own");
                     if (want == HydroLakes.FAILED) failed++; else held++;

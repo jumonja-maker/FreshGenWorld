@@ -15,8 +15,8 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
 /** No native lava lake on a village road in the current world (RoadLakeGuard); generation-time lakes only, as for the
- * village plots (VillageLakeMixin). No native spring and no lava lake opens in the wall of a rift, no lava lake opens to
- * the sky. */
+ * village plots (VillageLakeMixin). No ice spike on a road or a bridge. No native spring and no lava lake opens in the
+ * wall of a rift, no lava lake opens to the sky. */
 @Mixin(FeaturePlacer.class)
 abstract class RoadLakeMixin {
     @WrapOperation(method = "place(Lnet/minecraft/world/level/levelgen/placement/PlacedFeature;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;Z)Z",
@@ -28,9 +28,13 @@ abstract class RoadLakeMixin {
                 && placed.feature().unwrapKey().map(k -> k.identifier().toString()).orElse("").equals("minecraft:lake_lava")
                 && (RoadLakeGuard.surfaceLakeOff(level, generator, placed) || RoadLakeGuard.opensToSky(level, generator, at)
                     || !RoadLakeGuard.permit(level, generator, at)
-                    || RoadLakeGuard.inRiftWall(level, generator, at, 12))) return false;
+                    || RoadLakeGuard.inRiftWall(level, generator, at, 12) || RoadLakeGuard.inLush(level, generator, at))) return false;
+        if (biomeCheck && (feature instanceof net.minecraft.world.level.levelgen.feature.SpikeFeature
+                || feature instanceof net.minecraft.world.level.levelgen.feature.DiskFeature)
+                && RoadLakeGuard.iceSpikeOff(level, generator, placed, at)) return false;
         if (biomeCheck && feature instanceof net.minecraft.world.level.levelgen.feature.SpringFeature
-                && (RoadLakeGuard.inRiftWall(level, generator, at, 4) || RoadLakeGuard.inIce(level, generator, at))) return false;
+                && (RoadLakeGuard.inRiftWall(level, generator, at, 4) || RoadLakeGuard.inIce(level, generator, at)
+                    || RoadLakeGuard.springOff(level, generator, placed, at))) return false;
         return original.call(feature, level, generator, random, at);
     }
 }
