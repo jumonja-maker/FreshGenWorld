@@ -195,6 +195,10 @@ final class RoadPainter {
      * forest, cold (snow, ice, peaks and slopes) or open. */
     private static String climate(WorldGenLevel level, int x, int y, int z) {
         String id = level.getNoiseBiome(x >> 2, y >> 2, z >> 2).unwrapKey().map(k -> k.identifier().getPath()).orElse("plains");
+        // The land biomes of the mod by their kind of ground (Gemini code audit of c3dd6c0b, C-13: all were "open").
+        if (id.equals("salt_flat") || id.equals("semi_desert")) return "arid";
+        if (id.equals("arid_highlands")) return "dry";
+        if (id.equals("mire")) return "conifer";
         if (id.contains("desert") || id.contains("badlands")) return "arid";
         if (id.contains("savanna")) return "dry";
         if (id.contains("taiga") || id.contains("grove")) return "conifer";

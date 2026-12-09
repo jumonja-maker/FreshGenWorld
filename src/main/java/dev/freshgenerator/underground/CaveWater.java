@@ -102,6 +102,8 @@ final class CaveWater {
         final WorldGenLevel level; final HydroField field; final UnderLayers layers; final LandformDensity.World landforms;
         final int x0, z0, wx0, wz0, minY, lo, cells; final int[] kind; final long seed; final BlockPos.MutableBlockPos p;
         final CaveVoids.Snap[] snaps = new CaveVoids.Snap[9];
+        final ChunkAccess[] chunks = new ChunkAccess[9];
+        final int maxY;
         final boolean known;
         /** Per column of the window: the lowest height of the wet rock over the hot bottom and the ground (not read yet: MIN_VALUE). */
         final int[] dry = new int[W * W], ground = new int[W * W];
@@ -116,16 +118,21 @@ final class CaveWater {
         Basins(WorldGenLevel level, HydroField field, UnderLayers layers, LandformDensity.World landforms, int x0, int z0, int minY, int lo,
                int[] kind, int cells, long seed, java.util.List<BoundingBox> boxes, CaveVoids.Source voids, BlockPos.MutableBlockPos p) {
             this.level = level; this.field = field; this.layers = layers; this.landforms = landforms; this.x0 = x0; this.z0 = z0;
-            this.minY = minY; this.lo = lo; this.kind = kind; this.cells = cells; this.seed = seed; this.boxes = boxes; this.p = p;
+            this.minY = minY; this.maxY = minY + (cells << 2); this.lo = lo; this.kind = kind; this.cells = cells; this.seed = seed; this.boxes = boxes; this.p = p;
             wx0 = x0 - 16; wz0 = z0 - 16;
-            for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) snaps[j * 3 + i] = voids.get((x0 >> 4) - 1 + i, (z0 >> 4) - 1 + j);
+            boolean region = level instanceof WorldGenRegion;
+            for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
+                int cx = (x0 >> 4) - 1 + i, cz = (z0 >> 4) - 1 + j;
+                snaps[j * 3 + i] = voids.get(cx, cz);
+                if (region) chunks[j * 3 + i] = level.getChunk(cx, cz);
+            }
             known = snaps[4] != null;
             java.util.Arrays.fill(dry, Integer.MIN_VALUE);
         }
-        int cell(int x, int y, int z) { return (x - wx0) + W * ((z - wz0) + W * (y - minY)); }
-        int cx(int c) { return wx0 + c % W; }
-        int cz(int c) { return wz0 + c / W % W; }
-        int cy(int c) { return minY + c / (W * W); }
+        int cell(int x, int y, int z) { return (x - wx0) | ((z - wz0) << 6) | ((y - minY) << 12); }
+        int cx(int c) { return wx0 + (c & 63); }
+        int cz(int c) { return wz0 + ((c >>> 6) & 63); }
+        int cy(int c) { return minY + (c >>> 12); }
 
         CaveVoids.Snap snap(int x, int z) {
             int i = (x - wx0) >> 4, j = (z - wz0) >> 4;
@@ -140,19 +147,19 @@ final class CaveWater {
         }
         boolean done(int x, int y, int z) { return done.contains(cell(x, y, z)); }
 
-        /** What water finds at (x, y, z): rock that holds it, a void, or a place it may not reach. From the voids of the
-         * noise, so that every chunk of a basin finds the same lake whatever its neighbours placed before it (a spring in the
-         * wall of a neighbour made the lakes differ by order of generation, 30.11): a spring in a wall holds the water like
-         * the rock round it. A lake stops (keeps below) at:
-         * <ul><li>voids not known;</li>
-         * <li>lava, in a void or in the wall - a lava lake or spring of the game placed before (one placed after keeps off
-         * the water itself): water and lava never touch (the lake was grown over the lava of a native lava lake);</li>
-         * <li>air a feature cut into the rock after the noise (a dungeon, a geode, a working): counted as a void, the lake
-         * rose into it and flooded it, or stopped at a passage the neighbour cut first.</li></ul> */
+        private BlockState blockAt(int i, int j, int x, int y, int z) {
+            ChunkAccess ch = chunks[j * 3 + i];
+            if (ch != null && y >= minY && y < maxY)
+                return ch.getSection((y - minY) >> 4).getBlockState(x & 15, y & 15, z & 15);
+            return level.getBlockState(p.set(x, y, z));
+        }
+
         int at(int x, int y, int z) {
-            CaveVoids.Snap s = snap(x, z);
+            int i = (x - wx0) >> 4, j = (z - wz0) >> 4;
+            if (i < 0 || i > 2 || j < 0 || j > 2) return STOP;
+            CaveVoids.Snap s = snaps[j * 3 + i];
             if (s == null) return STOP;
-            BlockState now = level.getBlockState(p.set(x, y, z));
+            BlockState now = blockAt(i, j, x, y, z);
             if (now.getFluidState().getType().isSame(Fluids.LAVA)) return STOP;
             if (s.open(x, y, z)) return OPEN;
             return now.isAir() ? STOP : ROCK;
@@ -366,36 +373,48 @@ final class CaveWater {
         long id = GradientNoise.mix(seed ^ 0x5B21E6L ^ GradientNoise.mix(x0 * 0x9E3779B97F4A7C15L + z0 * 0xC2B2AE3D27D4EB4FL));
         if (GradientNoise.unit(id, 1, 0) >= SPRING_CHANCE) return;
         java.util.List<int[]> found = new java.util.ArrayList<>();
-        boolean[] airy = new boolean[chunk.getSectionsCount()];
-        for (int i = 0; i < airy.length; i++) airy[i] = CaveDecor.mayAir(chunk.getSection(i));
+        LevelChunkSection[] sections = chunk.getSections();
+        int bottom = chunk.getMinY();
+        boolean[] airy = new boolean[sections.length];
+        for (int i = 0; i < airy.length; i++) airy[i] = CaveDecor.mayAir(sections[i]);
         for (int dz = 1; dz < 15; dz++) for (int dx = 1; dx < 15; dx++) {
             int x = x0 + dx, z = z0 + dz, c = dz << 4 | dx;
             HydroClimate.Setting s = cols.setting[c];
             if (s == HydroClimate.Setting.DESERT || s == HydroClimate.Setting.BADLANDS || s == HydroClimate.Setting.ARCTIC) continue;
             if (cols.wet[c] < LAKE_GATE) continue;
             // Not over the hot bottom (CaveDressing.HEAT).
-            for (int y = surface[c] - 12; y > Math.max(lo, cols.dry[c]); y -= 3) {
-                // A spring opens on a passage: none in a section of rock alone.
-                if (!airy[chunk.getSectionIndex(y)]) continue;
-                BlockState s0 = section(chunk, y).getBlockState(dx, y & 15, dz);
-                if (!s0.is(BlockTags.BASE_STONE_OVERWORLD)) continue;
-                // Rock above and below that nothing hangs from or stands on (a stalactite under the spring block fell
-                // off when the water took its root: audit 30.11, seed 42 X-267 Y-42 Z-152).
-                if (!CaveDressing.natural(section(chunk, y + 1).getBlockState(dx, (y + 1) & 15, dz))
-                        || !CaveDressing.natural(section(chunk, y - 1).getBlockState(dx, (y - 1) & 15, dz))) continue;
-                // Exactly one open side, with air under it for two blocks or more (the water runs down the wall).
+            int yMin = Math.max(lo, cols.dry[c]);
+            for (int y = surface[c] - 12; y > yMin; y -= 3) {
+                // A spring opens on a passage: jump past any section of rock alone while preserving the exact y -= 3 phase.
+                int si = (y - bottom) >> 4;
+                if (!airy[si]) {
+                    int secBase = bottom + (si << 4);
+                    y -= ((y - secBase) / 3) * 3;
+                    continue;
+                }
+                LevelChunkSection sec = sections[si];
+                int ly = y & 15;
+                BlockState s0 = sec.getBlockState(dx, ly, dz);
+                if (s0.isAir()) continue;
+                // Check the 4 horizontal neighbours first (99% of rock blocks have 0 open sides -> skips 9 TagKey/SetN lookups).
                 int open = -1, rocks = 0;
                 for (int d = 0; d < 4; d++) {
-                    BlockState n = section(chunk, y).getBlockState(dx + DX[d], y & 15, dz + DZ[d]);
+                    BlockState n = sec.getBlockState(dx + DX[d], ly, dz + DZ[d]);
                     if (n.isAir()) open = open == -1 ? d : -2; else if (solid(n)) rocks++;
                 }
                 if (open < 0 || rocks != 3) continue;
                 int ox = dx + DX[open], oz = dz + DZ[open];
-                if (!section(chunk, y - 1).getBlockState(ox, (y - 1) & 15, oz).isAir() || !section(chunk, y - 2).getBlockState(ox, (y - 2) & 15, oz).isAir()) continue;
+                if (!sections[(y - 1 - bottom) >> 4].getBlockState(ox, (y - 1) & 15, oz).isAir()
+                        || !sections[(y - 2 - bottom) >> 4].getBlockState(ox, (y - 2) & 15, oz).isAir()) continue;
                 int k = CaveDecor.kindAt(kind, cells, x0, z0, minY, x, y, z);
                 // No spring in the lush caves either: a spring in the wall of a garden hall floods its forest floor (audit
                 // 01.12); its water stands in the pools of its hollows.
                 if (k == CaveDecor.MAGMA || k == CaveDecor.SULFUR || k == CaveDecor.TUBES || k == CaveDecor.DEEP || k == CaveDecor.ICE || k == CaveDecor.LUSH) continue;
+                if (!s0.is(BlockTags.BASE_STONE_OVERWORLD)) continue;
+                // Rock above and below that nothing hangs from or stands on (a stalactite under the spring block fell
+                // off when the water took its root: audit 30.11, seed 42 X-267 Y-42 Z-152).
+                if (!CaveDressing.natural(sections[(y + 1 - bottom) >> 4].getBlockState(dx, (y + 1) & 15, dz))
+                        || !CaveDressing.natural(sections[(y - 1 - bottom) >> 4].getBlockState(dx, (y - 1) & 15, dz))) continue;
                 found.add(new int[]{x, y, z, (int) (CaveDecor.unit(id, x, y, z) * 1e6)});
             }
         }

@@ -225,7 +225,12 @@ public final class MountainRanges {
      * a steep headwall to the floor at 0.22-0.34, then a rock step (the share falls to 0.8 by 0.5). */
     public static final double[][] HEAD = {{.03, 0, 0}, {.18, 1, 0}};
     public static final double[][] HEAD_HUMID = {{.02, 0, 0}, {.14, 1, 0}};
-    public static final double[][] HEAD_GLACIAL = {{.05, 0, 0}, {.22, 1, 0}, {.34, 1, 0}, {.5, .8, 0}};
+    public static final double[][] HEAD_GLACIAL = {{.05, 0, 0}, {.22, 1, 0}};
+    /** The rock step (riegel) under a cirque: RIEGEL blocks less cut from RIEGEL_HEAD on, whatever the height of the range.
+     * As a share of the uplift (the share fell from 1 to 0.8) it stood 30-70 blocks high on the tall ranges and held tarns
+     * 74 blocks deep (audit of c3dd6c0b, seed -4756493632494684 X5606 Z-4707); real tarns are 1-50 m deep. */
+    public static final double RIEGEL = 10;
+    public static final double[][] RIEGEL_HEAD = {{.34, 0, 0}, {.5, 1, 0}};
     /** Spurs and embayments: the distance to the axis is warped, u' = u (1 + SPUR_WARP n) with a slow isotropic noise (512
      * and 256 blocks). The flanks get spurs and re-entrants almost without closed hollows (the warp gradient stays below
      * that of u on the steep flank; theRangesAloneCloseNoBasins). A multiplicative ridged rib noise and the native

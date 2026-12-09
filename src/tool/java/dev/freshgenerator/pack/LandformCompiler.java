@@ -58,9 +58,18 @@ public final class LandformCompiler {
         landforms.addProperty("height", e + "height");
         // The aridity of the climate at a rift site: a fissure of a dry plateau (user request 02.12).
         landforms.addProperty("arid", e + "arid");
+        // The forms of the coasts and the karst (user request 04.12, core/CoastForms): fjords cut in, karst towers, skerries,
+        // coral reefs and atolls raised - with the landforms, before the drainage model reads the ground (its sea fills the
+        // fjords and the lagoons, its rivers go round the towers).
+        JsonObject forms = new JsonObject();
+        forms.addProperty("type", "freshgenerator:coast_forms");
+        forms.add("height", landforms);
+        forms.addProperty("shore", L + "range/shore");
+        forms.addProperty("zone", L + "climate/zone_temperature");
+        forms.addProperty("moisture", L + "climate/biome_moisture");
         JsonObject wrapped = new JsonObject();
         wrapped.addProperty("type", "minecraft:cache");
-        wrapped.add("input", landforms);
+        wrapped.add("input", forms);
         staged.put(floor, wrapped);
         // The cracks of the rifts (a fissure, the ends of a gorge; user request 02.12) are narrower than the terrain grid
         // of 4 blocks and the drainage lattice: the solid ground follows the carved ground of the drainage model with the

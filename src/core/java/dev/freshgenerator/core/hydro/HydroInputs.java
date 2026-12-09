@@ -37,6 +37,9 @@ public interface HydroInputs {
      * its bottom stands that much lower than the ground round it would put it (HydroModel.ponorTakes asks what the node
      * drained without it). */
     default double ponorDepth(int x, int z) { return 0; }
+    /** How far a form raises the ground at (x, z) over the ground round it (a karst tower, CoastForms; 0 elsewhere): the
+     * valleys are carved into the ground under it, and the form stands on the carved ground. */
+    default double formRise(int x, int z) { return 0; }
     /** The karst field at (x, z) (Landforms.karst; karst above Landforms.KARST), or -1 without one. */
     default double karst(int x, int z) { return -1; }
 }

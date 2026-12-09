@@ -87,6 +87,31 @@ public final class LandscapeMaterials {
         double sand=.55+.40*warm-.45*cold-.20*deep;
         return (patch+1)*.5<sand?Cover.SAND:Cover.GRAVEL;
     }
+    /** First phase of {@link #seabed} before temperature is consulted: returns the cover directly or {@code null} when
+     * climate temperature is required to choose between sand and gravel. Exact same arithmetic as {@link #seabed}. */
+    public static Cover seabedBeforeClimate(double height,double seaLevel,double slope,double patch,double rockPatch,double relief) {
+        check(height,seaLevel,slope,patch);
+        if(!Double.isFinite(rockPatch)||!Double.isFinite(relief))throw new IllegalArgumentException("Non-finite seabed input");
+        double depth=seaLevel-height;
+        if(depth<SEABED_MIN_DEPTH)return Cover.NATIVE;
+        double uplift=EcotoneModel.smooth(3,12,relief),crest=EcotoneModel.smooth(9,18,relief),basin=EcotoneModel.smooth(2,8,-relief);
+        double threshold=(rockPatch+1)*.5*(1-.45*uplift);
+        Cover rock=uplift>.5?Cover.BASALT:Cover.STONE;
+        if(EcotoneModel.smooth(.75,1.5,slope)>threshold)return rock;
+        if(EcotoneModel.smooth(.38,.95,slope)>threshold)return Cover.GRAVEL;
+        if(crest>0&&(patch+1)*.5>1-.45*crest)return Cover.BASALT;
+        double deep=EcotoneModel.smooth(18,30,depth);
+        if(patch< -.55+.30*deep+.45*basin)return Cover.CLAY;
+        return null;
+    }
+    /** Second phase of {@link #seabed} when {@link #seabedBeforeClimate} returned {@code null}. */
+    public static Cover seabedClimate(double height,double seaLevel,double temperature,double patch) {
+        if(!Double.isFinite(temperature))throw new IllegalArgumentException("Non-finite seabed input");
+        double deep=EcotoneModel.smooth(18,30,seaLevel-height);
+        double warm=EcotoneModel.smooth(.05,.45,temperature),cold=1-EcotoneModel.smooth(-.45,-.05,temperature);
+        double sand=.55+.40*warm-.45*cold-.20*deep;
+        return (patch+1)*.5<sand?Cover.SAND:Cover.GRAVEL;
+    }
     public static final double SEABED_MIN_DEPTH=6;
     /** Thin rooting-soil patches on stable parts of a wooded mesa. Exposed
      * terracotta slopes keep the native geological palette. Height is measured

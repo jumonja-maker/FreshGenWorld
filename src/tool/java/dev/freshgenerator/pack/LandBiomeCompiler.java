@@ -25,7 +25,7 @@ public final class LandBiomeCompiler {
     /** Native biome tags the land biomes join (gameplay: animal variants, rabbits, mountains, forests). */
     public static final Map<String, List<String>> TAGS = new TreeMap<>(Map.of(
             "spawns_warm_variant_farm_animals", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.SALT_FLAT, LandBiomeRules.CLOUD_FOREST, LandBiomeRules.VOLCANIC_FIELD),
-            "spawns_cold_variant_farm_animals", List.of(LandBiomeRules.COLD_STEPPE, LandBiomeRules.PARAMO, LandBiomeRules.ARID_HIGHLANDS),
+            "spawns_cold_variant_farm_animals", List.of(LandBiomeRules.COLD_STEPPE, LandBiomeRules.PARAMO, LandBiomeRules.TUNDRA, LandBiomeRules.MIRE, LandBiomeRules.ARID_HIGHLANDS),
             "spawns_warm_variant_frogs", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.CLOUD_FOREST),
             "spawns_gold_rabbits", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.SALT_FLAT),
             "is_mountain", List.of(LandBiomeRules.ARID_HIGHLANDS, LandBiomeRules.PARAMO),
@@ -76,6 +76,18 @@ public final class LandBiomeCompiler {
                 List.of("minecraft:glow_lichen", "minecraft:trees_jungle", "minecraft:flower_warm", "minecraft:patch_grass_jungle",
                         "minecraft:patch_large_fern", "minecraft:patch_leaf_litter", "minecraft:brown_mushroom_normal", "minecraft:red_mushroom_normal",
                         "minecraft:vines")));
+        // Tundra: the open cold edge next to the snow - no snow on it (the summer land), sparse vegetation, rabbits and foxes.
+        output.put(VanillaAssets.path("biome", LandBiomeRules.TUNDRA), biome(vanilla, "minecraft:taiga", order,
+                .18, .45, true, "#3d57d6", "#9aa05f", "#7f8a52", null, null,
+                creatures(e("minecraft:rabbit", 8, 2, 3), e("minecraft:fox", 6, 2, 4), e("minecraft:sheep", 4, 2, 4), e("minecraft:wolf", 2, 2, 4)),
+                List.of("minecraft:glow_lichen", "minecraft:trees_snowy", "minecraft:patch_grass_badlands", "minecraft:patch_berry_common",
+                        "minecraft:brown_mushroom_normal")));
+        // Mire: the boreal bog - dark peaty water, sparse spruce, ferns, berries, pools with lily pads (the pools: SurfaceDebris).
+        output.put(VanillaAssets.path("biome", LandBiomeRules.MIRE), biome(vanilla, "minecraft:taiga", order,
+                .22, .9, true, "#4b5a3d", "#7f8f4f", "#6c7c45", null, null,
+                creatures(e("minecraft:rabbit", 4, 2, 3), e("minecraft:fox", 4, 2, 4), e("minecraft:frog", 6, 2, 4)),
+                List.of("minecraft:glow_lichen", "minecraft:patch_large_fern", "minecraft:trees_snowy", "minecraft:patch_grass_taiga_2",
+                        "minecraft:patch_waterlily", "minecraft:brown_mushroom_taiga", "minecraft:patch_berry_rare")));
         // The overworld tag gains the land biomes; the gameplay tags each their members.
         JsonObject overworld = Objects.requireNonNull(output.get(OVERWORLD_TAG), "Missing overworld tag").getAsJsonObject().deepCopy();
         for (String id : LandBiomeRules.BIOMES) overworld.getAsJsonArray("values").add(id);
@@ -201,6 +213,8 @@ public final class LandBiomeCompiler {
         mine.add(biomeIs(LandBiomeRules.PARAMO, paramo()));
         mine.add(biomeIs(LandBiomeRules.CLOUD_FOREST, cloudForest()));
         mine.add(biomeIs(LandBiomeRules.VOLCANIC_FIELD, volcanicField()));
+        mine.add(biomeIs(LandBiomeRules.TUNDRA, tundra()));
+        mine.add(biomeIs(LandBiomeRules.MIRE, mire()));
         // After the two landform rules (top and below it), before every biome rule.
         JsonArray now = new JsonArray();
         for (int i = 0; i < seq.size(); i++) {
@@ -223,6 +237,30 @@ public final class LandBiomeCompiler {
                 List.of(layer(2, block("minecraft:dirt")), layer(3, block("minecraft:coarse_dirt")),
                         layer(5, sequence(noise("minecraft:calcite", .1, 9, block("minecraft:calcite")), block("minecraft:coarse_dirt"))),
                         layer(7, sequence(noise("minecraft:gravel", -.2, 9, block("minecraft:andesite")), block("minecraft:stone")))));
+    }
+    /** Tundra (cryosol): grass and sedge with patches of moss and lichen-coloured coarse soil; the stone polygons of the
+     * permafrost - a net of gravel along the cracks of a fine noise (its narrow band round zero draws polygons of 6-15 blocks).
+     * Below: a thin dark soil, the grey gleyed layer (coarse soil) over the frozen gravel and stone. Steep: rock. */
+    private static JsonObject tundra() {
+        return profile(sequence(steep(block("minecraft:stone"), loose("minecraft:gravel")),
+                        // Cracks of a noise of about 16 blocks: a net of polygons (a broader noise drew long gravel channels).
+                        noise("minecraft:ice", -.05, .05, loose("minecraft:gravel")),
+                        noise("minecraft:powder_snow", .40, 9, block("minecraft:moss_block")),
+                        noise("minecraft:packed_ice", .55, 9, block("minecraft:coarse_dirt")),
+                        block("minecraft:grass_block")),
+                List.of(layer(1, block("minecraft:dirt")), layer(3, block("minecraft:coarse_dirt")),
+                        layer(6, sequence(noise("minecraft:gravel", -.1, 9, loose("minecraft:gravel")), block("minecraft:stone")))));
+    }
+    /** Mire (histosol): a moss carpet over peat - moss, mud in the wet hollows, a little grass and podzol on the hummocks; peat
+     * (mud) three blocks deep, a clay seal under it. Steep: soil, not rock (a bog has no cliffs). */
+    private static JsonObject mire() {
+        // Hollows and hummocks of a few blocks (noises of 16 and 64 blocks): the broad "surface" and "calcite" noises drew
+        // fields of bare mud 90 blocks long and a kilometre without moss (audit of ef0fbd02).
+        return profile(sequence(noise("minecraft:ice", -9, -.45, block("minecraft:mud")),
+                        noise("minecraft:powder_snow", .62, 9, block("minecraft:podzol")),
+                        noise("minecraft:ice", .55, 9, block("minecraft:grass_block")),
+                        block("minecraft:moss_block")),
+                List.of(layer(3, block("minecraft:mud")), layer(4, block("minecraft:clay")), layer(6, block("minecraft:dirt"))));
     }
     /** Semi-desert (calcisol): coarse grey soil with sand patches, a gravel pavement and sparse grass; caliche (calcite) at
      * the third and fourth block, sandstone of the old fans below. Steep: rock. */

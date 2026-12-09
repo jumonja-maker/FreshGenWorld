@@ -5,9 +5,9 @@
   "name": "FreshGenerator",
   "description": "Natural world generation for Minecraft 26.3: great snow massifs with mountain biomes by real height, logical climate transitions, deep ocean floors with ridges and seamounts, rivers, lakes and waterfalls from a drainage model, stepped badlands mesas, ecological forests, glaciers and deep multi-level karst caves with rare, natural entrances - no new blocks; three cave biomes of its own (ice caves, lava tubes, magma caves).",
   "environment": "*",
-  "entrypoints": {"main": ["dev.freshgenerator.FreshGenerator"]},
+  "entrypoints": {"main": ["dev.freshgenerator.FreshGenerator"], "client": ["dev.freshgenerator.client.FreshGeneratorClient"]},
   "mixins": ["freshgenerator.mixins.json"],
   "authors": ["FreshGenerator contributors"],
   "license": "MIT",
-  "depends": {"minecraft": "26.3", "java": ">=25", "fabricloader": ">=0.20.1", "fabric-api": "*"}
+  "depends": {"minecraft": "26.3", "java": ">=25", "fabricloader": ">=0.20.1", "fabric-api": ">=0.165.0"}
 }

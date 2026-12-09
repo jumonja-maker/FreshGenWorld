@@ -62,6 +62,8 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
         return new Sampler(world, height.compileSampler(context));
     }
     @Override public DensityFunction rewriteChildren(DfRewriteRule rule) {
+        DensityFunction frozen = dev.freshgenerator.hydrology.VanillaDensityCompiler.freezeForExternal(this, rule);
+        if (frozen != null) return frozen;
         return new LandformDensity(rule.rewrite(height), arid.map(rule::rewrite), output, terrain.map(rule::rewrite), dryBanks.map(rule::rewrite));
     }
     @Override public Interval range() {
@@ -91,6 +93,10 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
         private static final Object NONE = new Object();
         World(Landforms model, DensitySampler ground) { this(model, ground, null); }
         World(Landforms model, DensitySampler ground, DensitySampler arid) { this.model = model; this.ground = ground; this.arid = arid; }
+        /** The coast forms over this landform ground (CoastFormDensity binds them when it compiles), or null. */
+        private volatile dev.freshgenerator.core.CoastForms coastForms;
+        void coastForms(dev.freshgenerator.core.CoastForms f) { coastForms = f; }
+        public dev.freshgenerator.core.CoastForms coastForms() { return coastForms; }
         /** Aridity at a rift site (read once per rift candidate; a caching context per call, as the ground). */
         @Override public double aridity(int x, int z) {
             return arid == null ? 0 : arid.sampleValue(SamplerContext.builder().enableCaches().build(), x, 0, z);
@@ -107,13 +113,13 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
         private final java.util.concurrent.atomic.AtomicReferenceArray<VolcanoCell> volcanoCells = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << 8);
         @Override public Landforms.Volcano volcano(int i, int j, Landforms m, Landforms.Ground g) {
             int slot = (i & 15) | (j & 15) << 4;
-            VolcanoCell e = volcanoCells.getOpaque(slot);
+            VolcanoCell e = volcanoCells.getAcquire(slot);
             if (e == null || e.i != i || e.j != j) {
                 long key = key(i, j, 1);
                 Object o = sites.get(key);
                 if (o == null) { var v = m.volcano(i, j, g); o = v == null ? NONE : v; trim(); sites.put(key, o); }
                 e = new VolcanoCell(i, j, o);
-                volcanoCells.setOpaque(slot, e);
+                volcanoCells.setRelease(slot, e);
             }
             return e.site == NONE ? null : (Landforms.Volcano) e.site;
         }
@@ -151,10 +157,10 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
         java.util.List<Object> candidates(int x, int z) {
             int ci = Math.floorDiv(x, Landforms.INFLUENCE_CELL), cj = Math.floorDiv(z, Landforms.INFLUENCE_CELL);
             int slot = (ci & INFLUENCE_MASK) | (cj & INFLUENCE_MASK) << INFLUENCE_BITS;
-            Influence e = influence.getOpaque(slot);
+            Influence e = influence.getAcquire(slot);
             if (e != null && e.i == ci && e.j == cj) return e.list;
             java.util.List<Object> list = model.candidates(ci, cj, this, this);
-            influence.setOpaque(slot, new Influence(ci, cj, list));
+            influence.setRelease(slot, new Influence(ci, cj, list));
             return list;
         }
         /** Landform height at (x, z) from the base height h there. */
@@ -227,23 +233,41 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
          * one running out over the sea (a shield on the shore raised the sea floor at Y52 to land at Y84 under a
          * cold_ocean biome and an ocean ruin, seed 7391827364 X-2555 Z-3920). */
         public boolean oceanIsland(int x, int z) {
+            // The islands of the coast forms (skerries, karst towers in the sea, the motu of atolls: CoastForms.island).
+            var f = coastForms;
+            if (f != null && f.island(x, z) != dev.freshgenerator.core.CoastForms.NONE) return true;
             java.util.List<Object> c = candidates(x, z);
             if (c.isEmpty()) return false;
             for (Object o : Landforms.touching(c, x, z))
                 if (o instanceof Landforms.Volcano v && v.covers(x, z)) return true;
             return false;
         }
-        /** The ground the landforms make at (x, z) where the cone of a volcano reaches it (before rivers), NaN
-         * elsewhere: marine structures keep to the water round it. */
+        /** The ground the landforms make at (x, z) where the cone of a volcano or an island of the coast forms reaches it
+         * (before rivers), NaN elsewhere: marine structures keep to the water round it. */
         public double islandGround(int x, int z) {
             if (!oceanIsland(x, z)) return Double.NaN;
             java.util.List<Object> t = Landforms.touching(candidates(x, z), x, z);
-            return model.apply(x, z, at(x, z), t, this, this);
+            double g = model.apply(x, z, at(x, z), t, this, this);
+            var f = coastForms;
+            return f == null ? g : f.apply(x, z, g);
         }
         /** Whether (x, z) lies inside a gorge or a crack, or within margin blocks of its walls (not a graben). */
         public boolean nearRift(int x, int z, double margin) {
             java.util.List<Object> c = candidates(x, z);
             return !c.isEmpty() && Landforms.nearRift(Landforms.touching(c, x, z), x, z, margin);
+        }
+        /** Whether no native spring may open at (x, z): the bowl of a crater (to 1.3 radii) and a karst tower - fresh walls of
+         * rock a spring pours down without end (audit of c3dd6c0b: 337 blocks of running water down the wall of a fresh
+         * crater in 300 ticks, seed -4756493632494684 X-16025 Z-14910; a lava spring on the wall of a tower in a jungle,
+         * seed 7530314643498206 X2760 Y118 Z6678). */
+        public boolean springFree(int x, int z) {
+            var f = coastForms;
+            if (f != null && f.towerRise(x, z) > 1) return true;
+            java.util.List<Object> c = candidates(x, z);
+            if (c.isEmpty()) return false;
+            for (Object o : Landforms.touching(c, x, z))
+                if (o instanceof Landforms.Crater cr && Math.hypot(x - cr.x, z - cr.z) < cr.radius * 1.3) return true;
+            return false;
         }
         /** Whether a crack of a rift may reach (x, z): a cheap test before the cracks themselves (one lookup). */
         public boolean cracksNear(int x, int z) { return Landforms.hasCracks(candidates(x, z)); }
@@ -271,7 +295,7 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
         /** The candidates of (x, z) when its influence cell is built already, else null: a read that builds nothing. */
         java.util.List<Object> builtCandidates(int x, int z) {
             int ci = Math.floorDiv(x, Landforms.INFLUENCE_CELL), cj = Math.floorDiv(z, Landforms.INFLUENCE_CELL);
-            Influence e = influence.getOpaque((ci & INFLUENCE_MASK) | (cj & INFLUENCE_MASK) << INFLUENCE_BITS);
+            Influence e = influence.getAcquire((ci & INFLUENCE_MASK) | (cj & INFLUENCE_MASK) << INFLUENCE_BITS);
             return e != null && e.i == ci && e.j == cj ? e.list : null;
         }
         /** hot() from a built influence cell only, null when the cell is not built (the server thread: snowfall after a
@@ -315,6 +339,14 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
                 if (!Double.isNaN(level)) return level;
             }
             return Double.NaN;
+        }
+        /** Whether any landform candidate lies in the influence cell containing (x, z). */
+        public boolean anyNearCell(int x, int z) { return !candidates(x, z).isEmpty(); }
+        /** Whether any active lava-crater volcano candidate lies in the influence cell containing (x, z). */
+        public boolean hasLavaNear(int x, int z) {
+            for (Object o : candidates(x, z))
+                if (o instanceof Landforms.Volcano v && v.lavaCrater()) return true;
+            return false;
         }
         /** Whether the surface of the lava lake at (x, z) is a crust plate (only meaningful where lavaAt is a level). */
         public boolean crustAt(int x, int z) {
@@ -436,6 +468,7 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
             switch (sampler) {
                 case Sampler s -> { return s.world(); }
                 case FissureSampler f -> { return f.world; }
+                case CoastFormDensity.Sampler cf -> sampler = cf.input();
                 case CachingDensitySampler cache -> sampler = cache.input();
                 case SliceFunction.YSampler horizontal -> sampler = horizontal.input();
                 default -> { return null; }

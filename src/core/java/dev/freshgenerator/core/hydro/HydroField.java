@@ -19,6 +19,12 @@ public final class HydroField {
      * tiles also held the whole old model in memory. */
     private volatile HydroModel model;
     private final ConcurrentHashMap<Long, Tile> tiles = new ConcurrentHashMap<>();
+    /** Lock-free direct-mapped front cache of query tiles (32 x 32 tiles = 4096 x 4096 blocks conflict-free):
+     * avoids Long boxing and ConcurrentHashMap lookup on every column evaluation and readiness check. */
+    private static final int RECENT_BITS = 5, RECENT_MASK = (1 << RECENT_BITS) - 1;
+    private record TileSlot(int qx, int qz, Tile tile) { }
+    private final java.util.concurrent.atomic.AtomicReferenceArray<TileSlot> recentTiles =
+            new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << (2 * RECENT_BITS));
     /** Query tiles being built: one thread builds a tile, the others wait for it (code audit 24.11 F-3: 42% of the
      * building time of a fresh area went into duplicates). */
     private final ConcurrentHashMap<Long, java.util.concurrent.CompletableFuture<Tile>> building = new ConcurrentHashMap<>();
@@ -39,8 +45,17 @@ public final class HydroField {
      * of the old model stay valid for the columns, but the fresh model holds none of their nodes: a tile of the old model
      * counted as ready made the server thread build the model (HydroIce, CaveBiomes, the spare resolver - audit 01.12 B-2). */
     public boolean ready(int x, int z) {
-        Tile t = tiles.get(HydroModel.hashed(HydroModel.node(Math.floorDiv(x, QUERY), Math.floorDiv(z, QUERY))));
-        return t != null && t.generation == model.generation;
+        int qx = x >> 7, qz = z >> 7;
+        int slot = (qx & RECENT_MASK) | ((qz & RECENT_MASK) << RECENT_BITS);
+        TileSlot s = recentTiles.getAcquire(slot);
+        if (s != null && s.qx == qx && s.qz == qz) return s.tile.generation == model.generation;
+        Tile t = tiles.get(HydroModel.hashed(HydroModel.node(qx, qz)));
+        if (t == null) return false;
+        if (t.generation == model.generation) {
+            recentTiles.setRelease(slot, new TileSlot(qx, qz, t));
+            return true;
+        }
+        return false;
     }
 
     static final class Tile {
@@ -50,10 +65,12 @@ public final class HydroField {
         /** Dry basins of the arid climates whose floor is a salt flat (HydroModel.playa). */
         final HydroModel.Group[] pans;
         final HydroOutlet[] outlets;
+        /** Deltas and estuaries at the river mouths reaching the tile (HydroMouth). */
+        final HydroMouth[] mouths;
         /** HydroModel.generation of the model that built the tile. */
         final int generation;
-        Tile(HydroReach[] reaches, HydroModel.Group[] lakes, HydroModel.Group[] pans, HydroOutlet[] outlets, int generation) {
-            this.reaches = reaches; this.lakes = lakes; this.pans = pans; this.outlets = outlets; this.generation = generation;
+        Tile(HydroReach[] reaches, HydroModel.Group[] lakes, HydroModel.Group[] pans, HydroOutlet[] outlets, HydroMouth[] mouths, int generation) {
+            this.reaches = reaches; this.lakes = lakes; this.pans = pans; this.outlets = outlets; this.mouths = mouths; this.generation = generation;
         }
     }
 
@@ -92,11 +109,20 @@ public final class HydroField {
     }
 
     Tile tile(int x, int z) {
-        int qx = Math.floorDiv(x, QUERY), qz = Math.floorDiv(z, QUERY);
-        long key = HydroModel.hashed(HydroModel.node(qx, qz));
-        Tile t = tiles.get(key);
-        // A tile the old model finished after a renewal is built again by the current one.
-        if (t == null || t.generation != model.generation) t = buildOnce(key, qx, qz);
+        int qx = x >> 7, qz = z >> 7;
+        int slot = (qx & RECENT_MASK) | ((qz & RECENT_MASK) << RECENT_BITS);
+        TileSlot s = recentTiles.getAcquire(slot);
+        int gen = model.generation;
+        Tile t;
+        if (s != null && s.qx == qx && s.qz == qz && s.tile.generation == gen) {
+            t = s.tile;
+        } else {
+            long key = HydroModel.hashed(HydroModel.node(qx, qz));
+            t = tiles.get(key);
+            // A tile the old model finished after a renewal is built again by the current one.
+            if (t == null || t.generation != gen) t = buildOnce(key, qx, qz);
+            recentTiles.setRelease(slot, new TileSlot(qx, qz, t));
+        }
         long now = clock;
         if (t.used != now) t.used = now;
         return t;
@@ -165,11 +191,17 @@ public final class HydroField {
         int i0 = Math.floorDiv(bx0, HydroModel.SPACING) - MARGIN, i1 = Math.floorDiv(bx1, HydroModel.SPACING) + MARGIN;
         int j0 = Math.floorDiv(bz0, HydroModel.SPACING) - MARGIN, j1 = Math.floorDiv(bz1, HydroModel.SPACING) + MARGIN;
         ArrayList<HydroReach> list = new ArrayList<>();
+        ArrayList<HydroMouth> mouths = new ArrayList<>();
         for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
             long n = HydroModel.node(i, j);
             if (model.channel(n) == 0) continue;
             HydroReach r = model.reach(n);
             if (r == null) continue;
+            // The mouth of a river reaches farther than the influence of its last reach (a delta's distributaries).
+            if (r.wet && r.end == HydroReach.INTO_SEA) {
+                HydroMouth mo = r.mouth(model);
+                if (mo != null && mo.intersects(bx0, bz0, bx1, bz1)) mouths.add(mo);
+            }
             if (r.maxX < bx0 || r.minX > bx1 || r.maxZ < bz0 || r.minZ > bz1) continue;
             list.add(r);
         }
@@ -189,13 +221,16 @@ public final class HydroField {
             if (o != null && o.intersects(bx0, bz0, bx1, bz1)) outlets.add(o);
         }
         return new Tile(list.toArray(new HydroReach[0]), lakes.toArray(new HydroModel.Group[0]), pans.toArray(new HydroModel.Group[0]),
-                outlets.toArray(new HydroOutlet[0]), model.generation);
+                outlets.toArray(new HydroOutlet[0]), mouths.toArray(new HydroMouth[0]), model.generation);
     }
     /** Replaces a full model by a fresh one (once, whichever thread sees it first) and forgets the query tiles of the old
      * one: the worker threads build them again from the fresh model, the server thread sees them as not ready. */
     HydroModel renew(HydroModel full) {
         synchronized (this) {
-            if (model == full) { model = full.fresh(); builds.set(0); tiles.clear(); }
+            if (model == full) {
+                model = full.fresh(); builds.set(0); tiles.clear();
+                for (int i = 0; i < recentTiles.length(); i++) recentTiles.setRelease(i, null);
+            }
             return model;
         }
     }
@@ -263,10 +298,10 @@ public final class HydroField {
      * of a column there (structure starts, /locate - code review 30.11). A pure memo. */
     public java.util.List<double[]> springsNearChunk(int cx0, int cz0) {
         int slot = ((cx0 >> 4) & 31) | ((cz0 >> 4) & 31) << 5;
-        ChunkSprings e = chunkSprings.getOpaque(slot);
+        ChunkSprings e = chunkSprings.getAcquire(slot);
         if (e != null && e.cx == cx0 && e.cz == cz0) return e.list;
         java.util.List<double[]> list = java.util.List.copyOf(springsIn(cx0 - 24, cz0 - 24, cx0 + 39, cz0 + 39));
-        chunkSprings.setOpaque(slot, new ChunkSprings(cx0, cz0, list));
+        chunkSprings.setRelease(slot, new ChunkSprings(cx0, cz0, list));
         return list;
     }
     private record ChunkSprings(int cx, int cz, java.util.List<double[]> list) { }
@@ -277,6 +312,41 @@ public final class HydroField {
         for (HydroReach r : reachesIn(x0 - 8, z0 - 8, x1 + 8, z1 + 8)) {
             double[] sp = r.resurgence(model);
             if (sp != null && sp[0] + sp[2] >= x0 && sp[0] - sp[2] <= x1 && sp[1] + sp[2] >= z0 && sp[1] - sp[2] <= z1) out.add(sp);
+        }
+        return out;
+    }
+    /** The delta whose plain holds (x, z) - inside the box of its distributaries - or null (the dressing of the delta plain:
+     * mud, clay and reeds; user request 08.12). */
+    public HydroMouth deltaAt(int x, int z) {
+        for (HydroMouth m : tile(x, z).mouths) if (m.delta && m.inBox(x, z)) return m;
+        return null;
+    }
+    /** Whether (x, z) lies in the water of an oxbow lake (the dressing: lily pads and reeds). */
+    public boolean oxbowAt(int x, int z) {
+        for (HydroReach r : tile(x, z).reaches) {
+            if (!r.inBox(x, z)) continue;
+            double[] ox = r.oxbow(model);
+            if (ox != null && HydroReach.oxbowEdge(ox, x + 0.5, z + 0.5, null) < 0) return true;
+        }
+        return false;
+    }
+    /** Whether an oxbow lake may reach the chunk at (x0, z0): the reaches of its own query tile only (a loop lies within the
+     * influence of its reach) - no tile is built for it on the decoration step (audit K19). */
+    public boolean oxbowNearChunk(int x0, int z0) {
+        for (HydroReach r : tile(x0 + 8, z0 + 8).reaches) {
+            double[] ox = r.oxbow(model);
+            if (ox == null) continue;
+            double e = ox[2] * 1.3 + ox[3] + 4;
+            if (ox[0] + e >= x0 && ox[0] - e <= x0 + 15 && ox[1] + e >= z0 && ox[1] - e <= z0 + 15) return true;
+        }
+        return false;
+    }
+    /** Oxbow lakes {centre x, z, radius, half width, level, ...} of the reaches meeting a block box (audits). */
+    public java.util.List<double[]> oxbowsIn(int x0, int z0, int x1, int z1) {
+        java.util.List<double[]> out = new java.util.ArrayList<>();
+        for (HydroReach r : reachesIn(x0, z0, x1, z1)) {
+            double[] ox = r.oxbow(model);
+            if (ox != null && ox[0] >= x0 && ox[0] <= x1 && ox[1] >= z0 && ox[1] <= z1) out.add(ox);
         }
         return out;
     }
@@ -436,6 +506,11 @@ public final class HydroField {
         }
         double carve = Double.POSITIVE_INFINITY, ownerCarve = Double.POSITIVE_INFINITY;
         int water = HydroModel.NO_WATER, kind = NONE, hold = HydroModel.NO_WATER;
+        // A karst tower (HydroInputs.formRise) stands on the ground its valleys cut: they cut the natural ground under it
+        // (hn), and the tower rises on that. The valley profile faded toward the column's ground with the tower on it took
+        // a cut that grew with the tower's height (a sea tower beside a river mouth lost 15 of its 56 blocks, seed 42
+        // X6593 Z5751); without the rise at all, a tower of 27 was cut to a stump of 6 (seed 8675309 X-5510 Z3558).
+        double form = count > 0 || t.outlets.length > 0 || t.mouths.length > 0 ? model.inputs.formRise(x, z) : 0, hn = h0 - form;
         // Owner of the column: the channel whose water (or dry bed) it shows. A wet channel always wins over a dry
         // one crossing it (a dry wash cannot remove a river's water); among equals the deeper bed wins.
         boolean owned = false, ownerWet = false;
@@ -444,7 +519,7 @@ public final class HydroField {
             HydroReach r = found[q];
             double d = tmp[q * 2], arc = tmp[q * 2 + 1];
             r.evaluate(model, x, z, d, arc, tmp[SIDE + q], ev, r.wet && barsAllowed(found, tmp, count, q));
-            double ew = edgeWeight(r, d), zr = edgeFade(ev[0], h0, ew);
+            double ew = edgeWeight(r, d), zr = edgeFade(ev[0], hn, ew);
             tmp[EW + q] = ew;
             if (r.wet) {
                 double wd = Math.max(0, d - r.width(arc) / 2);
@@ -455,7 +530,7 @@ public final class HydroField {
             // The carve never stands above the natural ground: far out, a V-valley profile lies hundreds of blocks above
             // it, and the ridge toward a separate valley (combine) rose by that height over 12 blocks - a dry wall of 18
             // blocks between two columns 90 blocks from the river (unit test valleyCarveEndsWithoutWalls).
-            tmp[CARVES + q] = Math.min(zr, h0); tmp[FLAGS + q] = inChannel ? 1 : 0;
+            tmp[CARVES + q] = Math.min(zr, hn); tmp[FLAGS + q] = inChannel ? 1 : 0;
             // Rank: a wet channel whose water covers this column, then a wet channel (its very edge), then a dry wash.
             int rank = r.wet ? (zr <= ev[1] ? 2 : 1) : 0;
             if (inChannel && (!owned || rank > ownerRank || (rank == ownerRank && zr < ownerCarve))) {
@@ -494,7 +569,7 @@ public final class HydroField {
             if (Double.isInfinite(ev[0])) continue;
             // The notch sides end at the outlet's carving reach: fade the cut over the last blocks (no wall there).
             double xb = ev[3] - o.half, zo = ev[0];
-            if (zo < h0) zo = h0 - (h0 - zo) * HydroClimate.smooth(HydroOutlet.INFLUENCE, HydroOutlet.INFLUENCE - OUTLET_FADE, xb);
+            if (zo < hn) zo = hn - (hn - zo) * HydroClimate.smooth(HydroOutlet.INFLUENCE, HydroOutlet.INFLUENCE - OUTLET_FADE, xb);
             carve = Math.min(carve, zo);
             double wd = Math.max(0, ev[3] - o.half);
             if (wd < out.wetDistance) { out.wetDistance = wd; out.nearWater = (int) ev[4]; }
@@ -510,7 +585,8 @@ public final class HydroField {
         // A wet channel keeps its own bed: the ridge kept between separate valleys (or a dry wash) never raises the
         // ground inside it above the water (audit 22.11 N-02/H03).
         if (owned && ownerWet) carve = Math.min(carve, ownerCarve);
-        double terrain = Math.min(h0, carve);
+        // The tower on the carved natural ground (never in a wet channel: the channel keeps its bed).
+        double terrain = owned && ownerWet ? Math.min(h0, carve) : carve >= hn ? h0 : Math.min(h0, carve + form);
         // Inside a sink the valleys of its own reaches cut into the rift wall right at its edge, where the column outside
         // saw none of them: a step of 78 blocks between two dry columns (audit 28.11: seed -869037079925913110 X4822/4823
         // Z1752, ground 147 beside 69; the base wall there falls 11 blocks). The cut grows with the distance from the edge
@@ -560,6 +636,45 @@ public final class HydroField {
                 water = (int) pool[3]; hold = water; kind = POOL;
                 out.wetDistance = 0; out.nearWater = water; out.width = 2 * pool[2];
                 break;
+            }
+        }
+        // Oxbow lakes (HydroReach.oxbow): a crescent of still water beside a wide lowland river, never in a channel.
+        if (!owned && water == HydroModel.NO_WATER) {
+            double[] bed = scratch.pr;
+            for (int q = 0; q < count; q++) {
+                double[] ox = found[q].oxbow(model);
+                if (ox == null) continue;
+                double d = HydroReach.oxbowEdge(ox, x + 0.5, z + 0.5, bed);
+                if (d < 0) {
+                    terrain = Math.min(terrain, bed[0]);
+                    water = (int) ox[4]; hold = water; kind = POOL;
+                    out.wetDistance = 0; out.nearWater = water; out.width = 2 * ox[3];
+                    break;
+                }
+                if (d < out.wetDistance) { out.wetDistance = d; out.nearWater = (int) ox[4]; }
+            }
+        }
+        // Deltas and estuaries (HydroMouth): the channels of a delta at the river's level, the widening funnel of an estuary
+        // and its gentle banks. Never over a lake or a pool; a river's own channel keeps its water.
+        if (t.mouths.length > 0 && (water == HydroModel.NO_WATER || owned && ownerWet && kind == RIVER)) {
+            double[] mev = scratch.ev, tmp3 = scratch.pr;
+            for (HydroMouth mo : t.mouths) {
+                if (!mo.inBox(x, z)) continue;
+                mo.evaluate(x + 0.5, z + 0.5, mev, tmp3);
+                if (!Double.isNaN(mev[0])) {
+                    terrain = Math.min(terrain, mev[0]);
+                    // On land the channel holds the river's water; out at sea the native sea does.
+                    if (h0 >= HydroModel.SEA_LEVEL && !(owned && ownerWet)) {
+                        water = mo.level; hold = water; kind = RIVER; owned = true; ownerWet = true;
+                        out.width = Math.max(out.width, 4);
+                    }
+                    out.wetDistance = 0; out.nearWater = mo.level;
+                } else {
+                    // The gentle banks lower the natural ground; a karst tower stands on them (a sea tower beside an
+                    // estuary lost 15 of its 56 blocks to the bank slope, seed 42 X6593 Z5751).
+                    if (mev[2] + form < terrain && mev[2] >= mo.level + 1) terrain = mev[2] + form;
+                    if (mev[1] < out.wetDistance) { out.wetDistance = mev[1]; out.nearWater = mo.level; }
+                }
             }
         }
         // Karst springs (HydroReach.resurgence): the head of a stream in the karst rises from a deep round pool at the

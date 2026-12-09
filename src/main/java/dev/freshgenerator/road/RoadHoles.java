@@ -50,6 +50,10 @@ final class RoadHoles implements RoadRouter.Blocked {
             // the route keeps off them as off the other holes of the noise (02.12, three kinds of rifts).
             if (landforms.nearCrack(x, z, 2 + MARGIN)) return true;
             List<Object> sites = landforms.near(x, z);
+            // The funnel of a ponor: a path along its edge broke for 18 blocks on its steep side (audit of c3dd6c0b, seed
+            // -2275362263751131 X7005..7054 Z-1613).
+            for (Object o : sites)
+                if (o instanceof dev.freshgenerator.core.Landforms.Ponor p && Math.hypot(x - p.x, z - p.z) < p.radius * 1.25 + MARGIN) return true;
             if (!sites.isEmpty()) for (int[] o : TUBE_PROBES) {
                 double[] tube = LavaTubes.span(sites, x + o[0], z + o[1]);
                 if (tube != null && tube[2] > 0) return true;

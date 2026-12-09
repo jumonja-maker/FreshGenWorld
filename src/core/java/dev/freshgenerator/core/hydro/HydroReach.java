@@ -41,7 +41,7 @@ public final class HydroReach {
         from = to = HydroModel.NONE; wet = false; mainstem = false; end = TERMINAL; px = pz = s = bankCeil = center = bend = new double[0];
         length = w0 = w1 = fp = influence = minX = minZ = maxX = maxZ = bankCeilMin = 0; d0 = d1 = 0; valley = null;
         fpA = fpB = bankA = bankB = s1A = s1B = s2A = s2B = 0;
-        widthSeed = 0; terraced = false; headRun = 0; big = 0; lipWidth = 0; spread = 1; spreadEnd = 0;
+        widthSeed = 0; terraced = false; riverTerraces = false; headRun = 0; big = 0; lipWidth = 0; spread = 1; spreadEnd = 0;
     }
 
     private HydroReach(long from, long to, boolean wet, boolean mainstem, int end, double[] px, double[] pz, double w0, double w1, int d0, int d1,
@@ -50,6 +50,7 @@ public final class HydroReach {
         this.w0 = w0; this.w1 = w1; this.d0 = d0; this.d1 = d1; this.valley = valley;
         fpA = valley.floodplain(w0); fpB = valleyB.floodplain(w1); bankA = valley.bank; bankB = valleyB.bank;
         terraced = valley == HydroClimate.Valley.CANYON && valleyB == HydroClimate.Valley.CANYON;
+        riverTerraces = !terraced && wet && Math.max(w0, w1) >= TERRACE_FROM && terraceValley(valley) && terraceValley(valleyB);
         s1A = valley.s1; s1B = valleyB.s1; s2A = valley.s2; s2B = valleyB.s2;
         int n = px.length;
         s = new double[n];
@@ -165,6 +166,7 @@ public final class HydroReach {
         // the wet node's, so that its end stays on the channel it joins.
         double mw0 = meanderWidth(m, key), mw1 = end == INTO_CHANNEL && m.channel(to) > 0 ? meanderWidth(m, to) : mw0;
         meander(px, pz, mw0, mw1, flatness(m.slope(key)), end == INTO_CHANNEL || end == INTO_SEA ? flatness(m.slope(to)) : 0, m.seed);
+        avoidForms(m, px, pz, Math.max(w0, w1) * 0.75 + 3);
         HydroClimate.Valley valley = HydroClimate.valley(s0, wet, m.slope(key), m.h(key));
         HydroClimate.Valley valleyB = end == INTO_CHANNEL && m.channel(to) > 0
                 ? HydroClimate.valley(m.setting(to), m.channel(to) == 2, m.slope(to), m.h(to)) : valley;
@@ -184,6 +186,67 @@ public final class HydroReach {
     }
     /** Depth below the natural node level from which a reach runs in the gorge of a big waterfall (blocks). */
     static final double GORGE_MIN = 3;
+
+    /** The channel goes round the karst towers (HydroInputs.formRise) instead of through them: the lattice nodes keep off
+     * a tower (it stands high), but the smooth curve between two nodes clipped 1-2 % of the towers and its channel cut a
+     * slot through them (audit of aed8b0a2, seed 8675309 X-5755 Z3752, seed 42 X-499 Z8862). The sample whose channel
+     * (half width half) needs the largest sideways offset to keep off a tower (its nearer free side) moves by it, and the
+     * samples round it by a smooth bump AVOID_RUN times as long as the offset each way, all along that sample's normal;
+     * up to AVOID_ROUNDS rounds. Offsets along the normals of moved neighbours (the first version) turned a short reach
+     * into a zigzag - a grid of channels round the tower foot - and along the local normals of a winding creek into
+     * loops. The bump fades out over the last AVOID_TAPER blocks: the nodes and the joins with the next reaches stay
+     * (path points keep off the towers themselves, HydroModel.offForms). */
+    static void avoidForms(HydroModel m, double[] px, double[] pz, double half) {
+        int n = px.length;
+        if (n < 5) return;
+        double length = 0;
+        for (int i = 1; i < n; i++) length += Math.sqrt((px[i] - px[i - 1]) * (px[i] - px[i - 1]) + (pz[i] - pz[i - 1]) * (pz[i] - pz[i - 1]));
+        double step = length / (n - 1);
+        if (step < 1e-9) return;
+        // One bump per round, round the sample that needs the largest offset, along that sample's normal: a displacement
+        // in one direction with a slope below 1 never folds the line (offsets along the local normals of a winding creek
+        // did: loops where the offset exceeded the radius of a bend).
+        for (int round = 0; round < AVOID_ROUNDS; round++) {
+            int worst = -1; double worstOff = 0, wx = 0, wz = 0;
+            for (int i = 1; i < n - 1; i++) {
+                double tx = px[i + 1] - px[i - 1], tz = pz[i + 1] - pz[i - 1], tl = Math.sqrt(tx * tx + tz * tz);
+                if (tl < 1e-9) continue;
+                double ax = -tz / tl, az = tx / tl;
+                if (clear(m, px[i], pz[i], ax, az, half)) continue;
+                double l = freeOffset(m, px[i], pz[i], ax, az, half, 1), r = freeOffset(m, px[i], pz[i], ax, az, half, -1);
+                if (l <= 0 && r <= 0) continue;
+                boolean toLeft = r <= 0 || (l > 0 && l <= r);
+                double d = toLeft ? l : r;
+                if (d > worstOff) { worstOff = d; worst = i; double sg = toLeft ? 1 : -1; wx = ax * sg; wz = az * sg; }
+            }
+            if (worst < 0) return;
+            double run = Math.max(AVOID_SPREAD, AVOID_RUN * worstOff);
+            for (int i = 1; i < n - 1; i++) {
+                double t = Math.abs(i - worst) * step / run;
+                if (t >= 1) continue;
+                double s = worstOff * 0.5 * (1 + Math.cos(Math.PI * t)) * HydroClimate.smooth(0, AVOID_TAPER, Math.min(i, n - 1 - i) * step);
+                px[i] += wx * s; pz[i] += wz * s;
+            }
+        }
+    }
+    /** The smallest sideways offset (blocks, 1..AVOID_MAX) toward side sg at which the channel keeps off every form;
+     * 0 when none within AVOID_MAX does (the channel stays: a bend that large would leave the valley). */
+    private static double freeOffset(HydroModel m, double x, double z, double nx, double nz, double half, int sg) {
+        for (double d = 1; d <= AVOID_MAX; d += 1) if (clear(m, x + nx * d * sg, z + nz * d * sg, nx, nz, half)) return d;
+        return 0;
+    }
+    /** Whether a channel of half width half at (x, z) across the normal (nx, nz) keeps off every form. */
+    private static boolean clear(HydroModel m, double x, double z, double nx, double nz, double half) {
+        return m.inputs.formRise((int) Math.floor(x), (int) Math.floor(z)) <= 0.5
+                && m.inputs.formRise((int) Math.floor(x + nx * half), (int) Math.floor(z + nz * half)) <= 0.5
+                && m.inputs.formRise((int) Math.floor(x - nx * half), (int) Math.floor(z - nz * half)) <= 0.5;
+    }
+    static final double AVOID_MAX = 32;
+    static final int AVOID_ROUNDS = 3;
+    /** Smallest half length of the bend round a tower (blocks), and its length per block of offset. */
+    static final double AVOID_SPREAD = 10, AVOID_RUN = 2.5;
+    /** The bend fades out over this many blocks at both ends of the reach. */
+    static final double AVOID_TAPER = 6;
 
     /** Meanders (audit 23.11 B-8: reaches were straight between lattice nodes). A smooth seeded displacement field
      * with a wavelength of ~11 channel widths (Leopold & Wolman 1960) moves the centreline of wide rivers on flat
@@ -298,7 +361,7 @@ public final class HydroReach {
      * widest point, base * (1 + variation), grows with the base width, so maxWidth() bounds every reach. */
     static double variation(double base) { return WIDTH_VARIATION + CREEK_VARIATION * (1 - HydroClimate.smooth(4, 8, base)); }
     static final double WIDTH_VARIATION = 0.22, CREEK_VARIATION = 0.10, MIN_ARC_WIDTH = 2;
-    private final long widthSeed;
+    final long widthSeed;
     /** Smooth seeded 1-D value noise in [-1, 1]. */
     private double noise1(double u) {
         int i = (int) Math.floor(u); double f = u - i, sm = f * f * (3 - 2 * f);
@@ -314,9 +377,29 @@ public final class HydroReach {
         double r = lerp(s1A, s1B, arc) * x + lerp(s2A, s2B, arc) * x * x;
         // Badlands canyons: stepped walls (ledges every TERRACE blocks) instead of one smooth slope (audit 23.11 B-9).
         if (terraced) { double u = r / TERRACE, f = u - Math.floor(u); r = TERRACE * (Math.floor(u) + HydroClimate.smooth(0.55, 1, f)); }
+        // River terraces of a large valley (user request 08.12): the old floodplains the river cut down through stand as one
+        // or two steps over the present one - a flat tread, then a riser - before the valley side goes on (the Rhine, the
+        // Thames). Only cut (a tread is lower than the slope it replaces), always above the bank: no water changes.
+        // The height of a step and its strength follow the width of the river along the reach (continuous over the joints
+        // of reaches): none under TERRACE_FROM blocks of width, full from TERRACE_FULL.
+        else if (riverTerraces) {
+            double width = w0 + (w1 - w0) * Math.clamp(arc / Math.max(1e-9, length), 0, 1);
+            double k = HydroClimate.smooth(TERRACE_FROM, TERRACE_FULL, width), h = Math.clamp(2.5 + 0.25 * width, 4, 6.5);
+            if (k > 0 && r < 2 * h) {
+                double u = r / h, f = u - Math.floor(u);
+                r += (h * (Math.floor(u) + HydroClimate.smooth(TREAD, 1, f)) - r) * k;
+            }
+        }
         return r;
     }
+    /** Whether the valley of the reach may carry river terraces, the share of each step that is its flat tread and the
+     * widths of the river over which they come in. */
+    final boolean riverTerraces;
+    static final double TREAD = 0.6, TERRACE_FROM = 6, TERRACE_FULL = 9;
     static final double TERRACE = 6;
+    static boolean terraceValley(HydroClimate.Valley v) {
+        return v == HydroClimate.Valley.LOWLAND || v == HydroClimate.Valley.HILL || v == HydroClimate.Valley.U;
+    }
     final boolean terraced;
     int depth(double arc) { return (int) Math.round(d0 + (d1 - d0) * Math.min(1, Math.max(0, arc / length))); }
     public double bankCeiling() { return bankCeilMin; }
@@ -1003,6 +1086,155 @@ public final class HydroReach {
         return r.length == 0 ? null : r;
     }
     private volatile double[] resurgence;
+
+    /** An oxbow lake (user request 04.12): a crescent of still water beside a wide lowland river - a meander loop the
+     * river cut through and left (the Mississippi, the Ob, the Amazon floodplains). Beside a wet reach at least OX_WIDTH
+     * wide on a flat floodplain (not in a canyon, not in the arctic or the dry lands), for OX_SHARE of the reaches: a ring
+     * sector of radius 14-26 round a centre beside the river, open toward it, a neck of dry ground at least OX_NECK blocks
+     * wide between its ends and the channel. Its water stands a block under the lowest natural ground round it (the
+     * containment rule cannot raise natural ground), within a block or two of the river's; no other channel near.
+     * {centre x, z, radius, half width, water level, direction away from the river x, z}, or null. */
+    public double[] oxbow(HydroModel m) {
+        double[] o = oxbow;
+        if (o == null) {
+            double[] c = oxbowCandidate(m);
+            o = c == null || !oxbowFree(m, c) ? NO_POOL : c;
+            oxbow = o;
+        }
+        return o.length == 0 ? null : o;
+    }
+    private volatile double[] oxbow, oxbowCandidate;
+    /** The oxbow this reach would have on its own (before its neighbours are asked). */
+    double[] oxbowCandidate(HydroModel m) {
+        double[] c = oxbowCandidate;
+        if (c == null) { c = buildOxbow(m); oxbowCandidate = c; }
+        return c.length == 0 ? null : c;
+    }
+    /** Whether a candidate keeps clear of the other channels and of the candidates of other reaches of higher priority:
+     * the lattice nodes alone let the loops of neighbouring reaches cross (audit of aed8b0a2, seed 5551234 X80 Z3420:
+     * three crescents over each other). A pure function of the candidates: the same answer from any reach. */
+    private boolean oxbowFree(HydroModel m, double[] c) {
+        double reachOut = c[2] * 1.25 + c[3];
+        int i0 = (int) Math.floor((c[0] - reachOut - 80) / HydroModel.SPACING), i1 = (int) Math.floor((c[0] + reachOut + 80) / HydroModel.SPACING);
+        int j0 = (int) Math.floor((c[1] - reachOut - 80) / HydroModel.SPACING), j1 = (int) Math.floor((c[1] + reachOut + 80) / HydroModel.SPACING);
+        double[] pr = new double[2];
+        for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) {
+            long n = HydroModel.node(i, j);
+            if (n == from || m.channel(n) == 0) continue;
+            HydroReach r = m.reach(n);
+            if (r == null) continue;
+            // Another channel through or beside the loop.
+            for (int k = 0; k <= 16; k++) {
+                double a = -OX_SPAN + 2 * OX_SPAN * k / 16, ux = c[5] * Math.cos(a) - c[6] * Math.sin(a), uz = c[6] * Math.cos(a) + c[5] * Math.sin(a);
+                double rr = oxbowRadius(c, a), x = c[0] + ux * rr, z = c[1] + uz * rr;
+                if (!r.inBox((int) Math.floor(x), (int) Math.floor(z))) continue;
+                r.project(x, z, pr);
+                if (pr[0] < r.width(pr[1]) / 2 + c[3] + 4) return false;
+            }
+            // A neighbour's loop of a higher priority in the way.
+            if (!r.wet) continue;
+            double[] o = r.oxbowCandidate(m);
+            if (o == null) continue;
+            double gap = Math.hypot(o[0] - c[0], o[1] - c[1]);
+            if (gap < (o[2] * 1.25 + o[3]) + reachOut + 6 && (o[9] > c[9] || o[9] == c[9] && r.from < from)) return false;
+        }
+        return true;
+    }
+    static final double OX_SHARE = 0.16, OX_WIDTH = 5, OX_NECK = 6, OX_SPAN = Math.toRadians(118);
+    private double[] buildOxbow(HydroModel m) {
+        if (!wet || length < 20 || big > 0 || valley == HydroClimate.Valley.CANYON) return NO_POOL;
+        long h = HydroModel.hash(widthSeed ^ 0x0B0B0BL, HydroModel.ni(from), HydroModel.nj(from));
+        if ((h >>> 11) * 0x1.0p-53 >= OX_SHARE) return NO_POOL;
+        double arc = length * 0.5, w = width(arc);
+        if (w < OX_WIDTH) return NO_POOL;
+        HydroClimate.Setting set = m.setting(from);
+        if (set == HydroClimate.Setting.ARCTIC || set.arid || set == HydroClimate.Setting.ALPINE) return NO_POOL;
+        int river = waterLevel(m, arc);
+        if (river == HydroModel.NO_WATER || river > OX_HIGHEST || Math.abs(waterLevel(m, 0) - waterLevel(m, length)) > 1) return NO_POOL;
+        double[] p = pointAt(arc), q = pointAt(Math.min(length, arc + 4));
+        double tx = q[0] - p[0], tz = q[1] - p[1], tl = Math.hypot(tx, tz);
+        if (tl < 1e-6) return NO_POOL;
+        tx /= tl; tz /= tl;
+        double side = (HydroModel.hash(h, 3, 4) & 1) == 0 ? 1 : -1, nx = -tz * side, nz = tx * side;
+        double u1 = (HydroModel.hash(h, 5, 6) >>> 11) * 0x1.0p-53, u2 = (HydroModel.hash(h, 7, 8) >>> 11) * 0x1.0p-53;
+        double radius = 14 + 12 * u1, half = Math.max(2.5, Math.min(4.5, w * 0.4)) * (0.85 + 0.3 * u2);
+        double gap = OX_NECK + 2 * u2, offset = w / 2 + gap + half + radius * Math.cos(Math.PI - OX_SPAN) ;
+        double cx = p[0] + nx * offset * 1.12, cz = p[1] + nz * offset * 1.12;
+        double p1 = ((HydroModel.hash(h, 9, 10) >>> 11) * 0x1.0p-53) * 6.283, p2 = ((HydroModel.hash(h, 11, 12) >>> 11) * 0x1.0p-53) * 6.283;
+        double[] shape = {cx, cz, radius, half, 0, nx, nz, p1, p2};
+        // The floodplain: the natural ground along the crescent and just beyond its banks.
+        double low = Double.POSITIVE_INFINITY, high = Double.NEGATIVE_INFINITY;
+        for (int k = 0; k <= 32; k++) {
+            double a = -OX_SPAN + 2 * OX_SPAN * k / 32, ux = nx * Math.cos(a) - nz * Math.sin(a), uz = nz * Math.cos(a) + nx * Math.sin(a);
+            double r0 = oxbowRadius(shape, a);
+            for (double rr : new double[]{r0 - half - 2, r0, r0 + half + 2}) {
+                double g = m.terrain.at(cx + ux * rr, cz + uz * rr);
+                if (rr != r0) low = Math.min(low, g);
+                high = Math.max(high, g);
+            }
+        }
+        int level = (int) Math.floor(low) - 1;
+        if (level < river - 1 || level > river + 2 || level < HydroModel.SEA_LEVEL + 1 || high > level + 5) return NO_POOL;
+        // No other channel near: the lattice nodes round the crescent carry no water but this river's.
+        int i0 = (int) Math.floor((cx - radius - 40) / HydroModel.SPACING), i1 = (int) Math.floor((cx + radius + 40) / HydroModel.SPACING);
+        int j0 = (int) Math.floor((cz - radius - 40) / HydroModel.SPACING), j1 = (int) Math.floor((cz + radius + 40) / HydroModel.SPACING);
+        for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) {
+            long n = HydroModel.node(i, j);
+            if (n == from || n == to || m.channel(n) == 0) continue;
+            if (Math.hypot(m.x(n) - cx, m.z(n) - cz) < radius + half + 24) {
+                // A node of this same river upstream or downstream is fine if it lies on the river's side.
+                double side2 = (m.x(n) - p[0]) * nx + (m.z(n) - p[1]) * nz;
+                if (side2 > w / 2 + gap) return NO_POOL;
+            }
+        }
+        return new double[]{cx, cz, radius, half, level, nx, nz, p1, p2, (HydroModel.hash(h, 13, 14) >>> 11) * 0x1.0p-53};
+    }
+    /** The delta or estuary at the mouth of this reach into the sea (HydroMouth), or null. */
+    public HydroMouth mouth(HydroModel m) {
+        Object o = mouth;
+        if (o == null) {
+            HydroMouth b = end == INTO_SEA && wet ? HydroMouth.build(m, this) : null;
+            o = b == null ? NO_MOUTH : b;
+            mouth = o;
+        }
+        return o == NO_MOUTH ? null : (HydroMouth) o;
+    }
+    private volatile Object mouth;
+    private static final Object NO_MOUTH = new Object();
+    /** Highest river level an oxbow forms beside (lowland floodplains). */
+    static final int OX_HIGHEST = 92;
+    /** Distance of a point from an oxbow's water edge (negative inside) and its bed there (NaN outside). */
+    /** The loop's radius toward the signed angle phi from its axis: an old meander is no circle. */
+    static double oxbowRadius(double[] o, double phi) { return o[2] * (1 + 0.13 * Math.sin(2 * phi + o[7]) + 0.07 * Math.sin(3 * phi + o[8])); }
+    static double oxbowEdge(double[] o, double x, double z, double[] bed) {
+        double dx = x - o[0], dz = z - o[1], r2 = dx * dx + dz * dz;
+        // Far from the loop: nothing to compute (most columns of a reach's influence).
+        double reach = o[2] * 1.25 + o[3] + 2;
+        if (r2 > reach * reach) { if (bed != null) bed[0] = Double.NaN; return Math.sqrt(r2) - reach; }
+        double r = Math.sqrt(r2);
+        double cos = r < 1e-6 ? 1 : (dx * o[5] + dz * o[6]) / r, ang = Math.acos(Math.max(-1, Math.min(1, cos)));
+        double sg = Math.signum(-dx * o[6] + dz * o[5]);
+        double half;
+        double d;
+        if (ang <= OX_SPAN) {
+            // Narrower toward the ends of the loop (they silt up first).
+            half = o[3] * (0.55 + 0.45 * Math.cos(ang / OX_SPAN * Math.PI / 2));
+            d = Math.abs(r - oxbowRadius(o, sg * ang)) - half;
+        } else {
+            // Rounded ends.
+            double re = oxbowRadius(o, sg * OX_SPAN);
+            double ex = o[0] + re * (o[5] * Math.cos(OX_SPAN) - o[6] * Math.sin(OX_SPAN) * sg),
+                   ez = o[1] + re * (o[6] * Math.cos(OX_SPAN) + o[5] * Math.sin(OX_SPAN) * sg);
+            half = o[3] * 0.55;
+            d = Math.hypot(x - ex, z - ez) - half;
+        }
+        if (bed != null) {
+            if (d < 0) { double u = Math.min(1, -d / Math.max(1, half)); bed[0] = o[4] - 1 - 1.8 * u; }
+            else bed[0] = Double.NaN;
+        }
+        return d;
+    }
+
     /** Share of the karst spring heads that rise from a spring pool, and the least karst field there. */
     static final double RESURGENCE_SHARE = 0.8, RESURGENCE_KARST = dev.freshgenerator.core.Landforms.KARST + 0.03;
     /** Depth of a spring pool under its water at the rim and at the centre. */

@@ -39,13 +39,13 @@ public final class ForestEnvironment {
     public static final List<String> UNDERSTORY=List.of("patch_grass_forest","patch_grass_taiga_2",
         "patch_grass_jungle","patch_grass_savanna","patch_large_fern","patch_bush","bamboo","bamboo_light");
     private static final int[][] CARDINALS={{1,0},{-1,0},{0,1},{0,-1}};
-    private final Set<PlacedFeature> features=Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Map<PlacedFeature,String> understory=new IdentityHashMap<>();
-    private final Map<String,PlacedFeature> variants=new HashMap<>();
-    private final Map<PlacedFeature,NativeForestCount> nativeCounts=new IdentityHashMap<>();
-    private final Map<String,PlacedFeature> biomeFeatures=new HashMap<>();
-    private final Map<String,ForestEcotone.Pool> biomePools=new HashMap<>();
-    private final Map<PlacedFeature,List<String>> featureOwners=new IdentityHashMap<>();
+    private final Set<PlacedFeature> features;
+    private final Map<PlacedFeature,String> understory;
+    private final Map<String,PlacedFeature> variants;
+    private Map<PlacedFeature,NativeForestCount> nativeCounts;
+    private Map<String,PlacedFeature> biomeFeatures;
+    private Map<String,ForestEcotone.Pool> biomePools;
+    private Map<PlacedFeature,List<String>> featureOwners;
     private final Map<PlacedFeature,Integer> proposalBudgets=new IdentityHashMap<>();
     private final Map<Long,ForestEcotone.Pool> poolSamples=new HashMap<>();
     // Audit 0.9.2 XYZ-C01: the mix depends on the candidate's own biome, so it is part of the key
@@ -54,7 +54,6 @@ public final class ForestEnvironment {
     private final Map<MixKey,List<ForestEcotone.Share>> ecotones=new HashMap<>();
     private final HolderLookup.Provider registries;
     private boolean metadataReady;
-    private final NativeTreeGrowth growth;
     private final DensitySampler height,temperature,moisture;
     private final dev.freshgenerator.core.hydro.HydroField hydrology;
     private final dev.freshgenerator.core.hydro.HydroField.Column water=new dev.freshgenerator.core.hydro.HydroField.Column();
@@ -73,24 +72,11 @@ public final class ForestEnvironment {
         this.region=region;
         var level=region.getLevel();var registry=level.registryAccess();var state=level.getChunkSource().randomState();
         registries=registry;
-        growth=new NativeTreeGrowth(registry);
-        // Water on land 1.0 (audit 22.11 FG-02): the forest reads the ground with the drainage network carved in
-        // (valley floors, banks) and the real rivers and lakes as its shore, not the ground before the rivers.
-        var densities=registry.lookupOrThrow(Registries.DENSITY_FUNCTION);
-        height=sampler(state,densities.get(key("coherent/terrain")).orElseGet(()->densities.getOrThrow(key("coherent/height"))).value());
-        hydrology=dev.freshgenerator.hydrology.HydrologyDensity.field(state,generator.generatorSettings().value());
-        // Code audit 01.12 (06 2.3): the reference temperature with the island offset of the biome climate.
-        temperature=sampler(state,densities.get(key("landscape/climate/forest_temperature")).orElseGet(()->densities.getOrThrow(key("temperature"))).value());
-        // 0.9.2 (audit "build10" F04): local moisture with the biome-lookup corrections (dry belt,
-        // highland, boreal, frozen), so the trees agree with the biome they grow in.
-        moisture=sampler(state,registry.lookupOrThrow(Registries.DENSITY_FUNCTION).getOrThrow(key("landscape/climate/forest_moisture")).value());
-        for(String name:FEATURES) features.add(registry.lookupOrThrow(Registries.PLACED_FEATURE).getOrThrow(
-                ResourceKey.create(Registries.PLACED_FEATURE,Identifier.parse("minecraft:"+name))).value());
-        for(String name:UNDERSTORY)understory.put(registry.lookupOrThrow(Registries.PLACED_FEATURE).getOrThrow(
-                ResourceKey.create(Registries.PLACED_FEATURE,Identifier.parse("minecraft:"+name))).value(),name);
-        for(String name:ForestComposition.VARIANTS)variants.put(name,registry.lookupOrThrow(Registries.PLACED_FEATURE).getOrThrow(
-                ResourceKey.create(Registries.PLACED_FEATURE,Identifier.parse("minecraft:"+name))).value());
         memo=ForestWorldMemo.of(state);
+        if(!memo.catalogReady)memo.ensureCatalog(registry,state);
+        height=memo.heightSampler;temperature=memo.temperatureSampler;moisture=memo.moistureSampler;
+        features=memo.features;understory=memo.understory;variants=memo.variants;
+        hydrology=dev.freshgenerator.hydrology.HydrologyDensity.field(state,generator.generatorSettings().value());
         var raw=generator.getBiomeSource().createCachingResolver(state);
         // The warm edge of the temperate forests as the chunks store it (landform.WarmForestBand): the forest model reads the
         // same broadleaf forest and open jungle edge, not the source's jungle against birch.
@@ -98,16 +84,28 @@ public final class ForestEnvironment {
         if(generator.getBiomeSource() instanceof net.minecraft.world.level.biome.MultiNoiseBiomeSource multi){
             var band=dev.freshgenerator.landform.WarmForestBand.of(multi);
             var climate=state.createClimateSampler(SamplerContext.builder().enableCaches().build());
+            // Mires and tundra (LandBiomeRules) too: on the taiga or plains of the source the model raised the trees of a bog
+            // to a dense taiga (lab 04.12, seed 8675309 X4544 Z2560).
+            var islands=dev.freshgenerator.landform.IslandBiomes.of(state,generator.generatorSettings().value(),multi);
+            var ground=hydrology==null?null:hydrology.model().terrain();
             source=(qx,qy,qz)->{var b=raw.getNoiseBiome(qx,qy,qz);
-                return dev.freshgenerator.landform.WarmForestBand.concerns(b.unwrapKey().map(k->k.identifier().toString()).orElse(""))
-                    ?band.apply(b,climate.sample(qx,qy,qz),(qx<<2)+2,(qz<<2)+2):b;};
+                String id=memo.biomeId(b);
+                if(dev.freshgenerator.landform.WarmForestBand.concerns(id))return band.apply(b,climate.sample(qx,qy,qz),(qx<<2)+2,(qz<<2)+2);
+                // A swamp of the source too: a cold one is a mire, one out of its climate is read again (LandBiomeRules.correct) -
+                // the model kept its taiga density over the mire of a cold swamp (audit of ef0fbd02, seed 2026120477 X70 Z3370).
+                boolean swamp=id.equals("minecraft:swamp");
+                if(islands!=null&&ground!=null&&(swamp||dev.freshgenerator.core.LandBiomeRules.boreal(id))){
+                    var l=islands.land(b,qx,qy,qz,ground.at((qx<<2)+2,(qz<<2)+2));
+                    if(swamp)return l;
+                    String lid=memo.biomeId(l);
+                    if(lid.equals(dev.freshgenerator.core.LandBiomeRules.MIRE)||lid.equals(dev.freshgenerator.core.LandBiomeRules.TUNDRA))return l;
+                }
+                return b;};
         }
         var resolver=source;
         biomes=level.getBiomeManager().withDifferentSource((qx,qy,qz)->memo.biome(qx,qy,qz,resolver));
         seed=region.getSeed()^0x6F7265737445434FL;sea=region.getSeaLevel();
     }
-    private static DensitySampler sampler(RandomState state,DensityFunction f){return state.getSampler(f);}
-    private static ResourceKey<DensityFunction> key(String name){return ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse(SETTINGS+"/"+name));}
     public static ForestEnvironment create(WorldGenLevel level,ChunkGenerator generator) {
         if(!(level instanceof WorldGenRegion r)||!(generator instanceof NoiseBasedChunkGenerator g))return null;
         if(!g.generatorSettings().unwrapKey().map(k->k.identifier().toString()).orElse("").equals(SETTINGS))return null;
@@ -117,21 +115,11 @@ public final class ForestEnvironment {
         return ForestHabitat.familyForBiome(id);
     }
     /** Grass/understory passes do not need the native forest count catalog.
-     * Prepared at most once in this owned FeaturePlacer environment; registry
-     * references and derived data never escape its lifetime. */
+     * Prepared at most once per world in ForestWorldMemo; telemetry counts per-placer readiness as before. */
     private void ensureMetadata(){
         if(metadataReady)return;
-        for(var feature:features){var count=NativeForestCount.inspect(feature.placement());if(count!=null)nativeCounts.put(feature,count);}
-        for(var biome:registries.lookupOrThrow(Registries.BIOME).listElements().toList()){
-            String id=biome.key().identifier().toString();if(ForestHabitat.forBiome(id)==null)continue;
-            var candidates=new ArrayList<PlacedFeature>();
-            for(var stage:biome.value().getGenerationSettings().features())for(var feature:stage)if(nativeCounts.containsKey(feature.value()))candidates.add(feature.value());
-            // Several independent tree features need their own accounting; do
-            // not silently multiply their budgets or reinterpret modded data.
-            if(candidates.size()!=1)continue;var feature=candidates.getFirst();
-            biomeFeatures.put(id,feature);biomePools.put(id,new ForestEcotone.Pool(id,nativeCounts.get(feature).mean()));
-            featureOwners.computeIfAbsent(feature,k->new ArrayList<>()).add(id);
-        }
+        if(!memo.metadataReady)memo.ensureMetadata(registries);
+        nativeCounts=memo.nativeCounts;biomeFeatures=memo.biomeFeatures;biomePools=memo.biomePools;featureOwners=memo.featureOwners;
         metadataReady=true;ForestTelemetry.metadataPrepared();
     }
     /** Only the first native count/rarity modifier is replaced. The original
@@ -170,7 +158,7 @@ public final class ForestEnvironment {
         // Own audit 21.11: snowy-biome trees ("on snow" placements put soil on snow) grew on glacier ice.
         // Glaciers exist only where the model height is at least 115, so lower candidates skip the block reads.
         if(at.getY()>GLACIER_MIN_Y&&features.contains(feature)&&onGlacier(at))return false;
-        String id=biomes.getBiome(at.getX(),at.getY(),at.getZ()).unwrapKey().map(k->k.identifier().toString()).orElse("");
+        String id=memo.biomeId(biomes.getBiome(at.getX(),at.getY(),at.getZ()));
         var family=family(id);int x=at.getX(),z=at.getZ();float h=height(x,z);
         boolean budget=proposalBudgets.containsKey(feature);
         // Do not reinterpret underground decoration or elevated structures as forest floor.
@@ -197,7 +185,7 @@ public final class ForestEnvironment {
         if(!features.contains(feature))return null;
         int x=at.getX(),z=at.getZ();float h=height(x,z);
         if(!natural(at,h))return null;
-        String id=biomes.getBiome(x,at.getY(),z).unwrapKey().map(k->k.identifier().toString()).orElse("");
+        String id=memo.biomeId(biomes.getBiome(x,at.getY(),z));
         var family=family(id);if(family==null)return null;
         var site=cachedSite(x,z,h);
         String name=ForestComposition.select(seed,x,z,id,neighbours.get(packed(x,z)),family,site);
@@ -208,7 +196,7 @@ public final class ForestEnvironment {
     public PlacedFeature ecotoneFeature(PlacedFeature outer,BlockPos at){
         if(!proposalBudgets.containsKey(outer))return null;
         int x=at.getX(),z=at.getZ();float h=height(x,z);if(!natural(at,h))return null;
-        String id=biomes.getBiome(x,at.getY(),z).unwrapKey().map(k->k.identifier().toString()).orElse("");
+        String id=memo.biomeId(biomes.getBiome(x,at.getY(),z));
         if(!biomePools.containsKey(id))return null;var site=cachedSite(x,z,h);
         String chosen=ForestEcotone.palette(seed,x,z,site,mix(x,z,id,site));if(chosen.equals(id))return null;
         if(!ForestEcotone.mayBorrowPalette(id,chosen))return null;
@@ -231,14 +219,14 @@ public final class ForestEnvironment {
     public Feature grow(PlacedFeature outer,Feature feature,BlockPos at) {
         if(!features.contains(outer))return feature;
         var shape=growthAt(outer,at);
-        return shape==null?feature:growth.adapt(feature,shape.sizeBand(),shape.crownBand());
+        return shape==null?feature:memo.adaptFeature(feature,shape.sizeBand(),shape.crownBand());
     }
     public PlacedFeature grow(PlacedFeature replacement,BlockPos at) {
         var shape=growthAt(at);
-        return shape==null?replacement:growth.adapt(replacement,shape.sizeBand(),shape.crownBand());
+        return shape==null?replacement:memo.adaptPlaced(replacement,shape.sizeBand(),shape.crownBand());
     }
     public PlacedFeature grow(PlacedFeature outer,PlacedFeature replacement,BlockPos at){
-        var shape=growthAt(outer,at);return shape==null?replacement:growth.adapt(replacement,shape.sizeBand(),shape.crownBand());
+        var shape=growthAt(outer,at);return shape==null?replacement:memo.adaptPlaced(replacement,shape.sizeBand(),shape.crownBand());
     }
     public ForestGrowth.Shape growthAt(BlockPos at) {
         return growthAt(null,at);
@@ -246,7 +234,7 @@ public final class ForestEnvironment {
     private ForestGrowth.Shape growthAt(PlacedFeature outer,BlockPos at){
         int x=at.getX(),z=at.getZ();float h=height(x,z);
         if(!natural(at,h))return null;
-        String id=biomes.getBiome(x,at.getY(),z).unwrapKey().map(k->k.identifier().toString()).orElse("");
+        String id=memo.biomeId(biomes.getBiome(x,at.getY(),z));
         var family=family(id);if(family==null)return null;
         var site=cachedSite(x,z,h);
         var profile=outer!=null&&proposalBudgets.containsKey(outer)&&biomePools.containsKey(id)
@@ -256,7 +244,7 @@ public final class ForestEnvironment {
     }
     private ForestEcotone.Pool poolAt(int x,int z){
         long key=packed(x,z);if(poolSamples.containsKey(key))return poolSamples.get(key);
-        String id=biomes.getBiome(x,(int)Math.ceil(height(x,z)),z).unwrapKey().map(k->k.identifier().toString()).orElse("");
+        String id=memo.biomeId(biomes.getBiome(x,(int)Math.ceil(height(x,z)),z));
         var pool=biomePools.get(id);if(poolSamples.size()>=1024)poolSamples.clear();poolSamples.put(key,pool);return pool;
     }
     private List<ForestEcotone.Share> mix(int x,int z,String id,ForestEcology.Site site){

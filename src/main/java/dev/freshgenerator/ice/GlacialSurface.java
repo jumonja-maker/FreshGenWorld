@@ -121,6 +121,21 @@ public final class GlacialSurface {
             // a separate coarse sixteen-block oracle and is not the solid bed.
             terrainHeight=state.getSampler(dev.freshgenerator.cave.DebugFields.require(settings,dev.freshgenerator.core.CaveAccessModel.HEIGHT_LABEL));
             climate=state.createClimateSampler(context);
+            snow=dev.freshgenerator.climate.SnowCover.of(state,settings);
+        }
+        /** The snow line of the world (null: not a FreshGenerator climate - the router climate alone decides). */
+        private final dev.freshgenerator.climate.SnowCover.ServerField snow;
+        /** How far the ground of a column lies into the snow (the frost margin of the snow line at its height, with the same
+         * edge and patch noises as SnowLine.cold; > 0: snow lies there). The glaciers follow the snow line: decided by the
+         * router temperature alone they lay as snow and ice under rain on tundra and cold steppe below it (audits of
+         * c3dd6c0b: -583920117 X-90 Z-880, white rings of cirques on brown tundra). */
+        double snowMargin(int x,int z,double h){
+            if(snow==null)return 1;
+            double t=snow.temperature(x,z);
+            if(Double.isNaN(t))return 1;
+            double y=Math.floor(h)+1+dev.freshgenerator.core.SnowLine.EDGE*dev.freshgenerator.core.SnowLine.edge(x,z);
+            return dev.freshgenerator.core.SnowLine.threshold(t,y)-(dev.freshgenerator.core.SnowLine.effective(t,y)
+                +dev.freshgenerator.core.SnowLine.PATCH*dev.freshgenerator.core.SnowLine.patch(x,z));
         }
         public double height(int x,int z){
             long key=((long)x<<32)^(z&0xffffffffL);
@@ -168,6 +183,9 @@ public final class GlacialSurface {
             }
             double cold=smooth(.25,-.50,temperature);
             if(h<115||cold<=.50)return new GlacialIce.LandColumn(0,0,0,false,0);
+            // Only where snow lies: the cold fades to nothing over a small margin above the snow line.
+            cold=Math.min(cold,.5+.5*smooth(0,.06,snowMargin(x,z,h)));
+            if(cold<=.50)return new GlacialIce.LandColumn(0,0,0,false,0);
             double gx=(height(x+16,z)-height(x-16,z))/32,gz=(height(x,z+16)-height(x,z-16))/32;
             double surface=broadHeight(x,z);
             double concavity=(surface-h)/4;

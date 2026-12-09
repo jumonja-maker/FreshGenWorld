@@ -19,7 +19,8 @@ import org.spongepowered.asm.mixin.injection.At;
 /** Current world only: the level's fallback biome resolver for unloaded chunks is a caching one (WorldBiomes: one spare
  * instance is reused by the next lookup; explorer maps no longer stall the server thread), in-game freezing keeps a lake
  * decided open at generation open (HydroIce.keepsFreezing), and snowfall leaves the hot ground of active volcanoes bare
- * (LandformHeat.hotInGame: from built landform cells only). */
+ * (LandformHeat.hotInGame: from built landform cells only). Snowfall, freezing and the precipitation of cauldrons follow
+ * the snow line of the world (SnowCover, user request 05.12), as generation did. */
 @Mixin(ServerLevel.class)
 abstract class ServerLevelBiomeMixin {
     @WrapOperation(method = "<init>", at = @At(value = "INVOKE",
@@ -32,7 +33,10 @@ abstract class ServerLevelBiomeMixin {
     @WrapOperation(method = "tickPrecipitation", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/world/level/biome/Biome;shouldFreeze(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;)Z"), require = 1)
     private boolean freshgenerator$lakeDecision(Biome biome, LevelReader reader, BlockPos pos, Operation<Boolean> original) {
-        return HydroIce.keepsFreezing((ServerLevel) (Object) this, pos, original.call(biome, reader, pos));
+        ServerLevel level = (ServerLevel) (Object) this;
+        boolean freeze = dev.freshgenerator.climate.SnowCover.shouldFreeze(dev.freshgenerator.climate.SnowCover.of(level), reader, pos, true,
+                original.call(biome, reader, pos));
+        return HydroIce.keepsFreezing(level, pos, freeze);
     }
 
     /** Snowfall in the game leaves the hot ground of an active volcano bare, as generation did. */
@@ -40,6 +44,17 @@ abstract class ServerLevelBiomeMixin {
             target = "Lnet/minecraft/world/level/biome/Biome;shouldSnow(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;)Z"), require = 1)
     private boolean freshgenerator$hotGround(Biome biome, LevelReader reader, BlockPos pos, Operation<Boolean> original) {
         ServerLevel level = (ServerLevel) (Object) this;
-        return original.call(biome, reader, pos) && !dev.freshgenerator.landform.LandformHeat.hotInGame(level, level.getChunkSource().getGenerator(), pos);
+        boolean snow = dev.freshgenerator.climate.SnowCover.shouldSnow(dev.freshgenerator.climate.SnowCover.of(level), biome, reader, pos,
+                original.call(biome, reader, pos));
+        return snow && !dev.freshgenerator.landform.LandformHeat.hotInGame(level, level.getChunkSource().getGenerator(), pos);
+    }
+
+    /** Rain or snow over a block (cauldrons fill with water or powder snow) by the snow line. */
+    @WrapOperation(method = "tickPrecipitation", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/level/biome/Biome;getPrecipitationAt(Lnet/minecraft/core/BlockPos;I)Lnet/minecraft/world/level/biome/Biome$Precipitation;"), require = 1)
+    private Biome.Precipitation freshgenerator$precipitation(Biome biome, BlockPos pos, int seaLevel, Operation<Biome.Precipitation> original) {
+        ServerLevel level = (ServerLevel) (Object) this;
+        return dev.freshgenerator.climate.SnowCover.precipitation(dev.freshgenerator.climate.SnowCover.of(level), level,
+                biome, pos, original.call(biome, pos, seaLevel));
     }
 }

@@ -94,11 +94,53 @@ public final class CaveBiomes {
         PURE
     }
 
+    /** Per-source cached cave biome holders and id/flag lookup maps (avoids scanning source.possibleBiomes() per chunk
+     * and rebuilding a ConcurrentHashMap per structureResolver). */
+    private static final class SourceHolders {
+        final Holder<Biome> lush, dripstone, deepDark, sulfur, ice, tubes, magma;
+        final java.util.Map<String, Holder<Biome>> byId = new java.util.HashMap<>();
+        final java.util.IdentityHashMap<Holder<Biome>, String> ids = new java.util.IdentityHashMap<>();
+        final java.util.IdentityHashMap<Holder<Biome>, Integer> flags = new java.util.IdentityHashMap<>();
+        static final int SF_SNOWY = 1, SF_WARM_BAND = 2;
+        SourceHolders(BiomeSource s) {
+            lush = find(s, Biomes.LUSH_CAVES); dripstone = find(s, Biomes.DRIPSTONE_CAVES);
+            deepDark = find(s, Biomes.DEEP_DARK); sulfur = find(s, SULFUR_CAVES);
+            ice = find(s, ICE_CAVES); tubes = find(s, LAVA_TUBES); magma = find(s, MAGMA_CAVES);
+            for (Holder<Biome> h : s.possibleBiomes()) {
+                String id = h.unwrapKey().map(k -> k.identifier().toString()).orElse("");
+                ids.put(h, id);
+                if (!id.isEmpty()) byId.put(id, h);
+                int f = 0;
+                if (dev.freshgenerator.core.LandBiomeRules.snowy(id)) f |= SF_SNOWY;
+                if (dev.freshgenerator.landform.WarmForestBand.concerns(id)) f |= SF_WARM_BAND;
+                flags.put(h, f);
+            }
+        }
+        String id(Holder<Biome> h) {
+            String s = ids.get(h);
+            return s != null ? s : h.unwrapKey().map(k -> k.identifier().toString()).orElse("");
+        }
+        int flags(Holder<Biome> h) {
+            Integer f = flags.get(h);
+            if (f != null) return f;
+            String id = id(h);
+            return (dev.freshgenerator.core.LandBiomeRules.snowy(id) ? SF_SNOWY : 0)
+                    | (dev.freshgenerator.landform.WarmForestBand.concerns(id) ? SF_WARM_BAND : 0);
+        }
+    }
+    private static final java.util.Map<BiomeSource, SourceHolders> SOURCE_HOLDERS = new java.util.WeakHashMap<>();
+    private static SourceHolders holdersOf(BiomeSource source) {
+        synchronized (SOURCE_HOLDERS) {
+            return SOURCE_HOLDERS.computeIfAbsent(source, SourceHolders::new);
+        }
+    }
+
     private CaveBiomes(BiomeSource source, HydroField field, LandformDensity.World landforms, CaveRoomDensity.Model rooms, CaveHallDensity.Model halls,
                        long seed, Mode mode) {
         this.field = field; this.terrain = field.model().terrain(); this.landforms = landforms; this.rooms = rooms; this.halls = halls; this.mode = mode;
-        lush = find(source, Biomes.LUSH_CAVES); dripstone = find(source, Biomes.DRIPSTONE_CAVES); deepDark = find(source, Biomes.DEEP_DARK);
-        sulfur = find(source, SULFUR_CAVES); ice = find(source, ICE_CAVES); tubes = find(source, LAVA_TUBES); magma = find(source, MAGMA_CAVES);
+        SourceHolders h = holdersOf(source);
+        lush = h.lush; dripstone = h.dripstone; deepDark = h.deepDark;
+        sulfur = h.sulfur; ice = h.ice; tubes = h.tubes; magma = h.magma;
         layers = UnderLayers.of(seed, landforms);
     }
 
@@ -161,11 +203,24 @@ public final class CaveBiomes {
                     : original.getNoiseBiome(qx, qy, qz);
         var band = dev.freshgenerator.landform.WarmForestBand.of(multi);
         var climate = state.createClimateSampler(net.minecraft.world.level.levelgen.densityfunction.SamplerContext.builder().enableCaches().build());
+        // The snow line too (LandBiomeRules.snowLine, cheap: the zone temperature corners and the ground of the model): an
+        // igloo stood on snowless mountain tundra and snowy villages half on green tundra, chosen by the snowy biome of the
+        // source where the chunk stores tundra (audits of c3dd6c0b, code [4]).
+        var snow = dev.freshgenerator.climate.SnowCover.of(state, settings);
+        SourceHolders holders = holdersOf(source);
         return (qx, qy, qz) -> {
             if ((qy << 2) + 2 < STRUCTURE_TOP) return caves.on(land.getNoiseBiome(qx, qy, qz), original, land, qx, qy, qz);
             Holder<Biome> b = original.getNoiseBiome(qx, qy, qz);
-            return dev.freshgenerator.landform.WarmForestBand.concerns(b.unwrapKey().map(k -> k.identifier().toString()).orElse(""))
-                    ? band.apply(b, climate.sample(qx, qy, qz), (qx << 2) + 2, (qz << 2) + 2) : b;
+            int sf = holders.flags(b);
+            if (sf == 0) return b;
+            int x = (qx << 2) + 2, z = (qz << 2) + 2;
+            if (snow != null && (sf & SourceHolders.SF_SNOWY) != 0) {
+                double ground = caves.terrain.at(x, z);
+                String to = dev.freshgenerator.core.LandBiomeRules.snowLine(holders.id(b), ground, snow.cold(x, (int) Math.floor(ground) + 1, z));
+                Holder<Biome> h = to == null ? null : holders.byId.get(to);
+                return h == null ? b : h;
+            }
+            return (sf & SourceHolders.SF_WARM_BAND) != 0 ? band.apply(b, climate.sample(qx, qy, qz), x, z) : b;
         };
     }
     /** Height below which the structure checks ask the cave layer. */
@@ -230,13 +285,13 @@ public final class CaveBiomes {
     }
 
     private Holder<Biome> decide(Col c, Holder<Biome> base, int x, int y, int z) {
-        double edge = layers.edge(x, y, z);
         // Lava tubes: the tunnel of an old flow and the rock round it, up to a cell under the lowest ground near by.
         if (tubes != null && c.tube != null && y >= c.tube[0] - 5 && y <= Math.min(c.tube[1] + 4, c.open - TUBE_SHALLOW)) return tubes;
         // Never at the surface: the centre of a cave cell lies SHALLOW blocks under the lowest carved ground within 5
         // blocks (the ground before the rivers let ice caves onto the snow of peaks and dripstone onto valley floors - dirt
         // and grass under the snow on frozen peaks, packed ice strewn on cliffs: audits 30.11, seeds 55555, 123456789).
         if (y > c.open - SHALLOW) return null;
+        double edge = layers.edge(x, y, z);
         double below = c.ground - y;
         // 1. The hot bottom (raised by geothermal ground).
         if (magma != null && y < c.hot + 4 * edge) return magma;
@@ -359,8 +414,7 @@ public final class CaveBiomes {
      * and a deep sea floor builds the canyons - the point alone was checked before, code review 01.12). */
     private double carved(int x, int z) {
         if (mode == Mode.CHUNK || mode == Mode.READY && dev.freshgenerator.hydrology.HydroBiomes.readable(field, x, z)) {
-            field.column(x, z, probe);
-            return probe.terrain;
+            return field.terrainAt(x, z);
         }
         return terrain.at(x, z);
     }
@@ -393,21 +447,22 @@ public final class CaveBiomes {
         boolean arctic = t < ARCTIC_T && (halls != null ? halls.setting(x, z) == HydroClimate.Setting.ARCTIC : t <= 0.0f);
         c.frozen = !c.marine && (arctic || t <= -0.05f && c.base >= 92 || t <= -0.45f);
         c.karstCold = c.frozen || arctic || t < 0.15f;
-        double cold = Math.max(UnderLayers.smooth(0.0, -0.7, t), arctic ? 0.35 : 0);
-        c.iceScore = c.frozen ? cold + 0.45 * layers.iceNoise.fractal(x, z, 320, 2) : 0;
-        c.iceDepth = 34 + 10 * layers.iceNoise.fractal(z, x, 160, 2);
+        if (c.frozen) {
+            double cold = Math.max(UnderLayers.smooth(0.0, -0.7, t), arctic ? 0.35 : 0);
+            c.iceScore = cold + 0.45 * layers.iceNoise.fractal(x, z, 320, 2);
+            c.iceDepth = c.iceScore > 0.55 ? 34 + 10 * layers.iceNoise.fractal(z, x, 160, 2) : 0;
+        } else {
+            c.iceScore = 0;
+            c.iceDepth = 0;
+        }
         c.geo = layers.geothermal(landforms, x, z);
         c.hot = layers.hotTop(x, z, c.geo);
         c.sulfurTop = layers.sulfurTop(landforms, x, z, c.hot);
         c.quiet = layers.quiet(x, z, c.geo, c.marine);
-        c.deepTop = layers.deepTop(x, z);
-        // Life keeps to warmth: no lush caves under groves, snowy taiga or tundra.
-        double lushness = lushness(c.surface) * UnderLayers.smooth(0.0, 0.5, t);
-        c.lushScore = lushness + 0.5 * layers.lushNoise.fractal(x, z, 240, 2);
-        c.lushTop = c.ground - (34 + 24 * lushness + 10 * layers.lushNoise.fractal(z, x, 180, 2));
+        c.deepTop = c.quiet > 0.3 ? layers.deepTop(x, z) : UnderLayers.DEEP_TOP;
         // Dripstone needs wet karst: not under the driest lands.
         c.karstOk = !c.surface.is(Biomes.DESERT) && !c.surface.is(BiomeTags.IS_BADLANDS);
-        c.karst = layers.karst(x, z);
+        c.karst = c.karstOk && !c.marine && !c.karstCold && c.geo < 0.2 ? layers.karst(x, z) : -1;
         c.tube = landforms.tubesPossible(x, z) ? LavaTubes.span(landforms.near(x, z), x, z) : null;
         c.hallCount = 0; c.garden = false;
         if (halls != null) {
@@ -418,6 +473,15 @@ public final class CaveBiomes {
                 c.halls[c.hallCount++] = h;
                 c.garden |= h.kind == CaveHalls.Kind.GARDEN;
             }
+        }
+        // Life keeps to warmth: lushScore and lushTop are only read inside the shallow band round a garden hall.
+        if (c.garden && !c.frozen && !c.marine) {
+            double lushness = lushness(c.surface) * UnderLayers.smooth(0.0, 0.5, t);
+            c.lushScore = lushness + 0.5 * layers.lushNoise.fractal(x, z, 240, 2);
+            c.lushTop = c.ground - (34 + 24 * lushness + 10 * layers.lushNoise.fractal(z, x, 180, 2));
+        } else {
+            c.lushScore = 0;
+            c.lushTop = 0;
         }
         c.doline = null;
         c.room = null;

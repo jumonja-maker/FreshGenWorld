@@ -163,6 +163,8 @@ public final class MountainRangeCompiler {
         String cirqueShift = node(staged, "dissect_cirque_shift", cache(obj("type", "freshgenerator:lattice", "spacing", LATTICE, "interpolation", "cubic",
                 "input", mul(CIRQUE_JITTER, rowNoise("cirques", row, warped, CIRQUE_ALONG)))));
         JsonObject troughDepth = mul(mul(glacial, GLACIAL_DEPTH), mul(shade, spline(add(ux, cirqueShift), HEAD_GLACIAL)));
+        // The riegel under the cirque, in blocks (MountainRanges.RIEGEL).
+        JsonObject riegel = mul(mul(glacial, RIEGEL), mul(shade, spline(add(ux, cirqueShift), RIEGEL_HEAD)));
         JsonObject troughShape = spline(dTrough, SHAPE_GLACIAL);
         // A valley floor falls steadily: the regional native ground plus the uplift less its depth. Whatever stands above that
         // floor on the valley axis - the range, the older mountains, a knob of the native ground under the range - is cut
@@ -172,7 +174,7 @@ public final class MountainRangeCompiler {
         String knobs = node(staged, "dissect_knobs", cache(add(sub(L + "native_height", regional), scaled)));
         JsonObject fade = spline(rangeUplift, new double[][]{{CUT_FADE_OUT, 0, 0}, {CUT_FADE_FULL, 1, 0}});
         JsonObject share = max(max(valleyCut(knobs, rangeUplift, mainDepth, mainShape), valleyCut(knobs, rangeUplift, tribDepth, tribShape)),
-                valleyCut(knobs, rangeUplift, troughDepth, troughShape));
+                valleyCut(knobs, rangeUplift, troughDepth, troughShape, riegel));
         // Off the ranges nothing of the dissection is evaluated (range_choice on the uplift): computed everywhere it cost a
         // plain 24% of its generation time (bench 03.12, seed 8675309).
         String lowering = node(staged, "dissection", cache(obj("type", "minecraft:range_choice", "input", rangeUplift,
@@ -241,6 +243,12 @@ public final class MountainRangeCompiler {
     private static JsonObject valleyCut(String knobs, String uplift, JsonObject depth, JsonObject shape) {
         JsonObject inValley = obj("type", "minecraft:clamp", "min", 0.0, "max", 1.0, "input", mul(1 / CUT_HEAD, depth));
         JsonObject excess = max(0.0, add(mul(inValley, knobs), mul(depth, uplift)));
+        return mul(shape, excess);
+    }
+    /** The same, less a step in blocks (the riegel of a glacial trough). */
+    private static JsonObject valleyCut(String knobs, String uplift, JsonObject depth, JsonObject shape, JsonObject step) {
+        JsonObject inValley = obj("type", "minecraft:clamp", "min", 0.0, "max", 1.0, "input", mul(1 / CUT_HEAD, depth));
+        JsonObject excess = max(0.0, sub(add(mul(inValley, knobs), mul(depth, uplift)), step));
         return mul(shape, excess);
     }
     /** Distance to the nearest valley axis of a network (axes every spacing blocks of the along coordinate): 0 on the

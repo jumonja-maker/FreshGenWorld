@@ -115,16 +115,26 @@ public final class VillageTerrainPlan {
             dev.freshgenerator.core.Diagnostics.broken("village-region","FreshGenerator: village grading target outside its generation region; grading skipped");
             return EMPTY;
         }
-        return createWithPieces(target,region,settings,state,villagePieces(region,manager));
+        return createWithPieces(target,region,settings,state,
+                villagePieces(region,manager,isDistantHorizonsRegion(region)?target.getPos():region.getCenter()));
+    }
+    private static boolean isDistantHorizonsRegion(WorldGenRegion region) {
+        return region.getClass().getName().startsWith("com.seibel.distanthorizons.");
     }
     private static boolean nearOrigin(ChunkAccess target,WorldGenRegion region) {
-        ChunkPos origin=target.getPos(),metadataOrigin=region.getCenter();
+        ChunkPos origin=target.getPos();
+        // Distant Horizons shares one multi-chunk DhLitWorldGenRegion across a whole batch of chunks, so target can lie
+        // several chunks from region.getCenter() while still inside the region.
+        if(isDistantHorizonsRegion(region))return region.hasChunk(origin.x(),origin.z());
+        ChunkPos metadataOrigin=region.getCenter();
         return Math.abs((long)origin.x()-metadataOrigin.x())<=1&&Math.abs((long)origin.z()-metadataOrigin.z())<=1;
     }
     /** One local, immutable snapshot per native lava-lake invocation; never global. */
     public static List<PoolElementStructurePiece> villagePieces(WorldGenRegion region,StructureManager manager) {
+        return region==null?List.of():villagePieces(region,manager,region.getCenter());
+    }
+    public static List<PoolElementStructurePiece> villagePieces(WorldGenRegion region,StructureManager manager,ChunkPos metadataOrigin) {
         if(region==null||!manager.shouldGenerateStructures())return List.of();
-        ChunkPos metadataOrigin=region.getCenter();
         var registry=manager.registryAccess().lookupOrThrow(Registries.STRUCTURE);
         Set<StructureStart> seen=Collections.newSetFromMap(new IdentityHashMap<>());
         List<PoolElementStructurePiece> pieces=new ArrayList<>();
@@ -179,7 +189,11 @@ public final class VillageTerrainPlan {
         return (dx|dz)<0||dx>=16||dz>=16?null:columns[dx*16+dz];
     }
     public double density(double original,int x,int y,int z) {
-        var column=column(x,z);return column==null?original:column.density(original,y);
+        if(columns==null)return original;
+        int dx=x-x0,dz=z-z0;
+        if((dx|dz)<0||dx>=16||dz>=16)return original;
+        var column=columns[dx*16+dz];
+        return column==null?original:column.density(original,y);
     }
     public boolean permitsCarving(int x,int y,int z) {
         var column=column(x,z);return column==null||column.permitsCarving(y);

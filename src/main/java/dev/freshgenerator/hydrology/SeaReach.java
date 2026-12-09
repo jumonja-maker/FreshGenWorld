@@ -41,6 +41,7 @@ public final class SeaReach {
         }
     }
 
+
     /** The cell centre lies on the ground grid (a multiple of 4): its height is that grid corner, one evaluation instead
      * of the four corners of an interpolation (code review 29.11 #4; the same value). */
     private boolean water(int ci, int cj) { return terrain.corner(ci * CELL + CELL / 2, cj * CELL + CELL / 2) < WATER; }
@@ -141,6 +142,161 @@ public final class SeaReach {
             }
         }
         terrain.prefetch(want, n);
+    }
+
+    /** Fine walk of narrow inlets (fjords, core/Fjords): a fjord 40-90 blocks wide and winding falls between the centres
+     * of the CELL grid, so its water read as a pocket and kept the forest of the coast over it (seed 5551234 X-1915
+     * Z6450). The water nodes of a FINE grid (4-connected) from the column are walked until a node lies in a CELL of the
+     * sea's region or the walk passes FINE_CAP nodes (a large water body is the sea's, as in region). The verdict is a
+     * property of the fine component (any start exhausts a small one or passes the cap of a large one), so it does not
+     * depend on the order chunks are generated in; it is remembered for every node walked. Only for deep water read as
+     * a pocket (CoastBiomes.drowned): rare. The cap is the area of OCEAN_CELLS (the same "large water is the sea's" as the
+     * coarse walk: a smaller cap let an inland lake of 0.4-1 km2 deeper than Y57 read as sea, audit of ef0fbd02); the
+     * verdicts live in a direct-mapped table like the coarse ones (no map with a packed key, no unbounded growth). */
+    public static final int FINE = 8, FINE_CAP = OCEAN_CELLS * (CELL / FINE) * (CELL / FINE);
+    private static final int FINE_BITS = 8, FINE_MASK = (1 << FINE_BITS) - 1;
+    private final long[] fineMemo = new long[1 << (2 * FINE_BITS)];
+    private long fineLookup(int i, int j) {
+        int slot = (i & FINE_MASK) | (j & FINE_MASK) << FINE_BITS;
+        long e = (long) SLOT.getOpaque(fineMemo, slot);
+        return (e & VALID) != 0 && (e & 0xFFFFFFFFFFL) == fineTag(i, j) ? e : 0;
+    }
+    /** A verdict of a fine node, and for a pocket the offset of its anchor from the node (ANCHOR_BITS bits each, signed;
+     * ANCHOR_NONE when it is not known or too far). */
+    private void fineStore(int i, int j, boolean open, long anchor) {
+        int slot = (i & FINE_MASK) | (j & FINE_MASK) << FINE_BITS;
+        long a = ANCHOR_NONE;
+        if (!open && anchor != Long.MIN_VALUE) {
+            long di = (int) (anchor >> 32) - (long) i, dj = (int) anchor - (long) j;
+            if (Math.abs(di) < ANCHOR_RANGE && Math.abs(dj) < ANCHOR_RANGE)
+                a = (di & ANCHOR_MASK) | (dj & ANCHOR_MASK) << ANCHOR_BITS;
+        }
+        SLOT.setOpaque(fineMemo, slot, VALID | (open ? OPEN : 0) | fineTag(i, j) | a << ANCHOR_SHIFT);
+    }
+    private static final int ANCHOR_BITS = 11, ANCHOR_SHIFT = 42;
+    private static final long ANCHOR_MASK = (1L << ANCHOR_BITS) - 1, ANCHOR_RANGE = 1L << (ANCHOR_BITS - 1),
+            ANCHOR_NONE = ANCHOR_RANGE | ANCHOR_RANGE << ANCHOR_BITS;
+    private static boolean anchorKnown(long m) { return (m >>> ANCHOR_SHIFT) != ANCHOR_NONE; }
+    private static int anchorDi(long m) { return (int) (((m >>> ANCHOR_SHIFT) & ANCHOR_MASK) << (64 - ANCHOR_BITS) >> (64 - ANCHOR_BITS)); }
+    private static int anchorDj(long m) { return (int) (((m >>> (ANCHOR_SHIFT + ANCHOR_BITS)) & ANCHOR_MASK) << (64 - ANCHOR_BITS) >> (64 - ANCHOR_BITS)); }
+    private static long fineTag(int i, int j) { return ((long) ((i >> FINE_BITS) & 0xFFFFF) << 20) | ((j >> FINE_BITS) & 0xFFFFF); }
+    private boolean fineWater(int i, int j) { return terrain.corner(i * FINE, j * FINE) < WATER; }
+    public boolean fineSea(int x, int z) {
+        int si = Math.floorDiv(x + FINE / 2, FINE), sj = Math.floorDiv(z + FINE / 2, FINE);
+        if (!fineWater(si, sj)) return false;
+        long start = pack(si, sj);
+        long known = fineLookup(si, sj);
+        if (known != 0) return (known & OPEN) != 0;
+        LongOpenHashSet seen = new LongOpenHashSet();
+        long[] queue = new long[256];
+        int head = 0, tail = 0;
+        seen.add(start); queue[tail++] = start;
+        boolean open = false, exhausted = false;
+        long anchor = Long.MIN_VALUE;
+        while (true) {
+            if (head == tail) { exhausted = true; break; }
+            long k = queue[head++];
+            int i = (int) (k >> 32), j = (int) k;
+            long m = k == start ? 0 : fineLookup(i, j);
+            if (m != 0) {
+                open = (m & OPEN) != 0;
+                // A node of the same component already walked: its anchor is the component's.
+                if (!open && anchorKnown(m)) anchor = pack(i + anchorDi(m), j + anchorDj(m));
+                break;
+            }
+            // The sea is reached at the centre of a CELL of its region in open water (its eight neighbour cells water too):
+            // any node of such a cell, or a centre by the shore, took a lake 30 blocks behind the shore for the sea - the
+            // coarse cells step over a strip of land narrower than CELL (audit of d1251369 item 10, seed 4417733 X562
+            // Z1764: an ocean biome and the sea's partial ice on a closed lake).
+            int ci = Math.floorDiv(i * FINE, CELL), cj = Math.floorDiv(j * FINE, CELL);
+            if (i * FINE == ci * CELL + CELL / 2 && j * FINE == cj * CELL + CELL / 2 && openWater(ci, cj) && region(ci, cj)) { open = true; break; }
+            if (seen.size() >= FINE_CAP) { open = true; break; }
+            for (int d = 0; d < 4; d++) {
+                int ni = i + (d == 0 ? 1 : d == 1 ? -1 : 0), nj = j + (d == 2 ? 1 : d == 3 ? -1 : 0);
+                long n = pack(ni, nj);
+                if (seen.contains(n) || !fineWater(ni, nj)) continue;
+                seen.add(n);
+                if (tail == queue.length) queue = java.util.Arrays.copyOf(queue, queue.length * 2);
+                queue[tail++] = n;
+            }
+        }
+        if (exhausted && !open) {
+            // The whole pocket was walked: its least node is its anchor (the same from any start).
+            anchor = Long.MAX_VALUE;
+            for (long k : seen) anchor = Math.min(anchor, k);
+        }
+        for (long k : seen) fineStore((int) (k >> 32), (int) k, open, anchor);
+        return open;
+    }
+
+    /** The anchor of the pocket that holds the water at (x, z) - the least node of its fine component, the same whatever
+     * column asks - or Long.MIN_VALUE when that water is the sea's, there is none at its node or the anchor lies too far
+     * off to be kept with the node. The coast biomes give the water of one pocket one biome by it (audit of 4970713a: a
+     * sea-level lake of 1 km lay under taiga, tundra, cold steppe and forest in 4-block cells, seed 4417733 X700 Z4450). */
+    public long fineAnchor(int x, int z) {
+        int si = Math.floorDiv(x + FINE / 2, FINE), sj = Math.floorDiv(z + FINE / 2, FINE);
+        if (!fineWater(si, sj)) return Long.MIN_VALUE;
+        long m = fineLookup(si, sj);
+        if (m == 0) { fineSea(x, z); m = fineLookup(si, sj); }
+        if (m == 0 || (m & OPEN) != 0 || !anchorKnown(m)) return Long.MIN_VALUE;
+        return pack(si + anchorDi(m), sj + anchorDj(m));
+    }
+    /** Points of the land round the pocket of an anchor (block coordinates packed x << 32 | z): from each land node beside
+     * its water, two nodes farther in (the land itself, past its shore), at most max of them spread evenly over the shore
+     * in a fixed order. Walks the whole pocket once (the coast biomes keep the answer per pocket). */
+    public long[] fineShore(long anchor, int max) {
+        int ai = (int) (anchor >> 32), aj = (int) anchor;
+        if (!fineWater(ai, aj)) return new long[0];
+        LongOpenHashSet seen = new LongOpenHashSet(), land = new LongOpenHashSet();
+        it.unimi.dsi.fastutil.longs.LongArrayList points = new it.unimi.dsi.fastutil.longs.LongArrayList();
+        long[] queue = new long[256];
+        int head = 0, tail = 0;
+        seen.add(anchor); queue[tail++] = anchor;
+        while (head < tail && seen.size() < FINE_CAP) {
+            long k = queue[head++];
+            int i = (int) (k >> 32), j = (int) k;
+            for (int d = 0; d < 4; d++) {
+                int di = d == 0 ? 1 : d == 1 ? -1 : 0, dj = d == 2 ? 1 : d == 3 ? -1 : 0, ni = i + di, nj = j + dj;
+                long n = pack(ni, nj);
+                if (seen.contains(n)) continue;
+                if (!fineWater(ni, nj)) {
+                    if (land.add(n)) points.add((long) ((ni + 2 * di) * FINE) << 32 | (((nj + 2 * dj) * FINE) & 0xffffffffL));
+                    continue;
+                }
+                seen.add(n);
+                if (tail == queue.length) queue = java.util.Arrays.copyOf(queue, queue.length * 2);
+                queue[tail++] = n;
+            }
+        }
+        long[] all = points.toLongArray();
+        java.util.Arrays.sort(all);
+        if (all.length <= max) return all;
+        long[] out = new long[max];
+        for (int q = 0; q < max; q++) out[q] = all[(int) ((long) q * all.length / max)];
+        return out;
+    }
+
+    /** Values kept per pocket by its anchor (the coast biomes' biome of its water): a direct-mapped table; a value pushed
+     * out by another pocket is only made again (the same, it is a pure function of the anchor). */
+    private record Kept(long anchor, int variant, Object value) { }
+    private static final int KEPT_BITS = 12;
+    private final java.util.concurrent.atomic.AtomicReferenceArray<Kept> kept = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << KEPT_BITS);
+    public Object kept(long anchor, int variant, java.util.function.LongFunction<Object> make) {
+        int slot = (int) (((anchor + variant) * 0x9E3779B97F4A7C15L) >>> (64 - KEPT_BITS));
+        Kept k = kept.getAcquire(slot);
+        if (k != null && k.anchor == anchor && k.variant == variant) return k.value;
+        Object v = make.apply(anchor);
+        kept.setRelease(slot, new Kept(anchor, variant, v));
+        return v;
+    }
+
+    private boolean openWater(int ci, int cj) {
+        for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) if (!water(ci + di, cj + dj)) return false;
+        return true;
+    }
+    /** Whether the water at (x, z) is cut off from the sea by the fine walk: its node is water and never reaches the sea. */
+    public boolean finePocket(int x, int z) {
+        return fineWater(Math.floorDiv(x + FINE / 2, FINE), Math.floorDiv(z + FINE / 2, FINE)) && !fineSea(x, z);
     }
 
     private static long pack(int i, int j) { return (long) i << 32 | (j & 0xffffffffL); }

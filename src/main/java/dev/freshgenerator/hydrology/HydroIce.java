@@ -93,7 +93,8 @@ public final class HydroIce {
             BlockPos lip = new BlockPos(lx, curtain, lz);
             boolean frozen = level.getBlockState(lip).is(Blocks.ICE);
             if (!frozen && level.getFluidState(lip).is(Fluids.WATER) && level.getFluidState(lip).isSource())
-                frozen = shouldFreeze(level, generator, lip, level.getBiome(lip.above()).value().shouldFreeze(level, lip, false));
+                frozen = shouldFreeze(level, generator, lip, dev.freshgenerator.climate.SnowCover.shouldFreeze(
+                        dev.freshgenerator.climate.SnowCover.of(level.getLevel()), level, lip, false, level.getBiome(lip.above()).value().shouldFreeze(level, lip, false)));
             if (!frozen) continue;
             for (int y = top; y > self; y--) {
                 p.setY(y);
@@ -158,7 +159,8 @@ public final class HydroIce {
         field.column(x, z, c);
         if (!c.wet() || c.water != open) return;
         BlockPos water = p.immutable();
-        boolean vanilla = level.getBiome(water.above()).value().shouldFreeze(level, water, false);
+        boolean vanilla = dev.freshgenerator.climate.SnowCover.shouldFreeze(dev.freshgenerator.climate.SnowCover.of(level.getLevel()), level, water, false,
+                level.getBiome(water.above()).value().shouldFreeze(level, water, false));
         if (shouldFreeze(level, generator, water, vanilla)) level.setBlock(water, Blocks.ICE.defaultBlockState(), 2);
     }
     private static final ThreadLocal<HydroField.Column> NEIGHBOUR = ThreadLocal.withInitial(HydroField.Column::new);
@@ -198,25 +200,29 @@ public final class HydroIce {
 
     /** Builds the query tile of a column in the background (one job per tile at a time). */
     static void prepare(HydroField field, int x, int z) {
-        long key = (long) System.identityHashCode(field) << 40 ^ ((long) Math.floorDiv(x, HydroField.QUERY) << 20) ^ (Math.floorDiv(z, HydroField.QUERY) & 0xfffffL);
+        long key = (long) System.identityHashCode(field) << 40 ^ ((Math.floorDiv(x, HydroField.QUERY) & 0xfffffL) << 20) ^ (Math.floorDiv(z, HydroField.QUERY) & 0xfffffL);
         // At most MAX_PENDING tiles wait (code audit 26.11 OpenAI FG094-07: no bound on the queue while new areas keep
         // coming - each job holds its field). A tile left out now is asked for again by the next freeze check there.
         if (PENDING.size() >= MAX_PENDING || !PENDING.add(key)) return;
-        PREPARE.execute(() -> {
-            // The whole tile on a 16-block grid (every reach of it reaches a grid point: their influence is 96+ blocks)
-            // and the four neighbours of the column, which can lie in the next tile.
-            HydroField.Column c = new HydroField.Column();
-            int x0 = Math.floorDiv(x, HydroField.QUERY) * HydroField.QUERY, z0 = Math.floorDiv(z, HydroField.QUERY) * HydroField.QUERY;
-            try {
-                for (int dz = 8; dz < HydroField.QUERY; dz += 16) for (int dx = 8; dx < HydroField.QUERY; dx += 16) field.column(x0 + dx, z0 + dz, c);
-                // The column and its four neighbours, whose tiles keepsFreezing waits for (audit 25.11 K5: reading a water
-                // column never reads its neighbours, and the next tile stayed unbuilt - no ice along a tile border).
-                field.column(x, z, c);
-                field.column(x + 1, z, c); field.column(x - 1, z, c); field.column(x, z + 1, c); field.column(x, z - 1, c);
-            }
-            catch (RuntimeException e) { LOG.warn("FreshGenerator: background drainage model failed at {},{}", x, z, e); }
-            finally { PENDING.remove(key); }
-        });
+        // A job refused (the executor stopping with the server, out of memory) never runs its finally: its key stayed for
+        // good, and MAX_PENDING such keys switched the background preparation off (code audit DSH #2 of d1251369).
+        try { PREPARE.execute(() -> prepareTile(field, x, z, key)); }
+        catch (RuntimeException | OutOfMemoryError e) { PENDING.remove(key); }
+    }
+    private static void prepareTile(HydroField field, int x, int z, long key) {
+        // The whole tile on a 16-block grid (every reach of it reaches a grid point: their influence is 96+ blocks)
+        // and the four neighbours of the column, which can lie in the next tile.
+        HydroField.Column c = new HydroField.Column();
+        int x0 = Math.floorDiv(x, HydroField.QUERY) * HydroField.QUERY, z0 = Math.floorDiv(z, HydroField.QUERY) * HydroField.QUERY;
+        try {
+            for (int dz = 8; dz < HydroField.QUERY; dz += 16) for (int dx = 8; dx < HydroField.QUERY; dx += 16) field.column(x0 + dx, z0 + dz, c);
+            // The column and its four neighbours, whose tiles keepsFreezing waits for (audit 25.11 K5: reading a water
+            // column never reads its neighbours, and the next tile stayed unbuilt - no ice along a tile border).
+            field.column(x, z, c);
+            field.column(x + 1, z, c); field.column(x - 1, z, c); field.column(x, z + 1, c); field.column(x, z - 1, c);
+        }
+        catch (RuntimeException e) { LOG.warn("FreshGenerator: background drainage model failed at {},{}", x, z, e); }
+        finally { PENDING.remove(key); }
     }
     private static final java.util.Set<Long> PENDING = java.util.concurrent.ConcurrentHashMap.newKeySet();
     static final int MAX_PENDING = 64;
@@ -231,13 +237,20 @@ public final class HydroIce {
     });
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("FreshGenerator");
 
-    /** Majority of the native temperature rule over the lake surface (deterministic: mask-ordered samples). The biome of
+    /** Majority of the snow line over the lake surface (SnowCover, user request 05.12; deterministic: mask-ordered
+     * samples at the lake level). Without the zone climate, the native temperature rule of each sample's biome. The biome of
      * a sample is the one the chunk stores without its rivers (HydroBiomes.landAbove): the land of volcanic islands and the
      * coasts that follow the real coast - a crater lake on an island in a cold ocean read the ocean of the source and stayed
      * open among the snowy land round it (code review 01.12). Pure: the same however much of the world is built. */
     static int decide(HydroModel.Group lake, ChunkGenerator generator, RandomState state, int seaLevel) {
         long[] samples = lake.lakeSamples(SAMPLES);
         if (samples.length == 0) return HydroModel.Group.ICE_OPEN;
+        var snow = generator instanceof NoiseBasedChunkGenerator n ? dev.freshgenerator.climate.SnowCover.of(state, n.generatorSettings().value()) : null;
+        if (snow != null) {
+            int cold = 0, level = lake.lakeLevel();
+            for (long s : samples) if (snow.cold((int) (s >> 32), level, (int) s)) cold++;
+            return 2 * cold >= samples.length ? HydroModel.Group.ICE_FROZEN : HydroModel.Group.ICE_OPEN;
+        }
         // A caching sampler context: the uncached one (createUncachedResolver = SamplerContext.EMPTY_UNCACHED) disables
         // every cache node of the climate graph, so each sample recomputed the landscape height once per reference -
         // 17-36 s per lake on the serial decoration queue (Chunk Atlas profile: 41% of it). Same biomes (2267 samples,

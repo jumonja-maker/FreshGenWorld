@@ -38,7 +38,22 @@
     "CaveBiomeListMixin",
     "StructureCaveBiomeMixin",
     "TemplatePaletteMixin",
-    "CaveVoidsMixin"
+    "CaveVoidsMixin",
+    "LevelSnowMixin",
+    "PlayerChunkSenderMixin",
+    "DensityFunctionCompilerMixin",
+    "SplineFunctionMixin",
+    "NoiseBasedAquiferAccessor",
+    "NoiseBasedChunkGeneratorMixin",
+    "MaterialRuleContextExtAccessor",
+    "BiomeConditionMixin",
+    "NotConditionMixin",
+    "ConditionRuleMixin",
+    "SequenceRuleMixin",
+    "OreVeinRuleMixin"
+  ],
+  "client": [
+    "client.ClientLevelSnowMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -46,11 +46,26 @@ public record LandformSurfaceRule(DensityFunction height, boolean top, boolean c
     @Override public RuleEvaluator compile(MaterialRuleContext c) {
         var state = ((MaterialRuleContextAccessor) (Object) c).freshgenerator$randomState();
         LandformDensity.World world = LandformDensity.worldOf(state.getSampler(height));
-        if (world == null) return (x, y, z) -> null;
+        if (world == null) return MaterialRuleOptimizer.NEVER_RULE;
+        if ((Object) c instanceof dev.freshgenerator.mixin.MaterialRuleContextExtAccessor ext) {
+            var vol = ext.freshgenerator$expectedVolume();
+            if (vol != null) {
+                int x0 = vol.minBlockX(), x1 = vol.maxBlockX(), z0 = vol.minBlockZ(), z1 = vol.maxBlockZ();
+                if (cracks) {
+                    if (!world.cracksNear(x0, z0) && !world.cracksNear(x1, z0)
+                            && !world.cracksNear(x0, z1) && !world.cracksNear(x1, z1))
+                        return MaterialRuleOptimizer.NEVER_RULE;
+                } else {
+                    if (!world.anyNearCell(x0, z0) && !world.anyNearCell(x1, z0)
+                            && !world.anyNearCell(x0, z1) && !world.anyNearCell(x1, z1))
+                        return MaterialRuleOptimizer.NEVER_RULE;
+                }
+            }
+        }
         long seed = c.getOrCreateRandomFactory(ID).at(0, 0, 0).nextLong();
         GradientNoise patch = new GradientNoise(seed);
         if (cracks) {
-            if (terrain.isEmpty() || dryBanks.isEmpty()) return (x, y, z) -> null;
+            if (terrain.isEmpty() || dryBanks.isEmpty()) return MaterialRuleOptimizer.NEVER_RULE;
             // The carved ground and the dry-bank mask of the column the context stands on (2-D: one value per column).
             MaterialRules.DensityGetter ground = c.getDensitiesInChunk(terrain.get(), false), dry = c.getDensitiesInChunk(dryBanks.get(), false);
             return new RuleEvaluator() {

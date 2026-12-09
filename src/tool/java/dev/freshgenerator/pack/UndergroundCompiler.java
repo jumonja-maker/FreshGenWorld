@@ -11,7 +11,7 @@ import java.util.*;
  * three cave biomes (they belong to the overworld: mineshafts and trial chambers may start in them). */
 public final class UndergroundCompiler {
     /** Features with an empty placement: each runs once per chunk and decides itself. */
-    public static final List<String> FEATURES = List.of("freshgenerator:geology_ores", "freshgenerator:cave_decor");
+    public static final List<String> FEATURES = List.of("freshgenerator:geology_ores", "freshgenerator:cave_decor", "freshgenerator:surface_debris");
     public static final List<String> BIOMES = List.of("freshgenerator:ice_caves", "freshgenerator:lava_tubes", "freshgenerator:magma_caves");
     public static final String OVERWORLD_TAG = "data/minecraft/tags/worldgen/biome/is_overworld.json";
     public static final Set<String> FILES;

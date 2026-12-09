@@ -36,9 +36,11 @@ abstract class NoiseChunkHydrologyMixin {
         HydroField field = HydrologyDensity.field(state, settings);
         if (field != null) {
             var landforms = dev.freshgenerator.landform.LandformDensity.world(state, settings);
+            boolean clean = (beard == null || beard == Beardifier.EMPTY) && (blender == null || blender.isEmpty());
             aquifer = new HydroAquifer(aquifer, field, landforms, dev.freshgenerator.landform.CaveRoomDensity.model(state, settings),
                     settings.noiseSettings().minY() + 10, dev.freshgenerator.underground.UnderLayers.of(state.seed(), landforms))
-                    .halls(dev.freshgenerator.landform.CaveHallDensity.model(state, settings));
+                    .halls(dev.freshgenerator.landform.CaveHallDensity.model(state, settings))
+                    .chunkContext(clean, settings.seaLevel());
         }
     }
 

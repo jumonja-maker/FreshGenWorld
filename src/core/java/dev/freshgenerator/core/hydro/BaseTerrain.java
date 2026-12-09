@@ -74,16 +74,16 @@ public final class BaseTerrain {
 
     /** Height at a block column. */
     public double at(int x, int z) {
-        int x0 = Math.floorDiv(x, CELL) * CELL, z0 = Math.floorDiv(z, CELL) * CELL;
-        double tx = (x - x0) / (double) CELL, tz = (z - z0) / (double) CELL;
+        int x0 = x & ~3, z0 = z & ~3;
+        double tx = (x & 3) * 0.25, tz = (z & 3) * 0.25;
         double a = corner(x0, z0), b = corner(x0 + CELL, z0), c = corner(x0, z0 + CELL), d = corner(x0 + CELL, z0 + CELL);
         return (a + (b - a) * tx) * (1 - tz) + (c + (d - c) * tx) * tz;
     }
 
     /** Height at an arbitrary point (bilinear in the same grid). */
     public double at(double x, double z) {
-        int x0 = (int) Math.floor(x / CELL) * CELL, z0 = (int) Math.floor(z / CELL) * CELL;
-        double tx = (x - x0) / CELL, tz = (z - z0) / CELL;
+        int x0 = (int) Math.floor(x * 0.25) << 2, z0 = (int) Math.floor(z * 0.25) << 2;
+        double tx = (x - x0) * 0.25, tz = (z - z0) * 0.25;
         double a = corner(x0, z0), b = corner(x0 + CELL, z0), c = corner(x0, z0 + CELL), d = corner(x0 + CELL, z0 + CELL);
         return (a + (b - a) * tx) * (1 - tz) + (c + (d - c) * tx) * tz;
     }
@@ -101,14 +101,16 @@ public final class BaseTerrain {
     final class Window {
         final int x0, z0, w, h;
         /** Corner grid: index of the first corner (in CELL units) and its size. */
-        private final int gx0, gz0, gw;
-        private final double[] corners;
+        final int gx0, gz0, gw, gh;
+        final double[] corners;
         private final long[] requested;
+        private int lastCell = -1;
+        private double lca, lcb, lcc, lcd;
         private Window(int x0, int z0, int w, int h) {
             this.x0 = x0; this.z0 = z0; this.w = w; this.h = h;
-            gx0 = Math.floorDiv(x0, CELL); gz0 = Math.floorDiv(z0, CELL);
-            gw = Math.floorDiv(x0 + w - 1, CELL) + 2 - gx0;
-            int gh = Math.floorDiv(z0 + h - 1, CELL) + 2 - gz0;
+            gx0 = x0 >> 2; gz0 = z0 >> 2;
+            gw = ((x0 + w - 1) >> 2) + 2 - gx0;
+            gh = ((z0 + h - 1) >> 2) + 2 - gz0;
             corners = new double[gw * gh];
             java.util.Arrays.fill(corners, Double.NaN);
             requested = new long[(corners.length + 63) >>> 6];
@@ -116,21 +118,23 @@ public final class BaseTerrain {
         /** Height of the column (x0 + a, z0 + b): the value of at(x0 + a, z0 + b). */
         double at(int a, int b) {
             int x = x0 + a, z = z0 + b;
-            int cx = Math.floorDiv(x, CELL), cz = Math.floorDiv(z, CELL);
-            int xg = cx * CELL, zg = cz * CELL;
-            double tx = (x - xg) / (double) CELL, tz = (z - zg) / (double) CELL;
-            int i = (cx - gx0) + gw * (cz - gz0);
-            double ca = get(i), cb = get(i + 1), cc = get(i + gw), cd = get(i + gw + 1);
-            return (ca + (cb - ca) * tx) * (1 - tz) + (cc + (cd - cc) * tx) * tz;
+            int i = ((x >> 2) - gx0) + gw * ((z >> 2) - gz0);
+            if (i != lastCell) {
+                lastCell = i;
+                lca = get(i); lcb = get(i + 1); lcc = get(i + gw); lcd = get(i + gw + 1);
+            }
+            double tx = (x & 3) * 0.25, tz = (z & 3) * 0.25;
+            return (lca + (lcb - lca) * tx) * (1 - tz) + (lcc + (lcd - lcc) * tx) * tz;
         }
-        private double get(int i) {
+        double get(int i) {
             double v = corners[i];
             if (v != v) corners[i] = v = load(i);
             return v;
         }
-        private double load(int i) { return corner((gx0 + i % gw) * CELL, (gz0 + i / gw) * CELL); }
+        boolean isLoaded(int i) { return corners[i] == corners[i]; }
+        private double load(int i) { return corner((gx0 + i % gw) << 2, (gz0 + i / gw) << 2); }
         /** Index of the lower corner of the cell holding the column (x0 + a, z0 + b); the others are +1, +gw, +gw + 1. */
-        int cell(int a, int b) { return (Math.floorDiv(x0 + a, CELL) - gx0) + gw * (Math.floorDiv(z0 + b, CELL) - gz0); }
+        int cell(int a, int b) { return (((x0 + a) >> 2) - gx0) + gw * (((z0 + b) >> 2) - gz0); }
         int gridWidth() { return gw; }
         /** Whether a corner still has to be read and nobody asked for it yet (marks it asked). */
         boolean claim(int i) {
@@ -142,10 +146,20 @@ public final class BaseTerrain {
         }
         /** Takes back a claim that was not handed to other cores (a later wave may ask for the corner again). */
         void release(int i) { requested[i >>> 6] &= ~(1L << (i & 63)); }
+        /** Whether the corner at grid coordinates (gx0 + u, gz0 + v) is already in the terrain cache (no division). */
+        boolean cachedCornerAt(int u, int v) { return cached((gx0 + u) << 2, (gz0 + v) << 2); }
         /** Whether the corner is in the terrain's cache already (reading it costs a lookup, not a field evaluation). */
-        boolean cachedCorner(int i) { return cached((gx0 + i % gw) * CELL, (gz0 + i / gw) * CELL); }
+        boolean cachedCorner(int i) { return cached((gx0 + i % gw) << 2, (gz0 + i / gw) << 2); }
         /** Reads a corner into the window (prefetch helpers: each slot by one thread). */
         void fetch(int i) { corners[i] = load(i); }
+        /** Reads a corner at grid index (u, v) into the window without integer division. */
+        void fetchAt(int i, int u, int v) { corners[i] = corner((gx0 + u) << 2, (gz0 + v) << 2); }
+        /** Ensures corner i = u + gw * v is loaded without integer division. */
+        double getAt(int i, int u, int v) {
+            double val = corners[i];
+            if (val != val) corners[i] = val = corner((gx0 + u) << 2, (gz0 + v) << 2);
+            return val;
+        }
     }
 
     /** Smallest set of missing nodes worth handing to other cores, and the batch a helper takes. */

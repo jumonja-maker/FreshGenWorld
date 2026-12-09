@@ -1,11 +1,28 @@
 package dev.freshgenerator.forest;
 
+import dev.freshgenerator.core.ForestComposition;
+import dev.freshgenerator.core.ForestEcotone;
+import dev.freshgenerator.core.ForestHabitat;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
+import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -22,6 +39,82 @@ final class ForestWorldMemo {
     static final int LIMIT = 1 << 18;
     private final ConcurrentHashMap<Long, Holder<Biome>> biomes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Float> heights = new ConcurrentHashMap<>();
+
+    /** Immutable per-world forest catalog and metadata (registry lookups, density samplers, tree count profiles,
+     * biome pools, and adapted tree variants): built once per RandomState instead of once per decorated chunk. */
+    volatile boolean catalogReady, metadataReady;
+    DensitySampler heightSampler, temperatureSampler, moistureSampler;
+    Set<PlacedFeature> features;
+    Map<PlacedFeature, String> understory;
+    Map<String, PlacedFeature> variants;
+    NativeTreeGrowth growth;
+    Map<PlacedFeature, NativeForestCount> nativeCounts;
+    Map<String, PlacedFeature> biomeFeatures;
+    Map<String, ForestEcotone.Pool> biomePools;
+    Map<PlacedFeature, List<String>> featureOwners;
+    final ConcurrentHashMap<Holder<Biome>, String> biomeIds = new ConcurrentHashMap<>();
+
+    String biomeId(Holder<Biome> b) {
+        String id = biomeIds.get(b);
+        if (id != null) return id;
+        id = b.unwrapKey().map(k -> k.identifier().toString()).orElse("");
+        biomeIds.putIfAbsent(b, id);
+        return id;
+    }
+
+    synchronized void ensureCatalog(HolderLookup.Provider registry, RandomState state) {
+        if (catalogReady) return;
+        var densities = registry.lookupOrThrow(Registries.DENSITY_FUNCTION);
+        heightSampler = state.getSampler(densities.get(dfKey("coherent/terrain")).orElseGet(() -> densities.getOrThrow(dfKey("coherent/height"))).value());
+        temperatureSampler = state.getSampler(densities.get(dfKey("landscape/climate/forest_temperature")).orElseGet(() -> densities.getOrThrow(dfKey("temperature"))).value());
+        moistureSampler = state.getSampler(densities.getOrThrow(dfKey("landscape/climate/forest_moisture")).value());
+        var placed = registry.lookupOrThrow(Registries.PLACED_FEATURE);
+        Set<PlacedFeature> f = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (String name : ForestEnvironment.FEATURES) f.add(placed.getOrThrow(ResourceKey.create(Registries.PLACED_FEATURE, Identifier.parse("minecraft:" + name))).value());
+        Map<PlacedFeature, String> u = new IdentityHashMap<>();
+        for (String name : ForestEnvironment.UNDERSTORY) u.put(placed.getOrThrow(ResourceKey.create(Registries.PLACED_FEATURE, Identifier.parse("minecraft:" + name))).value(), name);
+        Map<String, PlacedFeature> v = new HashMap<>();
+        for (String name : ForestComposition.VARIANTS) v.put(name, placed.getOrThrow(ResourceKey.create(Registries.PLACED_FEATURE, Identifier.parse("minecraft:" + name))).value());
+        features = f; understory = u; variants = v;
+        growth = new NativeTreeGrowth(registry);
+        catalogReady = true;
+    }
+
+    synchronized void ensureMetadata(HolderLookup.Provider registry) {
+        if (metadataReady) return;
+        Map<PlacedFeature, NativeForestCount> counts = new IdentityHashMap<>();
+        for (var feature : features) {
+            var count = NativeForestCount.inspect(feature.placement());
+            if (count != null) counts.put(feature, count);
+        }
+        Map<String, PlacedFeature> bf = new HashMap<>();
+        Map<String, ForestEcotone.Pool> bp = new HashMap<>();
+        Map<PlacedFeature, List<String>> fo = new IdentityHashMap<>();
+        for (var biome : registry.lookupOrThrow(Registries.BIOME).listElements().toList()) {
+            String id = biome.key().identifier().toString();
+            if (ForestHabitat.forBiome(id) == null) continue;
+            var candidates = new ArrayList<PlacedFeature>();
+            for (var stage : biome.value().getGenerationSettings().features())
+                for (var feature : stage) if (counts.containsKey(feature.value())) candidates.add(feature.value());
+            if (candidates.size() != 1) continue;
+            var feature = candidates.getFirst();
+            bf.put(id, feature);
+            bp.put(id, new ForestEcotone.Pool(id, counts.get(feature).mean()));
+            fo.computeIfAbsent(feature, k -> new ArrayList<>()).add(id);
+        }
+        nativeCounts = counts; biomeFeatures = bf; biomePools = bp; featureOwners = fo;
+        metadataReady = true;
+    }
+
+    Feature adaptFeature(Feature feature, int sizeBand, int crownBand) {
+        synchronized (growth) { return growth.adapt(feature, sizeBand, crownBand); }
+    }
+    PlacedFeature adaptPlaced(PlacedFeature feature, int sizeBand, int crownBand) {
+        synchronized (growth) { return growth.adapt(feature, sizeBand, crownBand); }
+    }
+    private static ResourceKey<DensityFunction> dfKey(String name) {
+        return ResourceKey.create(Registries.DENSITY_FUNCTION, Identifier.parse(ForestEnvironment.SETTINGS + "/" + name));
+    }
 
     static ForestWorldMemo of(RandomState state) {
         synchronized (WORLDS) { return WORLDS.computeIfAbsent(state, s -> new ForestWorldMemo()); }

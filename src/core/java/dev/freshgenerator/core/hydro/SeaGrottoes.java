@@ -2,7 +2,7 @@ package dev.freshgenerator.core.hydro;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /** Sea caves (user request 30.11, docs/underworld-ocean-1.0.md section 8): where a rock coast meets the sea in a cliff,
  * the waves cut a grotto at the sea level - an arched mouth in the foot of the cliff, a passage a few blocks wide
@@ -17,10 +17,23 @@ public final class SeaGrottoes {
     /** The cliff: the ground at least CLIFF_TOP within CLIFF_RUN blocks inland of the last sea column. */
     static final double CLIFF_TOP = 73, CLIFF_RUN = 9, ROOF = 4, MIN_LENGTH = 8, OPEN_MAX = 7;
     private static final double SEA = HydroModel.SEA_LEVEL;
+    private static final double[] DIR_COS = new double[16], DIR_SIN = new double[16];
+    static {
+        for (int d = 0; d < 16; d++) {
+            double ang = d * Math.PI / 8;
+            DIR_COS[d] = Math.cos(ang);
+            DIR_SIN[d] = Math.sin(ang);
+        }
+    }
+    private static final int CELL_BITS = 6, CELL_MASK = (1 << CELL_BITS) - 1;
+    private record CellEntry(int i, int j, Object value) { }
     private final BaseTerrain terrain;
     private final HydroField field;
     private final long seed;
-    private final ConcurrentHashMap<Long, Object> cells = new ConcurrentHashMap<>();
+    private final AtomicReferenceArray<CellEntry> cells = new AtomicReferenceArray<>(1 << (2 * CELL_BITS));
+    private final AtomicReferenceArray<CellEntry> mouths = new AtomicReferenceArray<>(1 << (2 * CELL_BITS));
+    private final java.util.concurrent.ConcurrentHashMap<Long, Object> cellMap = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<Long, Object> mouthMap = new java.util.concurrent.ConcurrentHashMap<>();
     private static final Object NONE = new Object();
 
     public SeaGrottoes(HydroField field, long seed) {
@@ -88,10 +101,10 @@ public final class SeaGrottoes {
      * query of a column of the chunk asks. A pure memo. */
     public List<Grotto> nearChunk(int cx0, int cz0) {
         int slot = ((cx0 >> 4) & 31) | ((cz0 >> 4) & 31) << 5;
-        ChunkGrottoes e = chunkTable.getOpaque(slot);
+        ChunkGrottoes e = chunkTable.getAcquire(slot);
         if (e != null && e.cx == cx0 && e.cz == cz0) return e.list;
         List<Grotto> list = List.copyOf(in(cx0, cz0, cx0 + 15, cz0 + 15));
-        chunkTable.setOpaque(slot, new ChunkGrottoes(cx0, cz0, list));
+        chunkTable.setRelease(slot, new ChunkGrottoes(cx0, cz0, list));
         return list;
     }
     private record ChunkGrottoes(int cx, int cz, List<Grotto> list) { }
@@ -109,32 +122,25 @@ public final class SeaGrottoes {
     }
 
     Grotto grotto(int i, int j) {
-        if (cells.size() > 8192) cells.clear();
-        Long key = mix(i, j, 1);
-        Object o = cells.get(key);
-        if (o == null) {
-            Grotto g = build(i, j);
-            o = g == null ? NONE : g;
-            Object prior = cells.putIfAbsent(key, o);
-            if (prior != null) o = prior;
-        }
+        int slot = (i & CELL_MASK) | (j & CELL_MASK) << CELL_BITS;
+        CellEntry e = cells.getAcquire(slot);
+        if (e != null && e.i == i && e.j == j) return e.value == NONE ? null : (Grotto) e.value;
+        if (cellMap.size() > 16384) cellMap.clear();
+        Object o = cellMap.computeIfAbsent(mix(i, j, 0), k -> { Grotto g = build(i, j); return g == null ? NONE : g; });
+        cells.setRelease(slot, new CellEntry(i, j, o));
         return o == NONE ? null : (Grotto) o;
     }
 
     /** The mouth a cell's candidate finds {x, z, direction x, z, priority} before the spacing rule, or null. */
     double[] mouth(int i, int j) {
-        if (mouths.size() > 8192) mouths.clear();
-        Long key = mix(i, j, 2);
-        Object o = mouths.get(key);
-        if (o == null) {
-            double[] m = findMouth(i, j);
-            o = m == null ? NONE : m;
-            Object prior = mouths.putIfAbsent(key, o);
-            if (prior != null) o = prior;
-        }
+        int slot = (i & CELL_MASK) | (j & CELL_MASK) << CELL_BITS;
+        CellEntry e = mouths.getAcquire(slot);
+        if (e != null && e.i == i && e.j == j) return e.value == NONE ? null : (double[]) e.value;
+        if (mouthMap.size() > 16384) mouthMap.clear();
+        Object o = mouthMap.computeIfAbsent(mix(i, j, 1), k -> { double[] m = findMouth(i, j); return m == null ? NONE : m; });
+        mouths.setRelease(slot, new CellEntry(i, j, o));
         return o == NONE ? null : (double[]) o;
     }
-    private final ConcurrentHashMap<Long, Object> mouths = new ConcurrentHashMap<>();
 
     private double[] findMouth(int i, int j) {
         long h = HydroModel.hash(seed, i, j);
@@ -142,15 +148,30 @@ public final class SeaGrottoes {
         int cx = (int) Math.floor((i + 0.2 + 0.6 * unit(h, 2)) * CELL), cz = (int) Math.floor((j + 0.2 + 0.6 * unit(h, 3)) * CELL);
         // The steepest piece of coast near the point: a sea column (ground below Y60) with the ground climbing to the cliff
         // top within CLIFF_RUN blocks inland, along one of 16 directions.
+        // 1-slot 4x4 cell corner cache keeps exact BaseTerrain.at(double,double) math while cutting corner lookups ~3-4x along each ray.
+        int lx0 = Integer.MIN_VALUE, lz0 = Integer.MIN_VALUE;
+        double c00 = 0, c10 = 0, c01 = 0, c11 = 0;
         double best = Double.NEGATIVE_INFINITY, bmx = 0, bmz = 0, bdx = 0, bdz = 0;
         for (int b = -4; b <= 4; b++) for (int a = -4; a <= 4; a++) {
             int sx = cx + a * 10, sz = cz + b * 10;
             if (terrain.at(sx, sz) >= SEA - 3) continue;
             for (int d = 0; d < 16; d++) {
-                double ang = d * Math.PI / 8, ux = Math.cos(ang), uz = Math.sin(ang);
+                double ux = DIR_COS[d], uz = DIR_SIN[d];
                 // Walk inland to the last column below the sea surface (the mouth), then measure the cliff.
                 double mx = sx, mz = sz; int k = 0;
-                while (k < 16 && terrain.at(mx + ux, mz + uz) < SEA - 1) { mx += ux; mz += uz; k++; }
+                while (k < 16) {
+                    double nx = mx + ux, nz = mz + uz;
+                    int x0 = (int) Math.floor(nx * 0.25) << 2, z0 = (int) Math.floor(nz * 0.25) << 2;
+                    if (x0 != lx0 || z0 != lz0) {
+                        lx0 = x0; lz0 = z0;
+                        c00 = terrain.corner(x0, z0); c10 = terrain.corner(x0 + 4, z0);
+                        c01 = terrain.corner(x0, z0 + 4); c11 = terrain.corner(x0 + 4, z0 + 4);
+                    }
+                    double tx = (nx - x0) * 0.25, tz = (nz - z0) * 0.25;
+                    double ht = (c00 + (c10 - c00) * tx) * (1 - tz) + (c01 + (c11 - c01) * tx) * tz;
+                    if (ht >= SEA - 1) break;
+                    mx = nx; mz = nz; k++;
+                }
                 if (k >= 16) continue;
                 double top = terrain.at(mx + ux * CLIFF_RUN, mz + uz * CLIFF_RUN);
                 if (top < CLIFF_TOP) continue;

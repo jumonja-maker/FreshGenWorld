@@ -79,6 +79,30 @@ class SeaCanyonsTest {
         assertEquals(0, raised, "no guyot on the slope of the margin");
     }
 
+    /** A canyon whose lower course curls back 7 blocks beside itself (seed 42 X638 Z548): a column on the main floor keeps
+     * that floor wherever the coarse points of the returning stretch lie nearer, and no wall stands between the stretches
+     * (audit Neo D-2: the faded mouth was taken over the floor 1 block away, a step of 14 blocks). */
+    @Test void aCanyonCurlingBackKeepsItsFloorWithoutWalls() {
+        java.util.ArrayList<double[]> pts = new java.util.ArrayList<>();
+        java.util.ArrayList<Double> fl = new java.util.ArrayList<>();
+        for (int i = 0; i <= 50; i++) { pts.add(new double[]{i * 6.0, 0}); fl.add(-10 - 15 * i / 50.0); }
+        for (int i = 1; i <= 4; i++) { double a = Math.PI * i / 4; pts.add(new double[]{300 + 3.5 * Math.sin(a), 3.5 - 3.5 * Math.cos(a)}); fl.add(-25.0 + i); }
+        for (int i = 1; i <= 10; i++) { pts.add(new double[]{300 - i * 6.0, 7}); fl.add(-21.0 + 1.6 * i); }
+        int n = pts.size();
+        double[] px = new double[n], pz = new double[n], floor = new double[n];
+        for (int i = 0; i < n; i++) { px[i] = pts.get(i)[0]; pz[i] = pts.get(i)[1]; floor[i] = fl.get(i); }
+        SeaCanyons sc = canyons();
+        SeaCanyons.Canyon c = new SeaCanyons.Canyon(px, pz, floor, 7);
+        for (int x = 230; x <= 296; x++) {
+            double main = -10 - 15 * (x / 300.0);
+            assertTrue(sc.surface(c, x, 0.5) <= main + 1e-6, "main floor at x=" + x + ": " + sc.surface(c, x, 0.5) + " > " + main);
+        }
+        double steepest = 0;
+        for (int x = 200; x <= 310; x++) for (int z = -12; z < 20; z++)
+            steepest = Math.max(steepest, Math.abs(Math.min(60, sc.surface(c, x, z + 1)) - Math.min(60, sc.surface(c, x, z))));
+        assertTrue(steepest < 4.5, "no wall between the stretches: steepest step " + steepest);
+    }
+
     @Test void canyonsArePureFunctionsOfTheSeed() {
         SeaCanyons a = canyons(), b = canyons();
         BaseTerrain t = new BaseTerrain(MARGIN);

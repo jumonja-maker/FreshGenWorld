@@ -42,13 +42,21 @@ public final class HydroAquifer implements Aquifer {
     private static final double RIFT_MARGIN = dev.freshgenerator.core.Landforms.RIFT_DRY_MARGIN;
     private static final int[] DX = {1, -1, 0, 0}, DZ = {0, 0, 1, -1};
     private final Aquifer nativeAquifer;
+    private final boolean fastSolid;
+    private final int nativeSkipAboveY;
+    private final Aquifer.FluidPicker nativeFluidPicker;
+    private boolean cleanBeardAndBlender;
+    private int seaLevel = (int) HydroModel.SEA_LEVEL;
+    private int skyAboveY = Integer.MAX_VALUE;
     private final HydroField field;
     /** Landforms of the world (active volcanoes hold a lava lake in their summit crater), or null. */
     private final dev.freshgenerator.landform.LandformDensity.World landforms;
     private int lavaTop = Integer.MIN_VALUE;
     private boolean crust, rift;
-    private final HydroField.Column column = new HydroField.Column(), neighbour = new HydroField.Column();
+    private final HydroField.Column column = new HydroField.Column(), neighbour = new HydroField.Column(), tubeCol = new HydroField.Column();
     private int lastX = Integer.MIN_VALUE, lastZ = Integer.MIN_VALUE;
+    private int lastUnderX = Integer.MIN_VALUE, lastUnderZ = Integer.MIN_VALUE;
+    private Under lastUnder;
     private int ground, water, curtain, surfaceLevel;
     /** Top of the waterfall a river or lake pours down the wall of a rift in this column, or NO_WATER. */
     private int riftFall = HydroModel.NO_WATER;
@@ -73,8 +81,109 @@ public final class HydroAquifer implements Aquifer {
         this.rooms = rooms;
         this.deepLava = deepLava;
         this.nativeAquifer = Objects.requireNonNull(nativeAquifer);
+        this.fastSolid = nativeAquifer instanceof Aquifer.NoiseBasedAquifer
+                || nativeAquifer.getClass().getEnclosingClass() == Aquifer.class;
+        if (nativeAquifer instanceof dev.freshgenerator.mixin.NoiseBasedAquiferAccessor acc) {
+            this.nativeSkipAboveY = acc.freshgenerator$skipSamplingAboveY();
+            this.nativeFluidPicker = acc.freshgenerator$globalFluidPicker();
+        } else {
+            this.nativeSkipAboveY = Integer.MAX_VALUE;
+            this.nativeFluidPicker = null;
+        }
         this.field = Objects.requireNonNull(field);
         this.landforms = landforms;
+    }
+
+    /** Records chunk-wide context from NoiseChunk.<init> so doFill and iterateNoiseColumn can prove sky-air bounds. */
+    public HydroAquifer chunkContext(boolean cleanBeardAndBlender, int seaLevel) {
+        this.cleanBeardAndBlender = cleanBeardAndBlender;
+        this.seaLevel = seaLevel;
+        return this;
+    }
+
+    /** Whether sky-air clipping in doFill is valid for this NoiseChunk (no beardifier, no blender, native NoiseBasedAquifer). */
+    public boolean canSkyClip() {
+        return cleanBeardAndBlender && nativeFluidPicker != null && nativeSkipAboveY != Integer.MAX_VALUE;
+    }
+
+    /** Strict upper bound (exclusive, aligned to 4 blocks) on every non-air block in the chunk volume, or volume.maxBlockY() + 1
+     * when clipping is not safe (rifts/craters or unsupported fluid picker). Every y >= result is guaranteed AIR. */
+    public int maxNonAirY(net.minecraft.world.level.levelgen.densityfunction.DensityVolume volume) {
+        int fullTop = volume.maxBlockY() + 1;
+        if (!canSkyClip()) return fullTop;
+        int minX = volume.minBlockX(), maxX = volume.maxBlockX();
+        int minZ = volume.minBlockZ(), maxZ = volume.maxBlockZ();
+        int maxY = Math.max(seaLevel, nativeSkipAboveY);
+        if (nativeFluidPicker.computeFluid(minX, maxY + 1, minZ).at(maxY + 1) != AIR) return fullTop;
+        for (double[] sp : field.springsNearChunk(minX & ~15, minZ & ~15)) {
+            int sy = (int) Math.ceil(sp[3]);
+            if (sy > maxY) maxY = sy;
+        }
+        boolean checkLava = landforms != null && (hasLavaCandidate(minX, minZ) || hasLavaCandidate(maxX, minZ)
+                || hasLavaCandidate(minX, maxZ) || hasLavaCandidate(maxX, maxZ));
+        for (int z = minZ; z <= maxZ; z++) {
+            boolean edgeZ = z == minZ || z == maxZ;
+            for (int x = minX; x <= maxX; x++) {
+                field.column(x, z, column);
+                if (column.seaFree) return fullTop;
+                int g = (int) Math.ceil(Math.max(column.terrain, column.base));
+                if (g > maxY) maxY = g;
+                if (column.wet() && column.water > maxY) maxY = column.water;
+                if (checkLava) {
+                    double lava = landforms.lavaAt(x, z);
+                    if (!Double.isNaN(lava)) {
+                        int lt = (int) Math.floor(lava);
+                        if (lt > maxY) maxY = lt;
+                    }
+                }
+                if ((edgeZ || x == minX || x == maxX) && column.effectiveWater() != HydroModel.NO_WATER) {
+                    if (x == minX) maxY = Math.max(maxY, neighbourWater(x - 1, z));
+                    if (x == maxX) maxY = Math.max(maxY, neighbourWater(x + 1, z));
+                    if (z == minZ) maxY = Math.max(maxY, neighbourWater(x, z - 1));
+                    if (z == maxZ) maxY = Math.max(maxY, neighbourWater(x, z + 1));
+                }
+            }
+        }
+        lastX = Integer.MIN_VALUE; lastZ = Integer.MIN_VALUE;
+        int topExcl = (maxY + 4) & ~3;
+        int minAllowed = Math.min(fullTop, volume.minBlockY() + 4);
+        return Math.min(fullTop, Math.max(minAllowed, topExcl));
+    }
+
+    /** Strict upper bound (exclusive, aligned to 4 blocks) on every non-air block in a single column (x, z) for banded getBaseHeight. */
+    public int maxNonAirYForColumn(int x, int z, int minY, int fullTop) {
+        if (nativeFluidPicker == null || nativeSkipAboveY == Integer.MAX_VALUE) return fullTop;
+        int maxY = Math.max(seaLevel, nativeSkipAboveY);
+        if (nativeFluidPicker.computeFluid(x, maxY + 1, z).at(maxY + 1) != AIR) return fullTop;
+        load(x, z);
+        int g = (int) Math.ceil(Math.max(column.terrain, column.base));
+        if (g > maxY) maxY = g;
+        if (lavaTop > maxY) maxY = lavaTop;
+        if (water > maxY) maxY = water;
+        if (curtain > maxY) maxY = curtain;
+        if (riftFall > maxY) maxY = riftFall;
+        if (layers != null) {
+            Under u = (x == lastUnderX && z == lastUnderZ) ? lastUnder : under(x, z);
+            lastUnderX = x; lastUnderZ = z; lastUnder = u;
+            if (u != null && u.springs != null) {
+                for (double[] sp : u.springs) {
+                    int sy = (int) Math.ceil(sp[3]);
+                    if (sy > maxY) maxY = sy;
+                }
+            }
+        }
+        int topExcl = (maxY + 4) & ~3;
+        int minAllowed = Math.min(fullTop, minY + 4);
+        return Math.min(fullTop, Math.max(minAllowed, topExcl));
+    }
+
+    private boolean hasLavaCandidate(int x, int z) {
+        return landforms.hasLavaNear(x, z);
+    }
+
+    private int neighbourWater(int nx, int nz) {
+        field.column(nx, nz, neighbour);
+        return neighbour.wetIncludingSea() ? neighbour.effectiveWater() : Integer.MIN_VALUE;
     }
 
     private void load(int x, int z) {
@@ -90,45 +199,46 @@ public final class HydroAquifer implements Aquifer {
         // Rivers and lakes pour into a rift: a column of the rift (dry, its ground well below) beside river or lake
         // water outside it carries a waterfall from that water down its wall (the river ended in a pool at the brink).
         riftFall = HydroModel.NO_WATER;
-        // Also beside the wall, where the terrain grid lowers the ground a little outside the rift (a column at Y52 beside
-        // a river at Y63 spilled into the rift, seed 424242 X-7796 Z-1170).
-        if (rift && !column.wet()) {
-            for (int d = 0; d < 4; d++) {
-                field.column(x + DX[d], z + DZ[d], neighbour);
-                // Any river or lake water three blocks or more above this dry column of the rift: its lip (the pool at
-                // the brink can lie in the wall band of the rift itself).
-                if (!neighbour.wet() || neighbour.water < ground + 3 || neighbour.water <= riftFall) continue;
-                riftFall = neighbour.water;
-            }
-        }
-        water = column.wet() ? column.water : HydroModel.NO_WATER;
+        boolean colWet = column.wet();
+        water = colWet ? column.water : HydroModel.NO_WATER;
         // In and beside a rift, and in a crater bowl closed above the sea level, the ground below the sea level is no
         // sea (seaFree; rifts stay away from other low ground): a plunge pool at Y27 counted as sea water at Y62, and
         // the river at Y63 above it got no waterfall (seed 424242 X-7793 Z-1168). Each neighbour by its own rule.
         int self = column.effectiveWater();
-        surfaceLevel = Math.max(water, column.effectiveWater());
+        surfaceLevel = Math.max(water, self);
         curtain = HydroModel.NO_WATER;
         lowerNeighbour = false;
-        for (int d = 0; d < 4; d++) {
-            field.column(x + DX[d], z + DZ[d], neighbour);
-            int w = neighbour.effectiveWater();
-            if (w == HydroModel.NO_WATER || !neighbour.wetIncludingSea()) continue;
-            if (self != HydroModel.NO_WATER && w >= self + 2 && w > curtain) curtain = w;
-            if (water != HydroModel.NO_WATER && w < water) lowerNeighbour = true;
-        }
-        if (water != HydroModel.NO_WATER && !lowerNeighbour) {
-            // a dry neighbour lower than our surface: water will run over the edge (lip)
-            for (int d = 0; d < 4 && !lowerNeighbour; d++) {
+        boolean needRiftFall = rift && !colWet;
+        // Dry inland columns above sea level (not in a rift) cannot have riftFall, curtain or lowerNeighbour: skip the 4 neighbours.
+        if (needRiftFall || self != HydroModel.NO_WATER || water != HydroModel.NO_WATER) {
+            for (int d = 0; d < 4; d++) {
                 field.column(x + DX[d], z + DZ[d], neighbour);
-                if (!neighbour.wetIncludingSea() && neighbour.terrain <= water) lowerNeighbour = true;
+                if (needRiftFall && neighbour.wet() && neighbour.water >= ground + 3 && neighbour.water > riftFall)
+                    riftFall = neighbour.water;
+                int w = neighbour.effectiveWater();
+                if (w != HydroModel.NO_WATER && neighbour.wetIncludingSea()) {
+                    if (self != HydroModel.NO_WATER && w >= self + 2 && w > curtain) curtain = w;
+                    if (water != HydroModel.NO_WATER && w < water) lowerNeighbour = true;
+                } else if (water != HydroModel.NO_WATER && !lowerNeighbour && neighbour.terrain <= water) {
+                    // a dry neighbour lower than our surface: water will run over the edge (lip)
+                    lowerNeighbour = true;
+                }
             }
         }
+        skyAboveY = column.seaFree ? Integer.MAX_VALUE : Math.max(Math.max(ground - 1, lavaTop), Math.max(water, curtain));
     }
 
     @Override
     public BlockState computeSubstance(int x, int y, int z, double density) {
         ours = false; schedule = false;
-        Under u = layers == null ? null : under(x, z);
+        Under u;
+        if (layers == null) u = null;
+        else if (x == lastUnderX && z == lastUnderZ) u = lastUnder;
+        else { u = under(x, z); lastUnderX = x; lastUnderZ = z; lastUnder = u; }
+        if (density > 0.0 && fastSolid && (u == null || !u.carves)) {
+            ours = true; schedule = false;
+            return null;
+        }
         if (u != null && u.carves) {
             // Lava tubes (LavaTubes) and collapse dolines (Dolines) open the rock and keep their air dry; the fallen roof
             // of a doline lies on the chamber floor below it (docs/underworld-ocean-1.0.md, sections 3-4).
@@ -198,6 +308,13 @@ public final class HydroAquifer implements Aquifer {
         }
         if (density <= 0) {
             load(x, z);
+            if (y > skyAboveY && (u == null || !u.tight || y >= u.deepTop)) {
+                if (y > nativeSkipAboveY && nativeFluidPicker != null) {
+                    ours = true; schedule = false;
+                    return nativeFluidPicker.computeFluid(x, y, z).at(y);
+                }
+                return nativeAquifer.computeSubstance(x, y, z, density);
+            }
             if (y >= ground - 1) {
                 // The lava lake of an active summit crater (a sink of the drainage network: no water there).
                 // Its surface is partly crusted over: magma plates between glowing cracks.
@@ -344,7 +461,7 @@ public final class HydroAquifer implements Aquifer {
         u.tubeBottom = 0; u.tubeTop = -1;
         if (landforms != null) {
             // The tube as UnderLayers.tube cuts it: sealed under and beside water, a window only on dry ground.
-            double[] tube = dev.freshgenerator.underground.UnderLayers.tube(landforms, field, new HydroField.Column(), x, z);
+            double[] tube = dev.freshgenerator.underground.UnderLayers.tube(landforms, field, tubeCol, x, z);
             if (tube != null) { u.tubeBottom = tube[0]; u.tubeTop = tube[1]; u.tubeMound = tube[3]; }
         }
         dev.freshgenerator.core.CaveRooms.Room r = rooms == null ? null : rooms.near(x, z);
@@ -366,9 +483,12 @@ public final class HydroAquifer implements Aquifer {
             dev.freshgenerator.core.Landforms.Ponor p = landforms.ponorNear(x, z, PONOR_NEAR);
             if (p != null) {
                 double[] hole = holes.computeIfAbsent(p, this::hole);
-                if (hole.length > 0 && Math.hypot(x + 0.5 - hole[0], z + 0.5 - hole[1]) < hole[4] + SHAFT_SWING + 1.5) {
-                    u.ponor = p; u.holeX = hole[0]; u.holeZ = hole[1];
-                    u.shaftTop = (int) hole[2]; u.shaftLen = hole[3]; u.shaftR = hole[4]; u.shaftPhase = hole[5];
+                if (hole.length > 0) {
+                    double dx = x + 0.5 - hole[0], dz = z + 0.5 - hole[1], lim = hole[4] + SHAFT_SWING + 1.5;
+                    if (dx * dx + dz * dz < lim * lim) {
+                        u.ponor = p; u.holeX = hole[0]; u.holeZ = hole[1];
+                        u.shaftTop = (int) hole[2]; u.shaftLen = hole[3]; u.shaftR = hole[4]; u.shaftPhase = hole[5];
+                    }
                 }
             }
         }
@@ -387,8 +507,10 @@ public final class HydroAquifer implements Aquifer {
             if (u.grottoes == null) { u.grottoes = new java.util.ArrayList<>(1); u.carved = carved; }
             u.grottoes.add(section);
         }
+        double sumpLim2 = (SUMP_LENGTH + 4) * (SUMP_LENGTH + 4);
         for (double[] q : chunkSprings) {
-            if (Math.hypot(x - q[0], z - q[1]) > SUMP_LENGTH + 4) continue;
+            double dx = x - q[0], dz = z - q[1];
+            if (dx * dx + dz * dz > sumpLim2) continue;
             if (u.springs == null) u.springs = new java.util.ArrayList<>(2);
             u.springs.add(q);
         }
@@ -402,7 +524,9 @@ public final class HydroAquifer implements Aquifer {
         u.hotTop = layers.hotTop(x, z, geo);
         u.deepTop = layers.deepTop(x, z);
         u.tight = dev.freshgenerator.underground.UnderLayers.deepDark(layers.quiet(x, z, geo, marine), 0);
-        u.dry = !marine && !dev.freshgenerator.underground.UnderLayers.coastal(terrain, x, z);
+        double sea = HydroModel.SEA_LEVEL + 1;
+        u.dry = !marine && u.ground >= sea && terrain.at(x + 16, z) >= sea && terrain.at(x - 16, z) >= sea
+                && terrain.at(x, z + 16) >= sea && terrain.at(x, z - 16) >= sea;
         under[slot] = u;
         return u;
     }

@@ -93,23 +93,38 @@ public final class SeaCanyons {
         return h0 - (h0 - best) * fade;
     }
 
-    /** Canyon surface at a point: the floor of the nearest centreline point plus the wall rise, +inf when out of reach. */
+    /** Canyon surface at a point, +inf when out of reach. Every stretch of the centreline passing near the column gives
+     * the floor of its nearest point plus the wall rise; the lowest of them is the surface. A canyon whose lower course
+     * curls back near itself has two stretches near one column, and the nearest coarse point alone picked the faded mouth
+     * 5 blocks away over the floor of the canyon 1 block away: a wall of 14 blocks on the flat sea floor (audit Neo D-2,
+     * seed 42 X638/639 Z548; seed 8675309 X95 Z-1385/-1386, 12.6 blocks). A stretch is a run of segments down to a local
+     * minimum of the distance: a canyon passing once gives one, the same point as before. */
     double surface(Canyon c, double x, double z) {
         int n = c.px.length;
-        // Coarse pass every 4 points, then the segments around the best one.
-        int bi = 0; double bd = Double.POSITIVE_INFINITY;
-        for (int i = 0; i < n; i += 4) {
-            double d = (x - c.px[i]) * (x - c.px[i]) + (z - c.pz[i]) * (z - c.pz[i]);
-            if (d < bd) { bd = d; bi = i; }
-        }
-        if (bd > (REACH + 4 * STEP) * (REACH + 4 * STEP)) return Double.POSITIVE_INFINITY;
-        double dist = Double.POSITIVE_INFINITY, arc = 0, fl = 0;
-        for (int i = Math.max(0, bi - 5); i < Math.min(n - 1, bi + 5); i++) {
-            double ax = c.px[i], az = c.pz[i], ex = c.px[i + 1] - ax, ez = c.pz[i + 1] - az, l2 = ex * ex + ez * ez;
+        // A segment (STEP long) whose start lies beyond REACH + STEP stays out of reach.
+        double lim = REACH + 2 * STEP, lim2 = lim * lim, best = Double.POSITIVE_INFINITY;
+        double pd = Double.POSITIVE_INFINITY, pa = 0, pf = 0;
+        boolean falling = false;
+        for (int i = 0; i < n - 1; i++) {
+            double ax = c.px[i], az = c.pz[i];
+            if ((x - ax) * (x - ax) + (z - az) * (z - az) > lim2) {
+                if (falling) best = Math.min(best, section(c, x, z, pd, pa, pf));
+                falling = false; pd = Double.POSITIVE_INFINITY;
+                continue;
+            }
+            double ex = c.px[i + 1] - ax, ez = c.pz[i + 1] - az, l2 = ex * ex + ez * ez;
             double u = l2 <= 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
             double qx = ax + u * ex - x, qz = az + u * ez - z, d = Math.hypot(qx, qz);
-            if (d < dist) { dist = d; arc = c.s[i] + u * (c.s[i + 1] - c.s[i]); fl = c.floor[i] + u * (c.floor[i + 1] - c.floor[i]); }
+            if (d < pd) falling = true;
+            else if (falling) { best = Math.min(best, section(c, x, z, pd, pa, pf)); falling = false; }
+            pd = d; pa = c.s[i] + u * (c.s[i + 1] - c.s[i]); pf = c.floor[i] + u * (c.floor[i + 1] - c.floor[i]);
         }
+        if (falling) best = Math.min(best, section(c, x, z, pd, pa, pf));
+        return best;
+    }
+
+    /** Canyon cross-section at a column dist blocks from the centreline point at arc with floor fl. */
+    private double section(Canyon c, double x, double z, double dist, double arc, double fl) {
         // Beyond the ends: the head is an amphitheatre (the walls close round it), the mouth has faded out already.
         if (dist > REACH) return Double.POSITIVE_INFINITY;
         // No canyon keeps one section: the floor narrows and widens and the walls ease and steepen along it (slow noises of
@@ -139,10 +154,10 @@ public final class SeaCanyons {
     private final java.util.concurrent.atomic.AtomicReferenceArray<Near> nearTable = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << (2 * NEAR_BITS));
     private Canyon[] near(int ci, int cj) {
         int slot = (ci & NEAR_MASK) | (cj & NEAR_MASK) << NEAR_BITS;
-        Near e = nearTable.getOpaque(slot);
+        Near e = nearTable.getAcquire(slot);
         if (e != null && e.i == ci && e.j == cj) return e.list;
         Canyon[] list = nearBuild(ci, cj);
-        nearTable.setOpaque(slot, new Near(ci, cj, list));
+        nearTable.setRelease(slot, new Near(ci, cj, list));
         return list;
     }
     private Canyon[] nearBuild(int ci, int cj) {

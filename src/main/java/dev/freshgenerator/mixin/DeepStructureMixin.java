@@ -25,6 +25,8 @@ import java.util.Set;
 @Mixin(Structure.class)
 abstract class DeepStructureMixin {
     private static final Set<String> DEEP = Set.of("minecraft:ancient_city", "minecraft:trial_chambers");
+    /** Structures of the underground step that lie just under the surface. */
+    private static final Set<String> NEAR_SURFACE = Set.of("minecraft:trail_ruins");
     /** Largest extent of these structures around their start (the jigsaw max_distance_from_center) and their depth
      * band (ancient city pieces Y-51 to about Y-10, trial chambers start at Y-40 to Y-20). */
     private static final int REACH = 116, Y_MIN = -66, Y_MAX = 6;
@@ -49,6 +51,10 @@ abstract class DeepStructureMixin {
                 && dev.freshgenerator.hydrology.CoastBiomes.inland(context.randomState(), noise.generatorSettings().value(),
                         stub.get().position().getX(), stub.get().position().getZ())) return Optional.empty();
         if (self.step() == GenerationStep.Decoration.SURFACE_STRUCTURES) return onLandform(stub, context, noise, self) ? Optional.empty() : stub;
+        // Trail ruins lie buried just under the surface (their step is the underground structures'): the fill round them
+        // stood as a box of 25 x 18 blocks with straight faces on the inner wall of a fresh crater (audit of c3dd6c0b, seed
+        // -4756493632494684 X-16095 Z-14827). They keep off the landforms as the surface structures do.
+        if (id != null && NEAR_SURFACE.contains(id.toString())) return onLandform(stub, context, noise, self) ? Optional.empty() : stub;
         if (id == null || !DEEP.contains(id.toString())) return stub;
         if (underDeepSea(stub, context)) return Optional.empty();
         // Trial chambers keep out of the deep dark with their body, not only with their start: the halls hang 20-35 blocks

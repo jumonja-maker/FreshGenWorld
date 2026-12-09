@@ -1,6 +1,8 @@
 {
   "generator.freshgenerator.world": "FreshGenerator",
   "biome.freshgenerator.volcanic_field": "Вулканическое поле",
+  "biome.freshgenerator.tundra": "Тундра",
+  "biome.freshgenerator.mire": "Марь",
   "biome.freshgenerator.cold_steppe": "Холодная степь",
   "biome.freshgenerator.semi_desert": "Полупустыня",
   "biome.freshgenerator.salt_flat": "Солончак",

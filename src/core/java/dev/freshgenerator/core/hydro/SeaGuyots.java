@@ -83,10 +83,10 @@ public final class SeaGuyots {
     private final java.util.concurrent.atomic.AtomicReferenceArray<Entry> table = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << (2 * TABLE_BITS));
     Guyot guyot(int i, int j) {
         int slot = (i & TABLE_MASK) | (j & TABLE_MASK) << TABLE_BITS;
-        Entry e = table.getOpaque(slot);
+        Entry e = table.getAcquire(slot);
         if (e != null && e.i == i && e.j == j) return e.guyot;
         Guyot g = guyotBuild(i, j);
-        table.setOpaque(slot, new Entry(i, j, g));
+        table.setRelease(slot, new Entry(i, j, g));
         return g;
     }
     private Guyot guyotBuild(int i, int j) {

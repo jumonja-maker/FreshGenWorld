@@ -33,7 +33,7 @@ abstract class RoadLakeMixin {
                 || feature instanceof net.minecraft.world.level.levelgen.feature.DiskFeature)
                 && RoadLakeGuard.iceSpikeOff(level, generator, placed, at)) return false;
         if (biomeCheck && feature instanceof net.minecraft.world.level.levelgen.feature.SpringFeature
-                && (RoadLakeGuard.inRiftWall(level, generator, at, 4) || RoadLakeGuard.inIce(level, generator, at)
+                && (RoadLakeGuard.inRiftWall(level, generator, at, 4) || RoadLakeGuard.inFreshWall(level, generator, at) || RoadLakeGuard.inIce(level, generator, at)
                     || RoadLakeGuard.springOff(level, generator, placed, at))) return false;
         return original.call(feature, level, generator, random, at);
     }

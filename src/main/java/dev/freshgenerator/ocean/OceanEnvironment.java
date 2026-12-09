@@ -16,6 +16,9 @@ import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 public final class OceanEnvironment {
     private final WorldGenLevel level;
     private final long seed;
+    private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+    private String lastFeature;
+    private OceanEcology.Community lastCommunity;
     private OceanEnvironment(WorldGenLevel level, long seed) { this.level = level; this.seed = seed; }
 
     public static OceanEnvironment create(WorldGenLevel level, ChunkGenerator generator) {
@@ -26,8 +29,18 @@ public final class OceanEnvironment {
     }
     public static boolean hint(String configuredFeature) { return OceanEcology.community(configuredFeature) != OceanEcology.Community.NONE; }
 
+    private static boolean isWaterFluid(net.minecraft.world.level.material.FluidState fs) {
+        if (fs.isEmpty()) return false;
+        var t = fs.getType();
+        return t == net.minecraft.world.level.material.Fluids.WATER
+                || t == net.minecraft.world.level.material.Fluids.FLOWING_WATER
+                || fs.is(FluidTags.WATER);
+    }
+
     public boolean retain(String configuredFeature, BlockPos at) {
-        var community = OceanEcology.community(configuredFeature);
+        OceanEcology.Community community;
+        if (configuredFeature == lastFeature) community = lastCommunity;
+        else { lastFeature = configuredFeature; community = lastCommunity = OceanEcology.community(configuredFeature); }
         if (community == OceanEcology.Community.NONE) return true;
         int x = at.getX(), z = at.getZ();
         // Audit R8 D-03: judge the candidate where it is placed. The native placement already put it
@@ -41,13 +54,32 @@ public final class OceanEnvironment {
         // water in the sequential decoration stage, for a suitability of 0 from 18-34 blocks down).
         int zero = (int) Math.ceil(zero(community));
         int depth = 0;
-        var cursor = new BlockPos.MutableBlockPos(x, top, z);
-        while (depth < zero && level.getFluidState(cursor).is(FluidTags.WATER)) { depth++; cursor.move(0, 1, 0); }
+        var chunk = level instanceof net.minecraft.server.level.WorldGenRegion ? level.getChunk(x >> 4, z >> 4) : null;
+        if (chunk != null) {
+            int minY = chunk.getMinY(), maxY = minY + chunk.getHeight();
+            int lx = x & 15, lz = z & 15;
+            var sections = chunk.getSections();
+            while (depth < zero) {
+                int y = top + depth;
+                if (y < minY || y >= maxY) break;
+                if (!isWaterFluid(sections[(y - minY) >> 4].getBlockState(lx, y & 15, lz).getFluidState())) break;
+                depth++;
+            }
+            if (depth <= 0 || depth >= zero) return false;
+            int fy = top - 1;
+            BlockState floor = fy >= minY && fy < maxY ? sections[(fy - minY) >> 4].getBlockState(lx, fy & 15, lz) : Blocks.AIR.defaultBlockState();
+            var ground = ground(floor);
+            double patch = EcotoneModel.noise(seed ^ 0x6B3E1F5AL, x / 56.0, z / 56.0);
+            double keep = OceanEcology.suitability(community, depth, ground, patch);
+            return OceanEcology.roll(seed, x, z, community.ordinal() + 17) < keep;
+        }
+        cursor.set(x, top, z);
+        while (depth < zero && isWaterFluid(level.getFluidState(cursor))) { depth++; cursor.move(0, 1, 0); }
         // No water at the candidate: a sea plant cannot grow there (the native feature would fail too).
         if (depth <= 0) return false;
         // As deep as the light limit or deeper: no community (suitability 0), as before.
         if (depth >= zero) return false;
-        var ground = ground(level.getBlockState(new BlockPos(x, top - 1, z)));
+        var ground = ground(level.getBlockState(cursor.set(x, top - 1, z)));
         double patch = EcotoneModel.noise(seed ^ 0x6B3E1F5AL, x / 56.0, z / 56.0);
         double keep = OceanEcology.suitability(community, depth, ground, patch);
         return OceanEcology.roll(seed, x, z, community.ordinal() + 17) < keep;

@@ -1,6 +1,8 @@
 {
   "generator.freshgenerator.world": "FreshGenerator",
   "biome.freshgenerator.volcanic_field": "Volcanic Field",
+  "biome.freshgenerator.tundra": "Tundra",
+  "biome.freshgenerator.mire": "Mire",
   "biome.freshgenerator.cold_steppe": "Cold Steppe",
   "biome.freshgenerator.semi_desert": "Semi-Desert",
   "biome.freshgenerator.salt_flat": "Salt Flat",

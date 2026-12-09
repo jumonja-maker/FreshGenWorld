@@ -57,18 +57,50 @@ public final class IslandClimate {
 
     /** Bilinear offset between the four surrounding cell centres (0 on large land and at sea). */
     public double offset(int x, int z, boolean temperature) {
-        double fx = (x - CELL / 2.0) / CELL, fz = (z - CELL / 2.0) / CELL;
-        int cx = (int) Math.floor(fx), cz = (int) Math.floor(fz);
+        int rx = x - (CELL >> 1), rz = z - (CELL >> 1);
+        int cx = rx >> 5, cz = rz >> 5;
         NodeTable table = temperature ? fastT : fastM;
         float a = fast(table, cx, cz, temperature), b = fast(table, cx + 1, cz, temperature);
         float c = fast(table, cx, cz + 1, temperature), d = fast(table, cx + 1, cz + 1, temperature);
         if (a == 0 && b == 0 && c == 0 && d == 0) return 0;
-        double tx = fx - cx, tz = fz - cz;
+        double tx = (rx & 31) * 0.03125, tz = (rz & 31) * 0.03125;
         return (a + (b - a) * tx) * (1 - tz) + (c + (d - c) * tx) * tz;
     }
     /** Cell offsets through lock-free direct-mapped tables in front of the cell memo: the climate is read by every
      * height sample of a lake fill, a ThreadLocal or a map lookup per sample cost generation several percent. */
     private final NodeTable fastT = new NodeTable(), fastM = new NodeTable();
+    /** Lock-free direct-mapped 256x256 (8192x8192 blocks conflict-free, 512 KB) land & mainland state table: eliminates
+     * boxed Long allocations in land()/island() BFS and prevents MAINLAND entries from bloating ConcurrentHashMaps past
+     * CACHE_LIMIT and triggering full cache wipes mid-generation. */
+    private static final int ST_BITS = 8, ST_MASK = (1 << ST_BITS) - 1, ST_TAG_BITS = 13, ST_TAG_MASK = (1 << ST_TAG_BITS) - 1;
+    private static final int ST_TAG_MIN = -(1 << (ST_TAG_BITS - 1)), ST_TAG_MAX = (1 << (ST_TAG_BITS - 1)) - 1, ST_VALID = 1 << 30;
+    private static final int ST_LAND_KNOWN = 1, ST_IS_LAND = 2, ST_MAINLAND = 4;
+    private static final java.lang.invoke.VarHandle ST_SLOT = java.lang.invoke.MethodHandles.arrayElementVarHandle(long[].class);
+    private final long[] cellState = new long[1 << (2 * ST_BITS)];
+
+    private int readState(int cx, int cz) {
+        int ti = cx >> ST_BITS, tj = cz >> ST_BITS;
+        if (ti < ST_TAG_MIN || ti > ST_TAG_MAX || tj < ST_TAG_MIN || tj > ST_TAG_MAX) return 0;
+        int slot = (cx & ST_MASK) | (cz & ST_MASK) << ST_BITS;
+        int tag = ST_VALID | (ti & ST_TAG_MASK) << ST_TAG_BITS | (tj & ST_TAG_MASK);
+        long e = (long) ST_SLOT.getOpaque(cellState, slot);
+        return (int) (e >>> 32) == tag ? (int) e : 0;
+    }
+    private boolean setState(int cx, int cz, int addBits) {
+        int ti = cx >> ST_BITS, tj = cz >> ST_BITS;
+        if (ti < ST_TAG_MIN || ti > ST_TAG_MAX || tj < ST_TAG_MIN || tj > ST_TAG_MAX) return false;
+        int slot = (cx & ST_MASK) | (cz & ST_MASK) << ST_BITS;
+        int tag = ST_VALID | (ti & ST_TAG_MASK) << ST_TAG_BITS | (tj & ST_TAG_MASK);
+        while (true) {
+            long cur = (long) ST_SLOT.getVolatile(cellState, slot);
+            long next = (int) (cur >>> 32) == tag ? (cur | addBits) : ((long) tag << 32) | addBits;
+            if (cur == next || ST_SLOT.compareAndSet(cellState, slot, cur, next)) return true;
+        }
+    }
+    private void markMainland(long cellKey) {
+        int x = cx(cellKey), z = cz(cellKey);
+        if (!setState(x, z, ST_LAND_KNOWN | ST_IS_LAND | ST_MAINLAND)) islands.putIfAbsent(hashed(cellKey), MAINLAND);
+    }
     private float fast(NodeTable table, int cx, int cz, boolean temperature) {
         float v = table.get(cx, cz);
         if (v == v) return v;
@@ -99,6 +131,14 @@ public final class IslandClimate {
     }
 
     private boolean land(int cx, int cz) {
+        int st = readState(cx, cz);
+        if ((st & ST_LAND_KNOWN) != 0) return (st & ST_IS_LAND) != 0;
+        int ti = cx >> ST_BITS, tj = cz >> ST_BITS;
+        if (ti >= ST_TAG_MIN && ti <= ST_TAG_MAX && tj >= ST_TAG_MIN && tj <= ST_TAG_MAX) {
+            boolean isLand = inputs.height(centre(cx), centre(cz)) >= SEA;
+            setState(cx, cz, isLand ? (ST_LAND_KNOWN | ST_IS_LAND) : ST_LAND_KNOWN);
+            return isLand;
+        }
         long k = hashed(key(cx, cz));
         Boolean b = landCells.get(k);
         if (b != null) return b;
@@ -130,6 +170,7 @@ public final class IslandClimate {
 
     /** Island of a core cell (memoized for every core cell of the component). */
     private Island island(int cx, int cz) {
+        if ((readState(cx, cz) & ST_MAINLAND) != 0) return MAINLAND;
         long start = key(cx, cz);
         Island known = islands.get(hashed(start));
         if (known != null) return known;
@@ -145,17 +186,23 @@ public final class IslandClimate {
                 int nx = cx(c) + DX[d], nz = cz(c) + DZ[d];
                 long n = key(nx, nz);
                 if (seen.contains(n) || !core(nx, nz)) continue;
-                if (islands.get(hashed(n)) == MAINLAND) { for (long s : seen.keys()) islands.putIfAbsent(hashed(s), MAINLAND); return MAINLAND; }
+                if ((readState(nx, nz) & ST_MAINLAND) != 0 || (!islands.isEmpty() && islands.get(hashed(n)) == MAINLAND)) {
+                    for (int i = 0; i < tail; i++) markMainland(queue[i]);
+                    return MAINLAND;
+                }
                 seen.add(n);
                 if (tail == queue.length) queue = java.util.Arrays.copyOf(queue, queue.length * 2);
                 queue[tail++] = n;
-                if (seen.size() > MAX_CELLS) { for (long s : seen.keys()) islands.putIfAbsent(hashed(s), MAINLAND); return MAINLAND; }
+                if (seen.size() > MAX_CELLS) {
+                    for (int i = 0; i < tail; i++) markMainland(queue[i]);
+                    return MAINLAND;
+                }
             }
         }
         // Dominant climate over the core: the median of every axis, so the climate of more than half of the island
         // wins at any biome threshold (the mean of a mostly wintry island could land on the warm side of the frost
         // line: 77 of 121 cells below -0.45, mean -0.437 - audit 23.11). Order-independent: values are sorted.
-        long[] sorted = seen.keys();
+        long[] sorted = java.util.Arrays.copyOf(queue, tail);
         java.util.Arrays.sort(sorted);
         double[] ts = new double[sorted.length], ms = new double[sorted.length];
         int n = 0;

@@ -59,7 +59,8 @@ public record HydroDecor() implements Feature {
             if (unit(salt, x, z) >= chance) continue;
             at.set(x, c.water, z);
             // Never on water that freezes (code audit 24.11 F-10): a pad survives on the ice the next stage puts under
-            // it. A lake freezes as a whole (HydroIce), a river by the native rule of its biome.
+            // it. A lake freezes as a whole (HydroIce), a river by the snow line (SnowCover; the native rule of its biome
+            // without the zone climate).
             if (c.kind == HydroField.LAKE) {
                 HydroModel.Group lake = field.lakeAt(x, z);
                 if (lake != null && lake.lakeLevel() == c.water) {
@@ -67,7 +68,10 @@ public record HydroDecor() implements Feature {
                     if (ice == 0) lake.ice = ice = HydroIce.decide(lake, generator, level.getLevel().getChunkSource().randomState(), level.getSeaLevel());
                     if (ice == HydroModel.Group.ICE_FROZEN) continue;
                 }
-            } else if (!level.getBiome(at).value().warmEnoughToRain(at, level.getSeaLevel())) continue;
+            } else {
+                var snow = dev.freshgenerator.climate.SnowCover.of(level.getLevel());
+                if (snow != null ? snow.cold(x, c.water, z) : !level.getBiome(at).value().warmEnoughToRain(at, level.getSeaLevel())) continue;
+            }
             if (!level.getBlockState(at).is(Blocks.WATER) || !level.getFluidState(at).isSource()) continue;
             at.set(x, c.water + 1, z);
             if (!level.getBlockState(at).isAir()) continue;

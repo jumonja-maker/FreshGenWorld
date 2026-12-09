@@ -66,11 +66,20 @@ public final class SnowMassifCompiler {
      * The frozen column (polar) and the warm one (savanna, woodland) keep their humidity. */
     public static final double M_MONTANE = -.05, M_RAIN = .2, T_FROZEN = -.45;
     /** Contours as ecotones, not ruled lines (user request 26.11): the snowy conifer belt, the treeline and the nival line
-     * move by ROUGH_K blocks per unit of a two-octave noise (TREELINE_OCTAVE: 64 and 32 blocks; about +-5 blocks) - tongues
+     * move by ROUGH_K blocks per unit of a two-octave noise (TREELINE_OCTAVE: 64 and 32 blocks; about +-10 blocks; with +-5
+     * the snowy slopes and the treeline followed the straight contours of planar flanks in teeth, user 05.12) - tongues
      * of forest up the hollows, alpine patches down the spurs. The noise is read only within ROUGH_BAND blocks of these
-     * contours (ROUGH_BAND above ROUGH_K times the largest noise, so the belts agree at the band edges). */
-    public static final double ROUGH_K = 8, ROUGH_BAND = 10;
+     * contours (ROUGH_BAND above ROUGH_K times the largest noise, so the belts agree at the band edges).
+     * <p>The contours read the noise of the altitude cooling itself (LandscapeBiomeCompiler: cooling_height = height +
+     * COOLING_JITTER x the same noise): one local climate - a cold hollow is colder and its belts lie lower, a warm spur the
+     * other way. With a noise of their own (massif_treeline, still defined for the published resource set) the two
+     * switches of the belts met in any combination: a warm spot of the cooling in the conifer belt next to a cold spot of
+     * the contours in the alpine belt put islands of temperate montane forest 30-40 blocks across into the snowy slopes at
+     * one height (audit of d1251369 item 1, seed -583920117 X-280 Z-884, Y175-182). */
+    public static final double ROUGH_K = 16, ROUGH_BAND = 20;
     public static final int TREELINE_OCTAVE = -6;
+    /** The noise of the contours: the altitude cooling's (LandscapeBiomeCompiler.COOLING_OCTAVE, one octave of 64 blocks). */
+    public static final String BELT_NOISE = "climate/cooling_jitter";
     /** Erosion floor below the montane belt (just above the slope row, native -0.375) and the |weirdness| over which it
      * fades in (valley band |W| &lt; 0.05 untouched there). */
     public static final double FLOOR_E = -.37, W_FLOOR_IN = .05, W_FLOOR_FULL = .0502;
@@ -118,9 +127,13 @@ public final class SnowMassifCompiler {
         // conifer belt (from BELT_SLOPE; the cold column only), alpine (from the treeline), nival (from BELT_PEAK). The
         // three upper contours are ecotones (ROUGH_K x noise, read only near them). One node for the erosion, the
         // weirdness and the humidity: they switch together.
-        node(staged, "belt_rough", cache(add(bh, mul(ROUGH_K, noiseRef("massif_treeline")))));
+        node(staged, "belt_rough", cache(add(bh, mul(ROUGH_K, noiseRef(BELT_NOISE)))));
         String rough = M + "belt_rough";
-        node(staged, "belt_zone", cache(range(h, -1.0e6, BELT_MONTANE, 0.0, range(bh, -1.0e6, BELT_SLOPE - ROUGH_BAND, 1.0,
+        // The montane contour is an ecotone too (user 05.12: forest below Y110 and the montane rows above met in a ruled
+        // line across the flanks, seed -583920117 X110 Z-470); the noise is read only within ROUGH_BAND of it.
+        JsonObject montane = range(h, -1.0e6, BELT_MONTANE - ROUGH_BAND, 0.0, range(h, BELT_MONTANE + ROUGH_BAND, 1.0e6, 1.0,
+                range(add(h, mul(ROUGH_K, noiseRef(BELT_NOISE))), -1.0e6, BELT_MONTANE, 0.0, 1.0)));
+        node(staged, "belt_zone", cache(range(montane, -1.0, .5, 0.0, range(bh, -1.0e6, BELT_SLOPE - ROUGH_BAND, 1.0,
                 range(bh, BELT_PEAK + ROUGH_BAND, 1.0e6, 4.0, range(rough, -1.0e6, BELT_SLOPE, 1.0, range(rough, -1.0e6, BELT_TREE, 2.0,
                         range(rough, -1.0e6, BELT_PEAK, 3.0, 4.0))))))));
         String belt = M + "belt_zone";
@@ -223,7 +236,7 @@ public final class SnowMassifCompiler {
     private static JsonObject sign(String ridges, double value) {
         return range(ridges, 0.0, 1.0e6, value, -value);
     }
-    private static JsonObject range(String input, double min, double max, Object in, Object out) {
+    private static JsonObject range(Object input, double min, double max, Object in, Object out) {
         return obj("type", "minecraft:range_choice", "input", input, "min_inclusive", min, "max_exclusive", max, "when_in_range", in, "when_out_of_range", out);
     }
     private static void noise(Map<String, JsonElement> out, String name, int octave, int count) {

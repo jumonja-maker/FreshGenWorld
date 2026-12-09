@@ -27,14 +27,22 @@ public final class LandformHeat {
         Boolean known = world.hotIfBuilt(pos.getX(), pos.getZ());
         if (known != null) return known;
         int ci = Math.floorDiv(pos.getX(), dev.freshgenerator.core.Landforms.INFLUENCE_CELL), cj = Math.floorDiv(pos.getZ(), dev.freshgenerator.core.Landforms.INFLUENCE_CELL);
-        long key = ((long) ci << 32) ^ (cj & 0xffffffffL);
+        // The world in the key too (a cell of another world at the same place is another job), and a job the executor
+        // refuses takes its key back: left queued for good, 64 of them switched the background building off (code audit of
+        // c3dd6c0b, C-01; the same as HydroIce.prepare).
+        long key = (((long) ci << 32) ^ (cj & 0xffffffffL)) * 31 + System.identityHashCode(world);
         if (QUEUED.size() < 64 && QUEUED.add(key)) {
             int x = pos.getX(), z = pos.getZ();
-            BUILDER.execute(() -> {
-                try { world.hot(x, z); }
-                catch (RuntimeException e) { dev.freshgenerator.core.Diagnostics.broken("landform-heat", "FreshGenerator: landform cell for snowfall failed: " + e); }
-                finally { QUEUED.remove(key); }
-            });
+            try {
+                BUILDER.execute(() -> {
+                    try { world.hot(x, z); }
+                    catch (RuntimeException e) { dev.freshgenerator.core.Diagnostics.broken("landform-heat", "FreshGenerator: landform cell for snowfall failed: " + e); }
+                    finally { QUEUED.remove(key); }
+                });
+            } catch (RuntimeException | Error e) {
+                QUEUED.remove(key);
+                if (e instanceof Error err && !(err instanceof OutOfMemoryError)) throw err;
+            }
         }
         return false;
     }

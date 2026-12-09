@@ -56,7 +56,7 @@ class SnowMassifTest {
         v.put(CL + "coast_erosion", erosion); v.put(P + "ridges", ridges);
         double t = cooled ? lookupT(zoneT, h) : zoneT;
         v.put(CL + "surface_temperature", t); v.put(M + "belt_temperature", t);
-        v.put(M + "belt_moisture_in", moisture); v.put("noise:" + L + "massif_treeline", rough);
+        v.put(M + "belt_moisture_in", moisture); v.put("noise:" + L + SnowMassifCompiler.BELT_NOISE, rough);
         return v;
     }
     /** {lookup erosion, lookup weirdness, lookup humidity, lookup temperature} at the surface. */
@@ -122,7 +122,8 @@ class SnowMassifTest {
                         for (double rough : new double[]{-1, .7}) {
                             boolean alpineSeen = false, snowSeen = false;
                             String last = null;
-                            for (double h = SnowMassifCompiler.BELT_MONTANE; h <= 300; h += 2) {
+                            // From above the montane ecotone (its contour moves by ROUGH_K x noise since 05.12).
+                            for (double h = SnowMassifCompiler.BELT_MONTANE + SnowMassifCompiler.ROUGH_K * 1.01; h <= 300; h += 2) {
                                 String b = biome(lookup(inputs(zone, h, e, w, m, true, rough)));
                                 if (b == null) continue;
                                 checked++;

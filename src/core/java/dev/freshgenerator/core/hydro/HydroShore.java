@@ -108,8 +108,13 @@ final class HydroShore {
         if (band <= 0) return 0;
         double d = lines(x, z);
         if (d <= 0) return 0;
-        double rim = Double.POSITIVE_INFINITY;
-        for (int i = 0; i < outlets.length; i += 2) rim = Math.min(rim, Math.hypot(x - outlets[i], z - outlets[i + 1]));
+        double rim2 = Double.POSITIVE_INFINITY;
+        for (int i = 0; i < outlets.length; i += 2) {
+            double dx = x - outlets[i], dz = z - outlets[i + 1];
+            double r2 = dx * dx + dz * dz;
+            if (r2 < rim2) rim2 = r2;
+        }
+        double rim = rim2 >= RIM1 * RIM1 ? RIM1 : Math.sqrt(rim2);
         d *= band * HydroClimate.smooth(RIM0, RIM1, rim);
         if (d <= 0) return 0;
         d *= HydroClimate.smooth(RIVER0, RIVER1, riverEdge(x, z));
@@ -119,7 +124,7 @@ final class HydroShore {
 
     /** Deepest cut of the hollow lines at a column (before the clearances and the band). */
     private double lines(int x, int z) {
-        int cx = Math.floorDiv(x, SEG_CELL) - gx0, cz = Math.floorDiv(z, SEG_CELL) - gz0;
+        int cx = (x >> 4) - gx0, cz = (z >> 4) - gz0;
         if (cx < 0 || cz < 0 || cx >= gw || cz >= gh) return 0;
         int c = cx + gw * cz;
         double best = 0;
@@ -139,12 +144,14 @@ final class HydroShore {
 
     /** Distance from a column to the nearest wet channel edge of the rivers near the lake (RIVER1 + 1 when farther). */
     private double riverEdge(int x, int z) {
-        int cx = Math.floorDiv(x, RIVER_CELL) - rx0, cz = Math.floorDiv(z, RIVER_CELL) - rz0;
+        int cx = (x >> 5) - rx0, cz = (z >> 5) - rz0;
         double best = RIVER1 + 1;
         if (cx < 0 || cz < 0 || cx >= rw || cz >= rh) return best;
         int c = cx + rw * cz;
+        int k0 = rstart[c], k1 = rstart[c + 1];
+        if (k0 == k1) return best;
         double[] pr = new double[2];
-        for (int k = rstart[c]; k < rstart[c + 1]; k++) {
+        for (int k = k0; k < k1; k++) {
             HydroReach r = rivers[ritems[k]];
             r.project(x, z, pr);
             double e = pr[0] - r.width(pr[1]) / 2;

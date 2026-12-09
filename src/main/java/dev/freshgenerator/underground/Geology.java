@@ -96,6 +96,8 @@ public final class Geology {
     /** Volcanic weight at (x, z): 1 on and under a volcano, fading out to 2.6 radii (the roots and the porphyry halo of a
      * stratovolcano are wider than its cone); a field of cinder cones counts over its whole spread, an extinct volcano a
      * little less than a live one. */
+    /** The volcanic weight of (x, z) for other systems (the rock strata of the surface, StrataRule). */
+    public static double volcanicWeight(LandformDensity.World w, int x, int z) { return volcanic(w, x, z); }
     static double volcanic(LandformDensity.World w, int x, int z) {
         if (w == null) return 0;
         int vi = Math.floorDiv(x, Landforms.VOLCANO_CELL), vj = Math.floorDiv(z, Landforms.VOLCANO_CELL);

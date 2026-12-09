@@ -42,6 +42,8 @@ public final class WorldgenCatalog {
   DryLandCompiler.apply(out);
   // 0.10 (user request 26.11): rare volcanoes and impact craters over the finished dry-land height.
   LandformCompiler.apply(out);
+  // user request 08.12: rock strata in cliffs and steep faces, by geological province.
+  StrataCompiler.apply(out);
   // 0.9.0: karst cave system. CaveNetworkCompiler remains for history/tests only.
   KarstCaveCompiler.apply(out);
   // 0.10 (user request 26.11): deeper caves of varied kinds - levels that come and go, spongework, canyons, great chambers.

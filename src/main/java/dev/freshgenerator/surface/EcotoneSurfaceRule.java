@@ -35,6 +35,17 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
   ->new EcotoneSurfaceRule(height,temperature,erosion,subsurface,landscape,moisture,oceanRelief)));
  @Override public MapCodec<EcotoneSurfaceRule> codec(){return CODEC;}
  @Override public RuleEvaluator compile(MaterialRuleContext c){
+  var possible=c.possibleBiomes();
+  if(possible!=null){
+   boolean any=false;
+   for(var h0:possible){
+    String biome=h0.unwrapKey().map(k->k.identifier().toString()).orElse("");
+    if(EcotonePolicy.BIOMES.contains(biome)||(landscape&&(EcotonePolicy.COASTS.contains(biome)
+      ||EcotonePolicy.FOREST_FLOORS.contains(biome)||EcotonePolicy.WOODED_MESAS.contains(biome)
+      ||EcotonePolicy.CLIFFS.contains(biome)||EcotonePolicy.SEABEDS.contains(biome)))){any=true;break;}
+   }
+   if(!any)return dev.freshgenerator.landform.MaterialRuleOptimizer.NEVER_RULE;
+  }
   // false selects lazy native sampling, not three unnecessary full 3-D buffers for 2-D fields.
   var h=c.getDensitiesInChunk(height,false);var t=c.getDensitiesInChunk(temperature,false);var e=c.getDensitiesInChunk(erosion,false);
   var m=c.getDensitiesInChunk(moisture,false);var r=c.getDensitiesInChunk(oceanRelief,false);
@@ -55,20 +66,26 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
   final boolean lateClimate=flat(state,temperature),lateEroded=flat(state,erosion),lateWetness=flat(state,moisture);
   return new RuleEvaluator(){
    int lastX=Integer.MIN_VALUE,lastZ=Integer.MIN_VALUE;float elevation;
-   double landscapeSlope,relief;boolean slopeReady,reliefReady;EcotoneModel.Fields fields;
-   // Policy sets of the last biome asked (a bit per set): the id string and six set lookups were built for every
-   // block the rule saw. The same answers: the sets are fixed and a biome holder names one biome.
+   double relief;boolean reliefReady;EcotoneModel.Fields fields;
+   // Policy sets of each biome holder seen in this chunk's material pass (shared via Column across rule copies):
+   // avoids repeated unwrapKey().map().orElse() and six SetN.contains lookups when biomes alternate in a chunk.
    net.minecraft.core.Holder<Biome> policyOf;int policyBits;
    int policy(net.minecraft.core.Holder<Biome> holder){
     if(holder!=policyOf){
-     String biome=holder.unwrapKey().map(k->k.identifier().toString()).orElse("");
-     int p=EcotonePolicy.BIOMES.contains(biome)?ALPINE:0;
-     if(landscape){
-      if(EcotonePolicy.COASTS.contains(biome))p|=SHORE;
-      if(EcotonePolicy.FOREST_FLOORS.contains(biome))p|=FOREST;
-      if(EcotonePolicy.WOODED_MESAS.contains(biome))p|=MESA;
-      if(EcotonePolicy.CLIFFS.contains(biome))p|=CLIFF;
-      if(EcotonePolicy.SEABEDS.contains(biome))p|=SEABED;
+     Integer known=column.policies.get(holder);
+     int p;
+     if(known!=null)p=known;
+     else {
+      String biome=holder.unwrapKey().map(k->k.identifier().toString()).orElse("");
+      p=EcotonePolicy.BIOMES.contains(biome)?ALPINE:0;
+      if(landscape){
+       if(EcotonePolicy.COASTS.contains(biome))p|=SHORE;
+       if(EcotonePolicy.FOREST_FLOORS.contains(biome))p|=FOREST;
+       if(EcotonePolicy.WOODED_MESAS.contains(biome))p|=MESA;
+       if(EcotonePolicy.CLIFFS.contains(biome))p|=CLIFF;
+       if(EcotonePolicy.SEABEDS.contains(biome))p|=SEABED;
+      }
+      column.policies.put(holder,p);
      }
      policyBits=p;policyOf=holder;
     }
@@ -80,33 +97,42 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
    float eroded(){if(!column.erodedReady){column.eroded=finite(e.get(),"erosion");column.erodedReady=true;}return column.eroded;}
    float wetness(){if(!column.wetnessReady){column.wetness=landscape?finite(m.get(),"moisture"):0;column.wetnessReady=true;}return column.wetness;}
    // The continuous ground slope costs four height samples; it is computed once per
-   // column and only when a branch actually needs it.
+   // column (shared across surface/subsurface copies via Column) and only when a branch actually needs it.
    double slope(int x,int z){
     if(!landscape)return 0.5*Math.hypot(c.surfaceGradientX(),c.surfaceGradientZ());
-    if(!slopeReady){landscapeSlope=LandscapeMaterials.continuousSlope(
-        groundAt(x-4,z),groundAt(x+4,z),groundAt(x,z-4),groundAt(x,z+4),4);slopeReady=true;}
-    return landscapeSlope;
+    if(!column.slopeReady){column.slope=LandscapeMaterials.continuousSlope(
+        groundAt(x-4,z),groundAt(x+4,z),groundAt(x,z-4),groundAt(x,z+4),4);column.slopeReady=true;}
+    return column.slope;
    }
-   // The ground envelope is interpolated on the native 4-block cell grid, so its value
-   // between grid nodes is bilinear in the node values. Caching the nodes of this chunk
-   // (about 50) replaces four full landscape evaluations per column (1024 per chunk).
-   final it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap nodes=column.nodes;
+   // Direct-mapped 8x8 table of 4-block grid nodes (covers 32x32 blocks conflict-free: a chunk + 4-block slope ring
+   // spans at most 7x7 nodes). Zero hashing, zero boxing, zero map lookups.
    double node(int x,int z){
-    long key=((long)x<<32)^(z&0xffffffffL);double v=nodes.get(key);
-    if(v!=v){if(nodes.size()>4096)nodes.clear();v=(double)ground.sampleValue(x,0,z);nodes.put(key,v);}
+    int slot=((x>>2)&7)|(((z>>2)&7)<<3);
+    long key=((long)x<<32)|(z&0xffffffffL);
+    if(column.nodeKey[slot]==key)return column.nodeVal[slot];
+    double v=(double)ground.sampleValue(x,0,z);
+    column.nodeKey[slot]=key;column.nodeVal[slot]=v;
     return v;
    }
    double groundAt(int x,int z){
-    int x0=Math.floorDiv(x,4)*4,z0=Math.floorDiv(z,4)*4;double tx=(x-x0)/4.0,tz=(z-z0)/4.0;
+    int x0=x&~3,z0=z&~3;double tx=(x&3)*0.25,tz=(z&3)*0.25;
     double a=node(x0,z0),b=node(x0+4,z0),c0=node(x0,z0+4),d=node(x0+4,z0+4);
     return (a+(b-a)*tx)*(1-tz)+(c0+(d-c0)*tx)*tz;
    }
-   // Read once per column, only where the seabed branch is reached.
-   double reliefHere(){if(!reliefReady){relief=r.get();reliefReady=true;}return relief;}
+   // Read once per column (shared across copies with the same oceanRelief via Column), only where seabed is reached.
+   double reliefHere(){
+    if(column.reliefFor==oceanRelief&&column.reliefReady)return column.relief;
+    if(!reliefReady){
+     relief=r.get();reliefReady=true;
+     if(column.reliefFor==null||column.reliefFor==oceanRelief){column.reliefFor=oceanRelief;column.relief=relief;column.reliefReady=true;}
+    }
+    return relief;
+   }
    final BlockPos.MutableBlockPos weatherPosition=new BlockPos.MutableBlockPos();
    @Override public BlockState tryApply(int x,int y,int z){
-    // A block outside the band of a column this evaluator has read already: every path below ends in null.
+    // A block outside the band of a column this evaluator (or its sibling copy) has read already: every path below ends in null.
     if(x==lastX&&z==lastZ&&(y<elevation-6||y>elevation+2))return null;
+    if(column.x==x&&column.z==z&&(y<column.elevation-6||y>column.elevation+2))return null;
     int sets=policy(c.getBiome());
     if(sets==0)return null;
     boolean alpineEligible=(sets&ALPINE)!=0,shore=(sets&SHORE)!=0,forest=(sets&FOREST)!=0;
@@ -128,7 +154,7 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
       if(!lateWetness)wetness();
      }
      elevation=column.elevation;fields=column.fields;
-     slopeReady=false;reliefReady=false;lastX=x;lastZ=z;
+     reliefReady=false;lastX=x;lastZ=z;
     }
     if(y<elevation-6||y>elevation+2)return null;
     // Under water this is still the slope of the ground. Native outer material
@@ -143,10 +169,12 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
     // 0.9.1: below the shoreline reach, the open seabed gets its own regime: a sediment
     // mosaic on flats, talus on steeper ground, exposed rock on walls and seamount flanks.
     if(seabed&&c.waterHeight()>y&&elevation<=c.getSeaLevel()-LandscapeMaterials.SEABED_MIN_DEPTH){
-     var cover=LandscapeMaterials.seabed(elevation,c.getSeaLevel(),slope(x,z),climate(),fields.patch(),fields.rockPatch(),reliefHere());
+     var cover=LandscapeMaterials.seabedBeforeClimate(elevation,c.getSeaLevel(),slope(x,z),fields.patch(),fields.rockPatch(),reliefHere());
+     if(cover==null)cover=LandscapeMaterials.seabedClimate(elevation,c.getSeaLevel(),climate(),fields.patch());
      if(cover!=LandscapeMaterials.Cover.NATIVE)return material(cover);
     }
     if(c.waterHeight()>y)return null;
+    if(!cliffEligible&&y<=c.getSeaLevel()+8)return null;
     // Snow, precipitation and the biome's frozen surface palette must have one
     // authority. A separate H/T mask used to add snow to warm plains and turn
     // parts of snowy native biomes back into green grass. Native precipitation
@@ -159,13 +187,18 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
      return Blocks.STONE.defaultBlockState();
     if(y<=c.getSeaLevel()+8)return null;
     if(woodedMesa){
+     if(elevation<=c.getSeaLevel()+8)return null;
      var cover=LandscapeMaterials.woodedBadlands(elevation,c.getSeaLevel(),slope(x,z),wetness(),fields.patch());
      if(cover!=LandscapeMaterials.Cover.NATIVE)return material(cover);
      return null;
     }
-    if(forest&&!fields.active()){
-     var cover=LandscapeMaterials.forest(elevation,c.getSeaLevel(),slope(x,z),climate(),wetness(),fields.patch());
-     if(cover!=LandscapeMaterials.Cover.NATIVE)return material(cover);
+    if(forest&&!fields.active()&&elevation>c.getSeaLevel()+8&&elevation<144){
+     double threshold=(fields.patch()+1)*.5;
+     double reach=EcotoneModel.smooth(8,20,elevation-c.getSeaLevel())*(1-EcotoneModel.smooth(120,144,elevation));
+     if(reach>=threshold&&(double)climate()>=-.58){
+      var cover=LandscapeMaterials.forest(elevation,c.getSeaLevel(),slope(x,z),climate(),wetness(),fields.patch());
+      if(cover!=LandscapeMaterials.Cover.NATIVE)return material(cover);
+     }
     }
     if(!alpineEligible||!fields.active())return null;
     if(EcotoneModel.rock(fields,elevation,slope(x,z),eroded()))return Blocks.STONE.defaultBlockState();
@@ -179,15 +212,18 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
   * surface pass, one thread). Only memoizes 2-D field values and ground nodes of that chunk. */
  static final class Column {
   private static final java.util.Map<MaterialRuleContext,java.util.Map<java.util.List<Object>,Column>> CONTEXTS=new java.util.WeakHashMap<>();
-  int x=Integer.MIN_VALUE,z=Integer.MIN_VALUE;float elevation,climate,eroded,wetness;EcotoneModel.Fields fields;
-  /** Whether the temperature, erosion and moisture of this column have been read (each on first use). */
-  boolean climateReady,erodedReady,wetnessReady;
+  int x=Integer.MIN_VALUE,z=Integer.MIN_VALUE;float elevation,climate,eroded,wetness;double slope,relief;EcotoneModel.Fields fields;
+  DensityFunction reliefFor;
+  /** Whether the temperature, erosion, moisture, slope and relief of this column have been read (each on first use). */
+  boolean climateReady,erodedReady,wetnessReady,slopeReady,reliefReady;
   void enter(int x,int z,float elevation,EcotoneModel.Fields fields){
-   this.x=x;this.z=z;this.elevation=elevation;this.fields=fields;climateReady=false;erodedReady=false;wetnessReady=false;
+   this.x=x;this.z=z;this.elevation=elevation;this.fields=fields;
+   climateReady=false;erodedReady=false;wetnessReady=false;slopeReady=false;reliefReady=false;
   }
-  // A primitive map with a mixed hash (a HashMap<Long,Double> keyed by (x << 32) ^ z hashed to x ^ z). Same values.
-  final it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap nodes=new it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap();
-  {nodes.defaultReturnValue(Double.NaN);}
+  final java.util.IdentityHashMap<net.minecraft.core.Holder<Biome>,Integer> policies=new java.util.IdentityHashMap<>();
+  final long[] nodeKey=new long[64];
+  final double[] nodeVal=new double[64];
+  {java.util.Arrays.fill(nodeKey,Long.MIN_VALUE);}
   static Column of(MaterialRuleContext c,java.util.List<Object> key){
    synchronized(CONTEXTS){return CONTEXTS.computeIfAbsent(c,k->new java.util.HashMap<>()).computeIfAbsent(key,k->new Column());}
   }

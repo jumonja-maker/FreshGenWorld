@@ -109,7 +109,14 @@ public final class GlacialIce {
         // blocks of water, 8 blocks from 24 (and 20% of the depth beyond, as before). The former switch at 16 blocks
         // (aground at 15, 8 blocks up at 16) cut the underside of a berg on the shelf into a step along the isobath.
         int water=sea-floor,keel=water-(int)Math.round(keelClearance(water));
-        draft=Math.min(draft,Math.max(3,keel));
+        // Clamped by the water, the keel keeps the rounded underside of the berg: one cap for every column made small bergs
+        // flat-bottomed pillars of one cross-section down to 8 blocks over the floor (audit of c3dd6c0b, 17: seed
+        // 7530314643498206 X-2903 Y49..73 Z-3986).
+        draft=Math.min(draft,Math.max(3,(int)Math.round(keel*Math.pow(Math.max(0,1-q*q),.35))));
+        // A berg is no deeper than STABLE times its half width: a narrower one rolls over until it lies on its side. A berg
+        // 5 blocks across stood as a pillar from Y70 down to Y29 (audit of 4970713a, seed 933550359201208 X-337 Z-1443).
+        double half=radius*Math.min(.95+.20*random(id,5),.72+.28*random(id,6))*Math.sqrt(climate);
+        draft=Math.min(draft,Math.max(3,(int)Math.round(STABLE*half*Math.sqrt(Math.max(0,1-q*q)))));
         int base=Math.max(Math.max(-63,floor+1),sea-draft);
         if(base>=sea-1)return NO_OCEAN;
         int top=sea+exposed;
@@ -128,6 +135,8 @@ public final class GlacialIce {
         return smooth(-.15,.45,.7*noise(seed^0x6C1A55L,x/700.0,z/700.0)+.3*noise(seed^0x2F4D19L,x/260.0,z/260.0));
     }
 
+    /** Greatest draft of a berg in its half widths. */
+    static final double STABLE=2.4;
     /** Clearance (blocks) between the keel of a floating berg and the floor, continuous in the water depth. */
     public static double keelClearance(int water){
         if(water<=12)return 1;

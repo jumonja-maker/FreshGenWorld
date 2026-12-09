@@ -71,32 +71,97 @@ final class HydroLakes {
             return d[a + W * b] / 4.0;
         }
         private volatile byte[] dist;
-        /** Felzenszwalb-Huttenlocher squared distance transform (columns, then rows), quantized to quarter blocks. */
+        private static final int SQRT_LIMIT = (DIST_CAP + 1) * (DIST_CAP + 1);
+        private static final byte[] SQRT_LUT = buildSqrtLut();
+        private static byte[] buildSqrtLut() {
+            byte[] lut = new byte[SQRT_LIMIT];
+            int cap = DIST_CAP * 4;
+            for (int d2 = 0; d2 < SQRT_LIMIT; d2++) lut[d2] = (byte) Math.min(cap, (int) Math.floor(Math.sqrt(d2) * 4));
+            return lut;
+        }
+        /** Felzenszwalb-Huttenlocher squared distance transform (row-major vertical pass, then rows), quantized to quarter blocks. */
         private byte[] euclidean() {
             int c = DIST_CAP + 1, W = w + 2 * c, H = h + 2 * c;
-            int far = 4 * c;                       // farther than the cap: treated as infinity
-            int[] g = new int[W * H];
-            for (int a = 0; a < W; a++) {
-                int run = far;
-                for (int b = 0; b < H; b++) { run = inside(a - c, b - c) ? 0 : Math.min(far, run + 1); g[a + W * b] = run; }
-                run = far;
-                for (int b = H - 1; b >= 0; b--) { run = inside(a - c, b - c) ? 0 : Math.min(far, run + 1); g[a + W * b] = Math.min(g[a + W * b], run); }
+            int far = 127;                         // > c = 32: any distance >= c clamps to DIST_CAP * 4 = 124
+            byte[] g = new byte[W * H];
+            boolean[] rowNear = new boolean[H];
+            // Top-down row-major pass: sequential cache-friendly reads on bits[] and g[].
+            for (int b = 0; b < c; b++) Arrays.fill(g, b * W, (b + 1) * W, (byte) far);
+            for (int b = c; b < H; b++) {
+                int row = b * W, prev = row - W;
+                int mb = b - c;
+                Arrays.fill(g, row, row + c, (byte) far);
+                Arrays.fill(g, row + c + w, row + W, (byte) far);
+                if (mb < h) {
+                    int baseIdx = w * mb;
+                    boolean near = false;
+                    for (int ma = 0; ma < w; ma++) {
+                        int i = baseIdx + ma;
+                        int v;
+                        if ((bits[i >>> 6] & (1L << (i & 63))) != 0) { v = 0; near = true; }
+                        else {
+                            v = (g[prev + c + ma] & 0xff) + 1;
+                            if (v > far) v = far;
+                            else if (v < c) near = true;
+                        }
+                        g[row + c + ma] = (byte) v;
+                    }
+                    if (near) rowNear[b] = true;
+                } else {
+                    boolean near = false;
+                    for (int a = c, end = c + w; a < end; a++) {
+                        int v = (g[prev + a] & 0xff) + 1;
+                        if (v > far) v = far;
+                        else if (v < c) near = true;
+                        g[row + a] = (byte) v;
+                    }
+                    if (near) rowNear[b] = true;
+                }
+            }
+            // Bottom-up row-major pass: rows >= c + h have no lake pixels below them, so start at c + h - 2.
+            for (int b = c + h - 2; b >= 0; b--) {
+                int row = b * W, next = row + W;
+                boolean near = rowNear[b];
+                for (int a = c, end = c + w; a < end; a++) {
+                    int cand = (g[next + a] & 0xff) + 1;
+                    int cur = g[row + a] & 0xff;
+                    if (cand < cur) {
+                        g[row + a] = (byte) cand;
+                        if (cand < c) near = true;
+                    }
+                }
+                rowNear[b] = near;
             }
             byte[] out = new byte[W * H];
-            double[] f = new double[W], dt = new double[W], zz = new double[W + 1];
+            byte capByte = (byte) (DIST_CAP * 4);
+            double[] f = new double[W], zz = new double[W + 1];
             int[] v = new int[W];
-            double inf = 1e18, cap = DIST_CAP * 4.0;
+            double inf = 1e18;
             for (int b = 0; b < H; b++) {
-                for (int a = 0; a < W; a++) { int gv = g[a + W * b]; f[a] = gv >= far ? inf : (double) gv * gv; }
-                int k = 0; v[0] = 0; zz[0] = -inf; zz[1] = inf;
-                for (int q = 1; q < W; q++) {
-                    double s = ((f[q] + (double) q * q) - (f[v[k]] + (double) v[k] * v[k])) / (2.0 * q - 2.0 * v[k]);
-                    while (s <= zz[k]) { k--; s = ((f[q] + (double) q * q) - (f[v[k]] + (double) v[k] * v[k])) / (2.0 * q - 2.0 * v[k]); }
+                int row = b * W;
+                if (!rowNear[b]) { Arrays.fill(out, row, row + W, capByte); continue; }
+                for (int a = 0; a < W; a++) {
+                    int gv = g[row + a] & 0xff;
+                    f[a] = gv >= c ? inf : (double) (gv * gv);
+                }
+                int q0 = 0;
+                while (q0 < W && f[q0] >= inf) q0++;
+                if (q0 >= W) { Arrays.fill(out, row, row + W, capByte); continue; }
+                int k = 0; v[0] = q0; zz[0] = -inf; zz[1] = inf;
+                for (int q = q0 + 1; q < W; q++) {
+                    double fq = f[q];
+                    if (fq >= inf) continue;
+                    double q2 = fq + (double) q * q;
+                    double s = (q2 - (f[v[k]] + (double) v[k] * v[k])) / (2.0 * (q - v[k]));
+                    while (s <= zz[k]) { k--; s = (q2 - (f[v[k]] + (double) v[k] * v[k])) / (2.0 * (q - v[k])); }
                     k++; v[k] = q; zz[k] = s; zz[k + 1] = inf;
                 }
                 k = 0;
-                for (int q = 0; q < W; q++) { while (zz[k + 1] < q) k++; dt[q] = (double) (q - v[k]) * (q - v[k]) + f[v[k]]; }
-                for (int a = 0; a < W; a++) out[a + W * b] = (byte) Math.min(cap, Math.floor(Math.sqrt(dt[a]) * 4));
+                for (int q = 0; q < W; q++) {
+                    while (zz[k + 1] < q) k++;
+                    double d2 = (double) (q - v[k]) * (q - v[k]) + f[v[k]];
+                    out[row + q] = d2 >= SQRT_LIMIT ? capByte : SQRT_LUT[(int) d2];
+                }
             }
             return out;
         }
@@ -179,18 +244,49 @@ final class HydroLakes {
         private final byte[] ocean;
         /** The shore cut the fill sees (HydroShore), or null for the natural ground. */
         final HydroShore shore;
+        /** Reusable BFS buffers across fills of this Search (cleared in O(visited) on exit; zero allocation on failed fills). */
+        long[] bits, seen;
+        int[] qa, qb, want, wantU, wantV;
+        /** 4x4 grid cells whose corners have already been claimed/checked by prefetchWave across fills of this Search. */
+        long[] cellPrefetched;
+        /** Reusable scratch for coarse 4x4 escape proof. */
+        long[] coarseSeen;
+        int[] coarseHeap, coarsePri, coarseVisited;
+        /** Reusable scratch for single-pass bottom-up level finder. */
+        int[] bNext, bA, bB;
         Search(HydroModel m, int x0, int z0, int w, int h) {
             this.m = m; this.x0 = x0; this.z0 = z0; this.w = w; this.h = h;
             terrain = m.terrain.window(x0, z0, w, h);
-            ni0 = Math.floorDiv(x0, HydroModel.SPACING); nj0 = Math.floorDiv(z0, HydroModel.SPACING);
-            nw = Math.floorDiv(x0 + w - 1, HydroModel.SPACING) + 1 - ni0;
-            ocean = new byte[nw * (Math.floorDiv(z0 + h - 1, HydroModel.SPACING) + 1 - nj0)];
+            ni0 = x0 >> 5; nj0 = z0 >> 5;
+            nw = ((x0 + w - 1) >> 5) + 1 - ni0;
+            ocean = new byte[nw * (((z0 + h - 1) >> 5) + 1 - nj0)];
             shore = null;
         }
         /** The same box and terrain window over the ground cut by a shore. */
         Search(Search base, HydroShore shore) {
             m = base.m; x0 = base.x0; z0 = base.z0; w = base.w; h = base.h; terrain = base.terrain;
             ni0 = base.ni0; nj0 = base.nj0; nw = base.nw; ocean = base.ocean; this.shore = shore;
+            this.bits = base.bits; this.seen = base.seen; this.qa = base.qa; this.qb = base.qb;
+            this.want = base.want; this.cellPrefetched = base.cellPrefetched;
+        }
+        void ensureFillBuffers() {
+            int words = (w * h + 63) >>> 6;
+            if (bits == null) {
+                bits = new long[words];
+                seen = new long[words];
+                qa = new int[256];
+                qb = new int[256];
+            }
+        }
+        void clearTouched(int tail) {
+            int[] a = qa, b = qb;
+            long[] bArr = bits, sArr = seen;
+            int w0 = w;
+            for (int k = 0; k < tail; k++) {
+                int word = (a[k] + w0 * b[k]) >>> 6;
+                sArr[word] = 0L;
+                bArr[word] = 0L;
+            }
         }
         /** Ground the water fills over at (x0 + a, z0 + b) as far as a fill at the level can tell: the natural ground, less
          * the shore's cut where the natural ground stands above the level (below it the column is water whatever the cut;
@@ -201,7 +297,7 @@ final class HydroLakes {
         }
         /** m.ocean(HydroModel.nodeAt(x0 + a, z0 + b)), once per lattice node. */
         boolean ocean(int a, int b) {
-            int i = Math.floorDiv(x0 + a, HydroModel.SPACING), j = Math.floorDiv(z0 + b, HydroModel.SPACING);
+            int i = (x0 + a) >> 5, j = (z0 + b) >> 5;
             int k = (i - ni0) + nw * (j - nj0);
             byte v = ocean[k];
             if (v == 0) ocean[k] = v = m.ocean(HydroModel.node(i, j)) ? (byte) 2 : (byte) 1;
@@ -230,11 +326,22 @@ final class HydroLakes {
         if (lowest == Double.POSITIVE_INFINITY) return FAILED;
         int lo = (int) Math.max(bottom + 1, Math.ceil(lowest));     // the lowest level with a seed
         if (lo > top) return FAILED;
-        // Invariant: every level >= bad fails; good is a level that holds (or lo - 1 before one is found).
-        int bad = top + 1, good = lo - 1;
+        // Fast path: most contain() calls and full lakes hold at top directly.
+        Mask atTop = fill(s, interior, top, excluded);
+        if (atTop != FAILED) return atTop;
+        if (top == lo) return FAILED;
+        // When top escapes and shore is null, find the exact highest enclosed level in [lo, top - 1] in a single
+        // bottom-up bucket-queue pass (never visiting columns above the actual spill saddle), then build the exact Mask once.
+        if (s.shore == null && top - lo <= 1024) {
+            int best = findHighestLevel(s, interior, lo, top - 1, excluded);
+            if (best < lo) return FAILED;
+            return fill(s, interior, best, excluded);
+        }
+        // Fallback for shaped/huge-span boxes: galloping + binary search.
+        int bad = top, good = lo - 1;
         Mask kept = FAILED;
         for (int n = 0; ; n++) {
-            int level = Math.max(lo, bad - (n == 0 ? 1 : 1 << (n - 1)));   // top, top-1, top-3, top-7, ...
+            int level = Math.max(lo, bad - (1 << n));
             Mask mask = fill(s, interior, level, excluded);
             if (mask != FAILED) { good = level; kept = mask; break; }
             bad = level;
@@ -246,6 +353,150 @@ final class HydroLakes {
             if (mask != FAILED) { good = level; kept = mask; } else bad = level;
         }
         return kept;
+    }
+
+    /** Exact highest integer level in [lo, hi] at which the water from {@code interior} stays enclosed (does not reach
+     * the box border or open sea), or {@code lo - 1} if even {@code lo} escapes. Runs a single bottom-up bucket-queue
+     * flood from {@code lo} up to the first escaping spill level, so failing basins and lowered lakes never flood the
+     * surrounding mountainside above their true spill saddle. Requires {@code s.shore == null}. */
+    private static int findHighestLevel(Search s, long[] interior, int lo, int hi, boolean[] excluded) {
+        HydroModel m = s.m;
+        BaseTerrain.Window terrain = s.terrain;
+        int x0 = s.x0, z0 = s.z0, w = s.w, h = s.h, wm1 = w - 1, hm1 = h - 1;
+        int gx0 = terrain.gx0, gz0 = terrain.gz0, gw = terrain.gw;
+        double[] corners = terrain.corners;
+        s.ensureFillBuffers();
+        long[] seen = s.seen;
+        int span = hi - lo + 1;
+        int[] bHead = new int[span], bTail = new int[span];
+        Arrays.fill(bHead, -1);
+        Arrays.fill(bTail, -1);
+        int[] bNext = s.bNext, bA = s.bA, bB = s.bB;
+        if (bNext == null) {
+            s.bNext = bNext = new int[512];
+            s.bA = bA = new int[512];
+            s.bB = bB = new int[512];
+        }
+        int pushed = 0;
+        try {
+            for (long k : interior) {
+                int a = m.x(k) - x0, b = m.z(k) - z0, i = a + w * b;
+                if (excluded != null && excluded[i]) continue;
+                long bit = 1L << (i & 63);
+                if ((seen[i >>> 6] & bit) != 0) continue;
+                double t = terrain.at(a, b);
+                if (t > hi) continue;
+                int req = (int) Math.ceil(t);
+                int bk = req <= lo ? 0 : req - lo;
+                if (bk == 0 && (a == 0 || b == 0 || a == wm1 || b == hm1 || (t < HydroModel.SEA_LEVEL && s.ocean(a, b))))
+                    return lo - 1;
+                seen[i >>> 6] |= bit;
+                if (pushed == bNext.length) {
+                    int cap = bNext.length * 2;
+                    s.bNext = bNext = Arrays.copyOf(bNext, cap);
+                    s.bA = bA = Arrays.copyOf(bA, cap);
+                    s.bB = bB = Arrays.copyOf(bB, cap);
+                }
+                int id = pushed++;
+                bA[id] = a; bB[id] = b; bNext[id] = -1;
+                if (bTail[bk] < 0) bHead[bk] = id; else bNext[bTail[bk]] = id;
+                bTail[bk] = id;
+            }
+            int prefetchedUpTo = 0;
+            for (int curBk = 0; curBk < span; curBk++) {
+                int curLevel = lo + curBk;
+                int node = bHead[curBk];
+                while (node >= 0) {
+                    if (pushed - prefetchedUpTo >= WAVE_MIN) {
+                        prefetchWave(s, bA, bB, prefetchedUpTo, pushed);
+                        prefetchedUpTo = pushed;
+                    }
+                    int a = bA[node], b = bB[node];
+                    node = bNext[node];
+                    if (a == 0 || b == 0 || a == wm1 || b == hm1) return curLevel - 1;
+                    int wx = x0 + a, wz = z0 + b;
+                    int fx = wx & 3, fz = wz & 3;
+                    int u = (wx >> 2) - gx0, v = (wz >> 2) - gz0;
+                    int c0 = u + gw * v;
+                    double ca = corners[c0]; if (ca != ca) ca = terrain.getAt(c0, u, v);
+                    double cb = corners[c0 + 1]; if (cb != cb) cb = terrain.getAt(c0 + 1, u + 1, v);
+                    double cc = corners[c0 + gw]; if (cc != cc) cc = terrain.getAt(c0 + gw, u, v + 1);
+                    double cd = corners[c0 + gw + 1]; if (cd != cd) cd = terrain.getAt(c0 + gw + 1, u + 1, v + 1);
+                    double tx = fx * 0.25, tz = fz * 0.25, omtz = 1.0 - tz;
+                    double selfT = (ca + (cb - ca) * tx) * omtz + (cc + (cd - cc) * tx) * tz;
+                    if (selfT < HydroModel.SEA_LEVEL && s.ocean(a, b)) return curLevel - 1;
+                    int baseIdx = a + w * b;
+                    // 4 neighbours with in-register bilinear interpolation
+                    for (int d = 0; d < 4; d++) {
+                        int na, nb, ni;
+                        double t;
+                        if (d == 0) {
+                            na = a + 1; nb = b; ni = baseIdx + 1;
+                            if ((seen[ni >>> 6] & (1L << (ni & 63))) != 0) continue;
+                            if (fx < 3) { double ntx = (fx + 1) * 0.25; t = (ca + (cb - ca) * ntx) * omtz + (cc + (cd - cc) * ntx) * tz; }
+                            else t = cb * omtz + cd * tz;
+                        } else if (d == 1) {
+                            na = a - 1; nb = b; ni = baseIdx - 1;
+                            if ((seen[ni >>> 6] & (1L << (ni & 63))) != 0) continue;
+                            if (fx > 0) { double ntx = (fx - 1) * 0.25; t = (ca + (cb - ca) * ntx) * omtz + (cc + (cd - cc) * ntx) * tz; }
+                            else {
+                                double la = corners[c0 - 1]; if (la != la) la = terrain.getAt(c0 - 1, u - 1, v);
+                                double lc = corners[c0 + gw - 1]; if (lc != lc) lc = terrain.getAt(c0 + gw - 1, u - 1, v + 1);
+                                t = (la + (ca - la) * 0.75) * omtz + (lc + (cc - lc) * 0.75) * tz;
+                            }
+                        } else if (d == 2) {
+                            na = a; nb = b + 1; ni = baseIdx + w;
+                            if ((seen[ni >>> 6] & (1L << (ni & 63))) != 0) continue;
+                            if (fz < 3) { double ntz = (fz + 1) * 0.25; t = (ca + (cb - ca) * tx) * (1.0 - ntz) + (cc + (cd - cc) * tx) * ntz; }
+                            else t = cc + (cd - cc) * tx;
+                        } else {
+                            na = a; nb = b - 1; ni = baseIdx - w;
+                            if ((seen[ni >>> 6] & (1L << (ni & 63))) != 0) continue;
+                            if (fz > 0) { double ntz = (fz - 1) * 0.25; t = (ca + (cb - ca) * tx) * (1.0 - ntz) + (cc + (cd - cc) * tx) * ntz; }
+                            else {
+                                double ua = corners[c0 - gw]; if (ua != ua) ua = terrain.getAt(c0 - gw, u, v - 1);
+                                double ub = corners[c0 - gw + 1]; if (ub != ub) ub = terrain.getAt(c0 - gw + 1, u + 1, v - 1);
+                                t = (ua + (ub - ua) * tx) * 0.25 + (ca + (cb - ca) * tx) * 0.75;
+                            }
+                        }
+                        if (t > hi) {
+                            seen[ni >>> 6] |= 1L << (ni & 63);
+                            if (pushed == bNext.length) {
+                                int cap = bNext.length * 2;
+                                s.bNext = bNext = Arrays.copyOf(bNext, cap);
+                                s.bA = bA = Arrays.copyOf(bA, cap);
+                                s.bB = bB = Arrays.copyOf(bB, cap);
+                            }
+                            bA[pushed] = na; bB[pushed] = nb; pushed++;
+                            continue;
+                        }
+                        int req = (int) Math.ceil(t);
+                        int nbk = req <= curLevel ? curBk : req - lo;
+                        if (nbk == curBk && (na == 0 || nb == 0 || na == wm1 || nb == hm1 || (t < HydroModel.SEA_LEVEL && s.ocean(na, nb))))
+                            return curLevel - 1;
+                        seen[ni >>> 6] |= 1L << (ni & 63);
+                        if (pushed == bNext.length) {
+                            int cap = bNext.length * 2;
+                            s.bNext = bNext = Arrays.copyOf(bNext, cap);
+                            s.bA = bA = Arrays.copyOf(bA, cap);
+                            s.bB = bB = Arrays.copyOf(bB, cap);
+                        }
+                        int id = pushed++;
+                        bA[id] = na; bB[id] = nb; bNext[id] = -1;
+                        if (nbk == curBk && node < 0) {
+                            node = id;
+                            bTail[curBk] = id;
+                        } else {
+                            if (bTail[nbk] < 0) bHead[nbk] = id; else bNext[bTail[nbk]] = id;
+                            bTail[nbk] = id;
+                        }
+                    }
+                }
+            }
+            return hi;
+        } finally {
+            for (int k = 0; k < pushed; k++) seen[(bA[k] + w * bB[k]) >>> 6] = 0L;
+        }
     }
 
     /** Exclude exactly the columns the field treats as this reach's channel (and mark them in also, when given). */
@@ -291,6 +542,130 @@ final class HydroLakes {
     static Mask fill(HydroModel m, long[] interior, int level, boolean[] excluded, int x0, int z0, int w, int h) {
         return fill(new Search(m, x0, z0, w, h), interior, level, excluded);
     }
+    /** Budget of new (not yet in window) corner evaluations for the exact coarse 4x4 escape prover before yielding
+     * to the parallel-prefetched 1x1 fill. Corners already in terrain.corners[] cost 0 budget. */
+    private static final int COARSE_NEW_CORNER_BUDGET = 768;
+
+    /** Exact 4x4 coarse escape proof when {@code s.shore == null}: because {@link BaseTerrain.Window#at} is bilinear on
+     * every 4x4 cell, a cell whose four corners are all {@code <= level} has every column inside {@code cell ∩ box} at
+     * or below {@code level}. A greedy-to-border path of such cells from any valid seed cell to a border cell (or to a
+     * sea cell with all four corners {@code < SEA_LEVEL} whose representative column is ocean) proves mathematically
+     * that {@link #fill} must return {@link #FAILED}, skipping millions of 1x1 visits on failing fills. Returns
+     * {@code false} if no coarse proof is found within the new-corner budget (caller falls back to exact 1x1 fill). */
+    private static boolean quickEscapes(Search s, long[] interior, int level, boolean[] excluded) {
+        BaseTerrain.Window terrain = s.terrain;
+        int gw = terrain.gw, cw = gw - 1, ch = terrain.gh - 1;
+        if (cw < 3 || ch < 3) return false;
+        int totalCells = cw * ch;
+        int words = (totalCells + 63) >>> 6;
+        long[] seen = s.coarseSeen;
+        if (seen == null || seen.length < words) s.coarseSeen = seen = new long[words];
+        int[] heap = s.coarseHeap, pri = s.coarsePri, visited = s.coarseVisited;
+        if (heap == null) {
+            s.coarseHeap = heap = new int[256];
+            s.coarsePri = pri = new int[256];
+            s.coarseVisited = visited = new int[256];
+        }
+        HydroModel m = s.m;
+        int x0 = s.x0, z0 = s.z0, w = s.w, h = s.h, gx0 = terrain.gx0, gz0 = terrain.gz0;
+        int hSize = 0, vCount = 0, newCorners = 0;
+        boolean escaped = false;
+        try {
+            // Seed from interior nodes that are valid fill seeds AND whose 4x4 cell has max(4 corners) <= level.
+            for (long k : interior) {
+                int a = m.x(k) - x0, b = m.z(k) - z0, i = a + w * b;
+                if (excluded != null && excluded[i]) continue;
+                int u = ((x0 + a) >> 2) - gx0, v = ((z0 + b) >> 2) - gz0;
+                int cid = u + cw * v;
+                if ((seen[cid >>> 6] & (1L << (cid & 63))) != 0) continue;
+                int c0 = u + gw * v;
+                int missing = (terrain.isLoaded(c0) ? 0 : 1) + (terrain.isLoaded(c0 + 1) ? 0 : 1)
+                        + (terrain.isLoaded(c0 + gw) ? 0 : 1) + (terrain.isLoaded(c0 + gw + 1) ? 0 : 1);
+                if (missing > 0 && newCorners + missing > COARSE_NEW_CORNER_BUDGET) continue;
+                newCorners += missing;
+                double ca = terrain.get(c0), cb = terrain.get(c0 + 1), cc = terrain.get(c0 + gw), cd = terrain.get(c0 + gw + 1);
+                double mx = Math.max(Math.max(ca, cb), Math.max(cc, cd));
+                if (mx > level) continue;
+                // Because all 4 corners <= level, terrain.at(a, b) <= level automatically, so (a, b) is a real seed!
+                if (u == 0 || v == 0 || u == cw - 1 || v == ch - 1) { escaped = true; return true; }
+                if (mx < HydroModel.SEA_LEVEL && s.ocean(a, b)) { escaped = true; return true; }
+                seen[cid >>> 6] |= 1L << (cid & 63);
+                if (vCount == visited.length) s.coarseVisited = visited = Arrays.copyOf(visited, visited.length * 2);
+                visited[vCount++] = cid;
+                int p = Math.min(Math.min(u, cw - 1 - u), Math.min(v, ch - 1 - v));
+                if (hSize == heap.length) {
+                    int cap = heap.length * 2;
+                    s.coarseHeap = heap = Arrays.copyOf(heap, cap);
+                    s.coarsePri = pri = Arrays.copyOf(pri, cap);
+                }
+                int pos = hSize++;
+                while (pos > 0) {
+                    int par = (pos - 1) >>> 1;
+                    if (pri[par] <= p) break;
+                    heap[pos] = heap[par]; pri[pos] = pri[par]; pos = par;
+                }
+                heap[pos] = cid; pri[pos] = p;
+            }
+            while (hSize > 0) {
+                int cid = heap[0];
+                hSize--;
+                if (hSize > 0) {
+                    int lastId = heap[hSize], lastP = pri[hSize];
+                    int pos = 0, half = hSize >>> 1;
+                    while (pos < half) {
+                        int ch0 = (pos << 1) + 1, r = ch0 + 1;
+                        if (r < hSize && pri[r] < pri[ch0]) ch0 = r;
+                        if (lastP <= pri[ch0]) break;
+                        heap[pos] = heap[ch0]; pri[pos] = pri[ch0]; pos = ch0;
+                    }
+                    heap[pos] = lastId; pri[pos] = lastP;
+                }
+                int u = cid % cw, v = cid / cw;
+                for (int d = 0; d < 4; d++) {
+                    int nu = u + (d == 0 ? 1 : d == 1 ? -1 : 0);
+                    int nv = v + (d == 2 ? 1 : d == 3 ? -1 : 0);
+                    int nid = nu + cw * nv;
+                    if ((seen[nid >>> 6] & (1L << (nid & 63))) != 0) continue;
+                    int c0 = nu + gw * nv;
+                    int missing = (terrain.isLoaded(c0) ? 0 : 1) + (terrain.isLoaded(c0 + 1) ? 0 : 1)
+                            + (terrain.isLoaded(c0 + gw) ? 0 : 1) + (terrain.isLoaded(c0 + gw + 1) ? 0 : 1);
+                    if (missing > 0) {
+                        if (newCorners + missing > COARSE_NEW_CORNER_BUDGET) return false;
+                        newCorners += missing;
+                    }
+                    double ca = terrain.get(c0), cb = terrain.get(c0 + 1), cc = terrain.get(c0 + gw), cd = terrain.get(c0 + gw + 1);
+                    double mx = Math.max(Math.max(ca, cb), Math.max(cc, cd));
+                    if (mx > level) continue;
+                    if (nu == 0 || nv == 0 || nu == cw - 1 || nv == ch - 1) { escaped = true; return true; }
+                    if (mx < HydroModel.SEA_LEVEL) {
+                        int ra = Math.max(0, Math.min(w - 1, ((gx0 + nu) << 2) - x0));
+                        int rb = Math.max(0, Math.min(h - 1, ((gz0 + nv) << 2) - z0));
+                        if (s.ocean(ra, rb)) { escaped = true; return true; }
+                    }
+                    seen[nid >>> 6] |= 1L << (nid & 63);
+                    if (vCount == visited.length) s.coarseVisited = visited = Arrays.copyOf(visited, visited.length * 2);
+                    visited[vCount++] = nid;
+                    int p = Math.min(Math.min(nu, cw - 1 - nu), Math.min(nv, ch - 1 - nv));
+                    if (hSize == heap.length) {
+                        int cap = heap.length * 2;
+                        s.coarseHeap = heap = Arrays.copyOf(heap, cap);
+                        s.coarsePri = pri = Arrays.copyOf(pri, cap);
+                    }
+                    int pos = hSize++;
+                    while (pos > 0) {
+                        int par = (pos - 1) >>> 1;
+                        if (pri[par] <= p) break;
+                        heap[pos] = heap[par]; pri[pos] = pri[par]; pos = par;
+                    }
+                    heap[pos] = nid; pri[pos] = p;
+                }
+            }
+            return escaped;
+        } finally {
+            for (int k = 0; k < vCount; k++) seen[visited[k] >>> 6] = 0L;
+        }
+    }
+
     /** Watertight fill at a level, or FAILED when the water escapes (box edge or the open sea) or has no seed. The
      * fill is bounded by its box (at most BOX_MAX cells, checked by the callers): there is no separate
      * column budget, so a large watertight lake is never lowered just to fit a budget (audit 22.11 N-01). */
@@ -300,94 +675,263 @@ final class HydroLakes {
         // lake level and the river at that level spilled into it (audit 23.11: seed 120327 X147 Z-1597, a stream at
         // the lake level 91 beside ground at 88.6). Connectivity is that of the basin without channels, which the
         // preCheck proved watertight.
+        boolean cut = s.shore != null;
+        if (!cut && s.w >= 16 && s.h >= 16 && quickEscapes(s, interior, level, excluded)) return FAILED;
         HydroModel m = s.m;
         BaseTerrain.Window terrain = s.terrain;
-        int x0 = s.x0, z0 = s.z0, w = s.w, h = s.h;
-        long[] bits = new long[(w * h + 63) >>> 6], seen = new long[bits.length];
+        int x0 = s.x0, z0 = s.z0, w = s.w, h = s.h, wm1 = w - 1, hm1 = h - 1;
+        int gx0 = terrain.gx0, gz0 = terrain.gz0, gw = terrain.gw;
+        double[] corners = terrain.corners;
+        HydroShore shore = s.shore;
+        s.ensureFillBuffers();
+        long[] bits = s.bits, seen = s.seen;
         // The queue holds the box coordinates of its columns (a column index needed a division per visit).
-        int[] qa = new int[256], qb = new int[256];
+        int[] qa = s.qa, qb = s.qb;
         int head = 0, tail = 0, count = 0;
         double depthSum = 0, depthMax = 0;
         int deep = 0;
-        boolean cut = s.shore != null;
-        for (long k : interior) {
-            int a = m.x(k) - x0, b = m.z(k) - z0, i = a + w * b;
-            double t = cut ? s.ground(a, b, level) : terrain.at(a, b);
-            if (excluded != null && excluded[i] || t > level) continue;
-            if ((seen[i >>> 6] & (1L << (i & 63))) != 0) continue;
-            seen[i >>> 6] |= 1L << (i & 63);
-            bits[i >>> 6] |= 1L << (i & 63);
-            count++;
-            double dep = level + 0.5 - t; depthSum += dep; depthMax = Math.max(depthMax, dep); if (dep >= 1.5) deep++;
-            if (tail == qa.length) { qa = Arrays.copyOf(qa, qa.length * 2); qb = Arrays.copyOf(qb, qb.length * 2); }
-            qa[tail] = a; qb[tail] = b; tail++;
-        }
-        if (tail == 0) return FAILED;
-        int waveEnd = 0;
-        while (head < tail) {
-            // The FIFO visits the fill wave by wave; the terrain of the next wave is computed first on free cores.
-            if (head == waveEnd) { prefetchWave(s, qa, qb, head, tail, seen); waveEnd = tail; }
-            int a = qa[head], b = qb[head];
-            head++;
-            if (s.ocean(a, b) && terrain.at(a, b) < HydroModel.SEA_LEVEL) return FAILED;
-            for (int d = 0; d < 4; d++) {
-                int na = a + (d == 0 ? 1 : d == 1 ? -1 : 0), nb = b + (d == 2 ? 1 : d == 3 ? -1 : 0);
-                if (na < 0 || nb < 0 || na >= w || nb >= h) return FAILED;
-                int ni = na + w * nb;
-                if ((seen[ni >>> 6] & (1L << (ni & 63))) != 0) continue;
-                double t = cut ? s.ground(na, nb, level) : terrain.at(na, nb);
-                if (t > level) continue;
-                seen[ni >>> 6] |= 1L << (ni & 63);
-                if (excluded == null || !excluded[ni]) {
-                    bits[ni >>> 6] |= 1L << (ni & 63);
-                    count++;
-                    double dep = level + 0.5 - t; depthSum += dep; depthMax = Math.max(depthMax, dep); if (dep >= 1.5) deep++;
-                }
-                if (tail == qa.length) { int cap = Math.min(w * h, qa.length * 2); qa = Arrays.copyOf(qa, cap); qb = Arrays.copyOf(qb, cap); }
-                qa[tail] = na; qb[tail] = nb; tail++;
+        try {
+            for (long k : interior) {
+                int a = m.x(k) - x0, b = m.z(k) - z0, i = a + w * b;
+                double rawT = terrain.at(a, b);
+                double t = cut && rawT > level ? rawT - shore.incision(x0 + a, z0 + b, rawT) : rawT;
+                if (excluded != null && excluded[i] || t > level) continue;
+                if (a == 0 || b == 0 || a == wm1 || b == hm1 || (rawT < HydroModel.SEA_LEVEL && s.ocean(a, b))) return FAILED;
+                long bit = 1L << (i & 63);
+                if ((seen[i >>> 6] & bit) != 0) continue;
+                seen[i >>> 6] |= bit;
+                bits[i >>> 6] |= bit;
+                count++;
+                double dep = level + 0.5 - t; depthSum += dep; if (dep > depthMax) depthMax = dep; if (dep >= 1.5) deep++;
+                if (tail == qa.length) { s.qa = qa = Arrays.copyOf(qa, qa.length * 2); s.qb = qb = Arrays.copyOf(qb, qb.length * 2); }
+                qa[tail] = a; qb[tail] = b; tail++;
             }
+            if (tail == 0) return FAILED;
+            int waveEnd = 0;
+            while (head < tail) {
+                // The FIFO visits the fill wave by wave; the terrain of the next wave is computed first on free cores.
+                if (head == waveEnd) { prefetchWave(s, qa, qb, head, tail); waveEnd = tail; }
+                int a = qa[head], b = qb[head];
+                head++;
+                int wx = x0 + a, wz = z0 + b;
+                int fx = wx & 3, fz = wz & 3;
+                int u = (wx >> 2) - gx0, v = (wz >> 2) - gz0;
+                int c0 = u + gw * v;
+                double ca = corners[c0]; if (ca != ca) ca = terrain.getAt(c0, u, v);
+                double cb = corners[c0 + 1]; if (cb != cb) cb = terrain.getAt(c0 + 1, u + 1, v);
+                double cc = corners[c0 + gw]; if (cc != cc) cc = terrain.getAt(c0 + gw, u, v + 1);
+                double cd = corners[c0 + gw + 1]; if (cd != cd) cd = terrain.getAt(c0 + gw + 1, u + 1, v + 1);
+                double tx = fx * 0.25, tz = fz * 0.25, omtz = 1.0 - tz;
+                int baseIdx = a + w * b;
+                // Exact 4-neighbour order: (a+1, b), (a-1, b), (a, b+1), (a, b-1) - bit-identical BFS & depthSum order.
+                // Neighbour 0: (a+1, b)
+                int ni = baseIdx + 1;
+                long bit = 1L << (ni & 63);
+                if ((seen[ni >>> 6] & bit) == 0) {
+                    int na = a + 1;
+                    double rawT = fx < 3 ? (ca + (cb - ca) * ((fx + 1) * 0.25)) * omtz + (cc + (cd - cc) * ((fx + 1) * 0.25)) * tz
+                            : cb * omtz + cd * tz;
+                    double t = cut && rawT > level ? rawT - shore.incision(wx + 1, wz, rawT) : rawT;
+                    if (t <= level) {
+                        if (na == wm1 || (rawT < HydroModel.SEA_LEVEL && s.ocean(na, b))) return FAILED;
+                        seen[ni >>> 6] |= bit;
+                        if (excluded == null || !excluded[ni]) {
+                            bits[ni >>> 6] |= bit; count++;
+                            double dep = level + 0.5 - t; depthSum += dep; if (dep > depthMax) depthMax = dep; if (dep >= 1.5) deep++;
+                        }
+                        if (tail == qa.length) { int cap = Math.min(w * h, qa.length * 2); s.qa = qa = Arrays.copyOf(qa, cap); s.qb = qb = Arrays.copyOf(qb, cap); }
+                        qa[tail] = na; qb[tail] = b; tail++;
+                    }
+                }
+                // Neighbour 1: (a-1, b)
+                ni = baseIdx - 1;
+                bit = 1L << (ni & 63);
+                if ((seen[ni >>> 6] & bit) == 0) {
+                    int na = a - 1;
+                    double rawT;
+                    if (fx > 0) {
+                        double ntx = (fx - 1) * 0.25;
+                        rawT = (ca + (cb - ca) * ntx) * omtz + (cc + (cd - cc) * ntx) * tz;
+                    } else {
+                        double la = corners[c0 - 1]; if (la != la) la = terrain.getAt(c0 - 1, u - 1, v);
+                        double lc = corners[c0 + gw - 1]; if (lc != lc) lc = terrain.getAt(c0 + gw - 1, u - 1, v + 1);
+                        rawT = (la + (ca - la) * 0.75) * omtz + (lc + (cc - lc) * 0.75) * tz;
+                    }
+                    double t = cut && rawT > level ? rawT - shore.incision(wx - 1, wz, rawT) : rawT;
+                    if (t <= level) {
+                        if (na == 0 || (rawT < HydroModel.SEA_LEVEL && s.ocean(na, b))) return FAILED;
+                        seen[ni >>> 6] |= bit;
+                        if (excluded == null || !excluded[ni]) {
+                            bits[ni >>> 6] |= bit; count++;
+                            double dep = level + 0.5 - t; depthSum += dep; if (dep > depthMax) depthMax = dep; if (dep >= 1.5) deep++;
+                        }
+                        if (tail == qa.length) { int cap = Math.min(w * h, qa.length * 2); s.qa = qa = Arrays.copyOf(qa, cap); s.qb = qb = Arrays.copyOf(qb, cap); }
+                        qa[tail] = na; qb[tail] = b; tail++;
+                    }
+                }
+                // Neighbour 2: (a, b+1)
+                ni = baseIdx + w;
+                bit = 1L << (ni & 63);
+                if ((seen[ni >>> 6] & bit) == 0) {
+                    int nb = b + 1;
+                    double rawT = fz < 3 ? (ca + (cb - ca) * tx) * (1.0 - (fz + 1) * 0.25) + (cc + (cd - cc) * tx) * ((fz + 1) * 0.25)
+                            : cc + (cd - cc) * tx;
+                    double t = cut && rawT > level ? rawT - shore.incision(wx, wz + 1, rawT) : rawT;
+                    if (t <= level) {
+                        if (nb == hm1 || (rawT < HydroModel.SEA_LEVEL && s.ocean(a, nb))) return FAILED;
+                        seen[ni >>> 6] |= bit;
+                        if (excluded == null || !excluded[ni]) {
+                            bits[ni >>> 6] |= bit; count++;
+                            double dep = level + 0.5 - t; depthSum += dep; if (dep > depthMax) depthMax = dep; if (dep >= 1.5) deep++;
+                        }
+                        if (tail == qa.length) { int cap = Math.min(w * h, qa.length * 2); s.qa = qa = Arrays.copyOf(qa, cap); s.qb = qb = Arrays.copyOf(qb, cap); }
+                        qa[tail] = a; qb[tail] = nb; tail++;
+                    }
+                }
+                // Neighbour 3: (a, b-1)
+                ni = baseIdx - w;
+                bit = 1L << (ni & 63);
+                if ((seen[ni >>> 6] & bit) == 0) {
+                    int nb = b - 1;
+                    double rawT;
+                    if (fz > 0) {
+                        double ntz = (fz - 1) * 0.25;
+                        rawT = (ca + (cb - ca) * tx) * (1.0 - ntz) + (cc + (cd - cc) * tx) * ntz;
+                    } else {
+                        double ua = corners[c0 - gw]; if (ua != ua) ua = terrain.getAt(c0 - gw, u, v - 1);
+                        double ub = corners[c0 - gw + 1]; if (ub != ub) ub = terrain.getAt(c0 - gw + 1, u + 1, v - 1);
+                        rawT = (ua + (ub - ua) * tx) * 0.25 + (ca + (cb - ca) * tx) * 0.75;
+                    }
+                    double t = cut && rawT > level ? rawT - shore.incision(wx, wz - 1, rawT) : rawT;
+                    if (t <= level) {
+                        if (nb == 0 || (rawT < HydroModel.SEA_LEVEL && s.ocean(a, nb))) return FAILED;
+                        seen[ni >>> 6] |= bit;
+                        if (excluded == null || !excluded[ni]) {
+                            bits[ni >>> 6] |= bit; count++;
+                            double dep = level + 0.5 - t; depthSum += dep; if (dep > depthMax) depthMax = dep; if (dep >= 1.5) deep++;
+                        }
+                        if (tail == qa.length) { int cap = Math.min(w * h, qa.length * 2); s.qa = qa = Arrays.copyOf(qa, cap); s.qb = qb = Arrays.copyOf(qb, cap); }
+                        qa[tail] = a; qb[tail] = nb; tail++;
+                    }
+                }
+            }
+            return new Mask(x0, z0, w, h, level, Arrays.copyOf(bits, bits.length), count, depthMax, depthSum / count, deep, s.shore);
+        } finally {
+            s.clearTouched(tail);
         }
-        return new Mask(x0, z0, w, h, level, bits, count, depthMax, depthSum / count, deep, s.shore);
     }
 
     /** Smallest wave (queued columns) and smallest set of missing corners worth handing to other cores. */
     private static final int WAVE_MIN = 48, CORNER_BATCH = 32;
-    /** Computes on free cores the grid corners that the fill reads next: the terrain of every unseen neighbour of the
-     * queued columns [from, to) - the columns the serial loop evaluates for this wave, whatever their level (bench
-     * 28.11, seed 42 lowland: block-scale fills of the lake checks were a fifth of all samples, on one thread). The
-     * corners are read into the search window once (no sort of a list of corners per wave: a tenth of the samples of a
-     * fresh lake district, bench 29.11); the fill itself, its order and its result are unchanged. */
-    private static void prefetchWave(Search s, int[] qa, int[] qb, int from, int to, long[] seen) {
+    /** Computes on free cores the grid corners that the fill reads next: only columns sitting on a 4x4 cell boundary
+     * can cross into an adjacent cell (fx==0 -> u-1, fz==0 -> v-1; +x/+z boundaries stay on already-loaded corners of
+     * the current cell). Cuts wave scanning by ~4x and avoids integer divisions in cachedCorner/fetch. */
+    private static void prefetchWave(Search s, int[] qa, int[] qb, int from, int to) {
         if (to - from < WAVE_MIN || !HydroParallel.active()) return;
         BaseTerrain.Window terrain = s.terrain;
-        int w = s.w, h = s.h, gw = terrain.gridWidth();
-        int[] want = new int[16 * (to - from)];
+        int x0 = s.x0, z0 = s.z0, gx0 = terrain.gx0, gz0 = terrain.gz0, gw = terrain.gw, gh = terrain.gh;
+        long[] cellDone = s.cellPrefetched;
+        if (cellDone == null) s.cellPrefetched = cellDone = new long[(gw * gh + 63) >>> 6];
+        int[] want = s.want, wantU = s.wantU, wantV = s.wantV;
+        if (want == null) {
+            s.want = want = new int[1024];
+            s.wantU = wantU = new int[1024];
+            s.wantV = wantV = new int[1024];
+        }
         int n = 0;
         for (int q = from; q < to; q++) {
-            int a = qa[q], b = qb[q];
-            for (int d = 0; d < 4; d++) {
-                int na = a + (d == 0 ? 1 : d == 1 ? -1 : 0), nb = b + (d == 2 ? 1 : d == 3 ? -1 : 0);
-                if (na < 0 || nb < 0 || na >= w || nb >= h) continue;
-                int ni = na + w * nb;
-                if ((seen[ni >>> 6] & (1L << (ni & 63))) != 0) continue;
-                int c0 = terrain.cell(na, nb);
-                for (int c = 0; c < 4; c++) {
-                    int gi = c0 + (c & 1) + (c >> 1) * gw;
-                    if (terrain.claim(gi)) want[n++] = gi;
+            int wx = x0 + qa[q], wz = z0 + qb[q];
+            int fx = wx & 3, fz = wz & 3;
+            int u = (wx >> 2) - gx0, v = (wz >> 2) - gz0;
+            int c0 = u + gw * v;
+            long cBit = 1L << (c0 & 63);
+            if ((cellDone[c0 >>> 6] & cBit) == 0) {
+                cellDone[c0 >>> 6] |= cBit;
+                if (n + 12 > want.length) {
+                    int cap = Math.max(want.length * 2, n + 64);
+                    s.want = want = Arrays.copyOf(want, cap);
+                    s.wantU = wantU = Arrays.copyOf(wantU, cap);
+                    s.wantV = wantV = Arrays.copyOf(wantV, cap);
+                }
+                if (terrain.claim(c0)) { want[n] = c0; wantU[n] = u; wantV[n] = v; n++; }
+                if (terrain.claim(c0 + 1)) { want[n] = c0 + 1; wantU[n] = u + 1; wantV[n] = v; n++; }
+                if (terrain.claim(c0 + gw)) { want[n] = c0 + gw; wantU[n] = u; wantV[n] = v + 1; n++; }
+                if (terrain.claim(c0 + gw + 1)) { want[n] = c0 + gw + 1; wantU[n] = u + 1; wantV[n] = v + 1; n++; }
+            }
+            if (fx == 0 && u > 0) {
+                int cl = c0 - 1;
+                long lBit = 1L << (cl & 63);
+                if ((cellDone[cl >>> 6] & lBit) == 0) {
+                    cellDone[cl >>> 6] |= lBit;
+                    if (n + 4 > want.length) {
+                        int cap = Math.max(want.length * 2, n + 64);
+                        s.want = want = Arrays.copyOf(want, cap);
+                        s.wantU = wantU = Arrays.copyOf(wantU, cap);
+                        s.wantV = wantV = Arrays.copyOf(wantV, cap);
+                    }
+                    if (terrain.claim(cl)) { want[n] = cl; wantU[n] = u - 1; wantV[n] = v; n++; }
+                    if (terrain.claim(cl + gw)) { want[n] = cl + gw; wantU[n] = u - 1; wantV[n] = v + 1; n++; }
+                }
+            } else if (fx == 3 && u + 2 < gw) {
+                int cr = c0 + 1;
+                long rBit = 1L << (cr & 63);
+                if ((cellDone[cr >>> 6] & rBit) == 0) {
+                    cellDone[cr >>> 6] |= rBit;
+                    if (n + 4 > want.length) {
+                        int cap = Math.max(want.length * 2, n + 64);
+                        s.want = want = Arrays.copyOf(want, cap);
+                        s.wantU = wantU = Arrays.copyOf(wantU, cap);
+                        s.wantV = wantV = Arrays.copyOf(wantV, cap);
+                    }
+                    if (terrain.claim(cr + 1)) { want[n] = cr + 1; wantU[n] = u + 2; wantV[n] = v; n++; }
+                    if (terrain.claim(cr + gw + 1)) { want[n] = cr + gw + 1; wantU[n] = u + 2; wantV[n] = v + 1; n++; }
+                }
+            }
+            if (fz == 0 && v > 0) {
+                int cu = c0 - gw;
+                long uBit = 1L << (cu & 63);
+                if ((cellDone[cu >>> 6] & uBit) == 0) {
+                    cellDone[cu >>> 6] |= uBit;
+                    if (n + 4 > want.length) {
+                        int cap = Math.max(want.length * 2, n + 64);
+                        s.want = want = Arrays.copyOf(want, cap);
+                        s.wantU = wantU = Arrays.copyOf(wantU, cap);
+                        s.wantV = wantV = Arrays.copyOf(wantV, cap);
+                    }
+                    if (terrain.claim(cu)) { want[n] = cu; wantU[n] = u; wantV[n] = v - 1; n++; }
+                    if (terrain.claim(cu + 1)) { want[n] = cu + 1; wantU[n] = u + 1; wantV[n] = v - 1; n++; }
+                }
+            } else if (fz == 3 && v + 2 < gh) {
+                int cd2 = c0 + gw;
+                long dBit = 1L << (cd2 & 63);
+                if ((cellDone[cd2 >>> 6] & dBit) == 0) {
+                    cellDone[cd2 >>> 6] |= dBit;
+                    if (n + 4 > want.length) {
+                        int cap = Math.max(want.length * 2, n + 64);
+                        s.want = want = Arrays.copyOf(want, cap);
+                        s.wantU = wantU = Arrays.copyOf(wantU, cap);
+                        s.wantV = wantV = Arrays.copyOf(wantV, cap);
+                    }
+                    if (terrain.claim(cd2 + gw)) { want[n] = cd2 + gw; wantU[n] = u; wantV[n] = v + 2; n++; }
+                    if (terrain.claim(cd2 + gw + 1)) { want[n] = cd2 + gw + 1; wantU[n] = u + 1; wantV[n] = v + 2; n++; }
                 }
             }
         }
         // Corners already in the terrain's cache are read by the fill itself (a lookup, no field evaluation).
         int u = 0;
-        for (int k = 0; k < n; k++) if (!terrain.cachedCorner(want[k])) want[u++] = want[k];
+        for (int k = 0; k < n; k++) if (!terrain.cachedCornerAt(wantU[k], wantV[k])) {
+            want[u] = want[k]; wantU[u] = wantU[k]; wantV[u] = wantV[k]; u++;
+        }
         if (u < WAVE_MIN) {
             // Too few for other cores: left to the fill, and free for a later wave to hand over.
             for (int k = 0; k < u; k++) terrain.release(want[k]);
             return;
         }
+        final int[] corners = want, cu = wantU, cv = wantV;
         final int count = u;
         HydroParallel.run((count + CORNER_BATCH - 1) / CORNER_BATCH, batch -> {
-            for (int k = batch * CORNER_BATCH, e = Math.min(count, k + CORNER_BATCH); k < e; k++) terrain.fetch(want[k]);
+            for (int k = batch * CORNER_BATCH, e = Math.min(count, k + CORNER_BATCH); k < e; k++)
+                terrain.fetchAt(corners[k], cu[k], cv[k]);
         });
     }
 }

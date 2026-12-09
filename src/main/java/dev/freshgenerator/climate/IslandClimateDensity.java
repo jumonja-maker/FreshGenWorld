@@ -52,6 +52,8 @@ public record IslandClimateDensity(DensityFunction height, DensityFunction tempe
         return new Sampler(model, local.compileSampler(context), local.range(), moist);
     }
     @Override public DensityFunction rewriteChildren(DfRewriteRule rule) {
+        DensityFunction frozen = dev.freshgenerator.hydrology.VanillaDensityCompiler.freezeForExternal(this, rule);
+        if (frozen != null) return frozen;
         return new IslandClimateDensity(rule.rewrite(height), rule.rewrite(temperature), rule.rewrite(moisture), output);
     }
     /** The island value stays inside the bounds of the local field (IslandClimate.apply). */
@@ -91,8 +93,7 @@ public record IslandClimateDensity(DensityFunction height, DensityFunction tempe
         @Override public void sampleVolume(SamplerContext context, DensityBuffer output, DensityVolume volume) {
             local.sampleVolume(context, output, volume);
             for (int a = 0; a < volume.sizeX(); a++) for (int b = 0; b < volume.sizeZ(); b++) {
-                int x = volume.blockX(a), z = volume.blockZ(b);
-                double offset = model.offset(x, z, !moisture);
+                double offset = model.offset(volume.blockX(a), volume.blockZ(b), !moisture);
                 if (offset == 0) continue;
                 for (int y = 0; y < volume.sizeY(); y++) {
                     int i = volume.indexUnchecked(a, y, b);

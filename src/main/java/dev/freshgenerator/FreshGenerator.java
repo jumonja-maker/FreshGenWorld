@@ -11,6 +11,7 @@ public final class FreshGenerator implements ModInitializer {
     @Override public void onInitialize() {
         Registry.register(BuiltInRegistries.MATERIAL_RULE_TYPE,Identifier.parse("freshgenerator:ecotone_surface"),EcotoneSurfaceRule.CODEC);
         Registry.register(BuiltInRegistries.MATERIAL_RULE_TYPE,dev.freshgenerator.landform.LandformSurfaceRule.ID,dev.freshgenerator.landform.LandformSurfaceRule.CODEC);
+        Registry.register(BuiltInRegistries.MATERIAL_RULE_TYPE,dev.freshgenerator.landform.StrataRule.ID,dev.freshgenerator.landform.StrataRule.CODEC);
         Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE,dev.freshgenerator.hydrology.HydrologyDensity.ID,dev.freshgenerator.hydrology.HydrologyDensity.CODEC);
         Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE,dev.freshgenerator.climate.IslandClimateDensity.ID,dev.freshgenerator.climate.IslandClimateDensity.CODEC);
         Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE,dev.freshgenerator.climate.LatticeDensity.ID,dev.freshgenerator.climate.LatticeDensity.CODEC);
@@ -19,6 +20,10 @@ public final class FreshGenerator implements ModInitializer {
         Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE,dev.freshgenerator.landform.LandformDensity.ID,dev.freshgenerator.landform.LandformDensity.CODEC);
         Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE,dev.freshgenerator.landform.CaveRoomDensity.ID,dev.freshgenerator.landform.CaveRoomDensity.CODEC);
         Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE,dev.freshgenerator.landform.CaveHallDensity.ID,dev.freshgenerator.landform.CaveHallDensity.CODEC);
+        Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE,dev.freshgenerator.landform.CoastFormDensity.ID,dev.freshgenerator.landform.CoastFormDensity.CODEC);
+        // The snow line of the world (user request 05.12): the client gets the zone temperature of each chunk's corners.
+        net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry.clientboundPlay().register(dev.freshgenerator.climate.SnowLinePayload.TYPE,
+            dev.freshgenerator.climate.SnowLinePayload.CODEC);
         Registry.register(BuiltInRegistries.FEATURE_TYPE,dev.freshgenerator.hydrology.HydroDecor.ID,dev.freshgenerator.hydrology.HydroDecor.CODEC);
         net.fabricmc.fabric.api.biome.v1.BiomeModifications.addFeature(net.fabricmc.fabric.api.biome.v1.BiomeSelectors.foundInOverworld(),
             net.minecraft.world.level.levelgen.GenerationStep.Decoration.VEGETAL_DECORATION,
@@ -49,8 +54,17 @@ public final class FreshGenerator implements ModInitializer {
         net.fabricmc.fabric.api.biome.v1.BiomeModifications.addFeature(net.fabricmc.fabric.api.biome.v1.BiomeSelectors.foundInOverworld(),
             net.minecraft.world.level.levelgen.GenerationStep.Decoration.UNDERGROUND_DECORATION,
             net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.PLACED_FEATURE,dev.freshgenerator.underground.CaveDecor.ID));
+        // Debris of the land (user request 04.12): talus under cliffs, glacial erratics and moraines, hot springs on dormant
+        // and extinct volcanoes - before the trees and plants, which then keep off the rock.
+        Registry.register(BuiltInRegistries.FEATURE_TYPE,dev.freshgenerator.landform.SurfaceDebris.ID,dev.freshgenerator.landform.SurfaceDebris.CODEC);
+        net.fabricmc.fabric.api.biome.v1.BiomeModifications.addFeature(net.fabricmc.fabric.api.biome.v1.BiomeSelectors.foundInOverworld(),
+            net.minecraft.world.level.levelgen.GenerationStep.Decoration.LOCAL_MODIFICATIONS,
+            net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.PLACED_FEATURE,dev.freshgenerator.landform.SurfaceDebris.ID));
         // Broken generation invariants go to the game log, once each (core Diagnostics; code audit 24.11 K-4).
         dev.freshgenerator.core.Diagnostics.sink=LOG::warn;
+        // Release per-thread Distant Horizons point-lookup memos when a world closes so closed worlds are never retained.
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPED.register(
+            server -> dev.freshgenerator.hydrology.HydroBiomes.clearPointMemos());
         LOG.info("One world; regional biome climate, local habitats, drainage network and native snow authority.");
     }
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger("FreshGenerator");

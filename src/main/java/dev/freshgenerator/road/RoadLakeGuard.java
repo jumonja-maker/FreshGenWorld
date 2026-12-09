@@ -104,6 +104,13 @@ public final class RoadLakeGuard {
                 noise.generatorSettings().value());
         return landforms != null && landforms.nearRift(at.getX(), at.getZ(), margin);
     }
+    /** Whether a native spring at (x, z) would open in the bowl of a crater or on a karst tower (LandformDensity.World.springFree). */
+    public static boolean inFreshWall(WorldGenLevel level, ChunkGenerator generator, BlockPos at) {
+        if (!(generator instanceof NoiseBasedChunkGenerator noise)) return false;
+        var landforms = dev.freshgenerator.landform.LandformDensity.world(level.getLevel().getChunkSource().randomState(),
+                noise.generatorSettings().value());
+        return landforms != null && landforms.springFree(at.getX(), at.getZ());
+    }
 
     /** Whether a native spring at a position of the current world would sit in ice: in or against packed, blue or plain
      * ice (user's world 28.11, seed -7619043456018333048 X5722 Y158 Z-10117: the native spring takes packed ice as rock,

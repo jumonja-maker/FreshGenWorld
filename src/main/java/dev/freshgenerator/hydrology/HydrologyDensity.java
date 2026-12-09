@@ -77,7 +77,17 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
         return new Sampler(field, dry, dry ? dev.freshgenerator.landform.LandformDensity.worldOf(base.compileSampler(context)) : null);
     }
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("FreshGenerator");
+    /** Whether a rewrite rule belongs to an external per-context cache wrapper (Distant Horizons'
+     * RoughSurfaceDensitySampler$DhCacheGraph) whose compiled samplers require a caller-private SamplerContext field
+     * and throw NullPointerException when called from our long-range models' own SamplerContext or worker threads.
+     * Returning {@code this} from {@code rewriteChildren} keeps the already-bound native inputs intact so the caller
+     * shares the world's single clean model (and still caches our output node externally). */
+    public static boolean keepOwnInputs(DfRewriteRule rule) {
+        return VanillaDensityCompiler.isExternalCacheRule(rule);
+    }
     @Override public DensityFunction rewriteChildren(DfRewriteRule rule) {
+        DensityFunction frozen = VanillaDensityCompiler.freezeForExternal(this, rule);
+        if (frozen != null) return frozen;
         return new HydrologyDensity(rule.rewrite(base), rule.rewrite(continents), rule.rewrite(temperature), rule.rewrite(moisture), rule.rewrite(erosion), seaLevel, output);
     }
     @Override public Interval range() {
@@ -111,6 +121,10 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
             return p == null ? 0 : p.drop(x + 0.5, z + 0.5);
         }
         @Override public double karst(int x, int z) { return landforms == null ? -1 : landforms.karst(x, z); }
+        @Override public double formRise(int x, int z) {
+            var f = landforms == null ? null : landforms.coastForms();
+            return f == null ? 0 : f.towerRise(x, z);
+        }
         public double height(int x, int z) { return height.sampleValue(context.get(), x, 0, z); }
         public double continents(int x, int z) { return continents.sampleValue(context.get(), x, 0, z); }
         public double temperature(int x, int z) { return temperature.sampleValue(context.get(), x, 0, z); }

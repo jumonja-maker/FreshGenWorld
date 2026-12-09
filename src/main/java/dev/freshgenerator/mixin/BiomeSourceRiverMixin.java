@@ -33,14 +33,27 @@ abstract class BiomeSourceRiverMixin {
     @WrapOperation(method = "findClosestBiome3d", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/world/level/biome/BiomeSource;createCachingResolver(Lnet/minecraft/world/level/levelgen/RandomState;)Lnet/minecraft/world/level/biome/BiomeResolver;"), require = 1)
     private BiomeResolver freshgenerator$rivers(BiomeSource self, RandomState state, Operation<BiomeResolver> original,
+                                               @Local(argsOnly = true, ordinal = 0) int radius,
                                                @Local(argsOnly = true) Predicate<Holder<Biome>> wanted, @Local(argsOnly = true) BlockPos origin,
                                                @Local(argsOnly = true) net.minecraft.world.level.LevelReader level) {
         BiomeResolver resolver = original.call(self, state);
-        HydroField field = HydrologyDensity.boundField(state);
-        // The noise of the world, for a place to stand in a cave biome (CaveSpot).
+        // The noise of the world, for a place to stand in a cave biome (CaveSpot) and point lookups before the first chunk.
         net.minecraft.world.level.levelgen.NoiseGeneratorSettings settings = level instanceof net.minecraft.server.level.ServerLevel server
                 && server.getChunkSource().getGenerator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noise
                 ? noise.generatorSettings().value() : null;
+        // Single-point biome lookup (e.g. Distant Horizons' DhRoughSurfaceGenerator calling findClosestBiome3d with
+        // radius 1 and an accept-all predicate): answer with the exact stored surface biome without spawning a 2048-block
+        // river prefetch storm or smearing rivers 24 blocks wide.
+        if (radius <= 4 && HydroBiomes.isAnyBiome(self, wanted)) {
+            HydroField field = HydrologyDensity.boundField(state);
+            if (field == null && settings != null) field = HydrologyDensity.field(state, settings);
+            freshgenerator$search.set(null);
+            if (field == null) return resolver;
+            var world = dev.freshgenerator.landform.LandformDensity.boundWorld(state);
+            if (world == null && settings != null) world = dev.freshgenerator.landform.LandformDensity.world(state, settings);
+            return HydroBiomes.pointLookup(resolver, state, self, field, world, settings);
+        }
+        HydroField field = HydrologyDensity.boundField(state);
         BiomeResolver search = field != null ? HydroBiomes.search(resolver, field, self, wanted, origin,
                 dev.freshgenerator.landform.IslandBiomes.of(state, dev.freshgenerator.landform.LandformDensity.boundWorld(state), self, settings),
                 dev.freshgenerator.hydrology.CoastBiomes.of(state, null, self, field),

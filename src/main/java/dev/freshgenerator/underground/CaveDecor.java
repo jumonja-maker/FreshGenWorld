@@ -244,9 +244,24 @@ public record CaveDecor() implements Feature {
         boolean[] a = new boolean[18 * 18];
         if (y < minY || y >= minY + height) { java.util.Arrays.fill(a, true); return a; }
         net.minecraft.world.level.chunk.LevelChunkSection section = chunk.getSection(chunk.getSectionIndex(y));
-        for (int dz = -1; dz <= 16; dz++) for (int dx = -1; dx <= 16; dx++) {
-            BlockState s = dx >= 0 && dx < 16 && dz >= 0 && dz < 16 ? section.getBlockState(dx, y & 15, dz) : level.getBlockState(p.set(x0 + dx, y, z0 + dz));
-            a[(dz + 1) * 18 + dx + 1] = s.isAir();
+        int ly = y & 15;
+        if (section.hasOnlyAir()) {
+            for (int dz = 0; dz < 16; dz++) java.util.Arrays.fill(a, (dz + 1) * 18 + 1, (dz + 1) * 18 + 17, true);
+        } else if (mayAir(section)) {
+            for (int dz = 0; dz < 16; dz++) {
+                int row = (dz + 1) * 18 + 1;
+                for (int dx = 0; dx < 16; dx++) a[row + dx] = section.getBlockState(dx, ly, dz).isAir();
+            }
+        }
+        // Border ring (68 columns from neighbours): always read via level.
+        for (int dx = -1; dx <= 16; dx++) {
+            a[dx + 1] = level.getBlockState(p.set(x0 + dx, y, z0 - 1)).isAir();
+            a[17 * 18 + dx + 1] = level.getBlockState(p.set(x0 + dx, y, z0 + 16)).isAir();
+        }
+        for (int dz = 0; dz < 16; dz++) {
+            int row = (dz + 1) * 18;
+            a[row] = level.getBlockState(p.set(x0 - 1, y, z0 + dz)).isAir();
+            a[row + 17] = level.getBlockState(p.set(x0 + 16, y, z0 + dz)).isAir();
         }
         return a;
     }
@@ -816,8 +831,8 @@ public record CaveDecor() implements Feature {
     static double noise(long seed, int salt, double x, double z, double period) {
         long key = seed * 31 + salt;
         int slot = salt & 63;
-        Noise e = NOISES.getOpaque(slot);
-        if (e == null || e.key != key) { e = new Noise(key, new GradientNoise(GradientNoise.mix(key))); NOISES.setOpaque(slot, e); }
+        Noise e = NOISES.getAcquire(slot);
+        if (e == null || e.key != key) { e = new Noise(key, new GradientNoise(GradientNoise.mix(key))); NOISES.setRelease(slot, e); }
         return e.noise.fractal(x, z, period, 2);
     }
 }

@@ -39,7 +39,7 @@ class KarstCaveTest {
         var before = new TreeMap<>(WorldgenCatalog.compileTerrain(new VanillaAssets()));
         SurfaceOnlyCompiler.apply(before); LandscapeTerrainCompiler.apply(before); LandscapeBiomeCompiler.apply(before);
         LandscapeSurfaceCompiler.apply(before); TerrainRealismCompiler.apply(before); BiomeReliefCompiler.apply(before); ClimateNicheCompiler.apply(before);
-        TerrainRepairCompiler.apply(before); HighlandClimateCompiler.apply(before); SnowMassifCompiler.apply(before); SnowLandsCompiler.apply(before); MountainRangeCompiler.apply(before); DesertCompiler.applyRelief(before); ReliefShapeCompiler.apply(before); OceanFloorCompiler.apply(before); OceanStructureCompiler.apply(before, new VanillaAssets()); VillageStructureCompiler.apply(before, new VanillaAssets()); VolcanicVentCompiler.apply(before); DryLandCompiler.apply(before); LandformCompiler.apply(before); ClimateShapeCompiler.apply(before); DesertCompiler.applyClimate(before); EcotoneBorderCompiler.apply(before); HydrologyCompiler.apply(before); DeepWorldCompiler.apply(before, new VanillaAssets()); UndergroundCompiler.apply(before, new VanillaAssets()); LandBiomeCompiler.apply(before, new VanillaAssets()); DefaultWorldCompiler.apply(before);
+        TerrainRepairCompiler.apply(before); HighlandClimateCompiler.apply(before); SnowMassifCompiler.apply(before); SnowLandsCompiler.apply(before); MountainRangeCompiler.apply(before); DesertCompiler.applyRelief(before); ReliefShapeCompiler.apply(before); OceanFloorCompiler.apply(before); OceanStructureCompiler.apply(before, new VanillaAssets()); VillageStructureCompiler.apply(before, new VanillaAssets()); VolcanicVentCompiler.apply(before); DryLandCompiler.apply(before); LandformCompiler.apply(before); StrataCompiler.apply(before); ClimateShapeCompiler.apply(before); DesertCompiler.applyClimate(before); EcotoneBorderCompiler.apply(before); HydrologyCompiler.apply(before); DeepWorldCompiler.apply(before, new VanillaAssets()); UndergroundCompiler.apply(before, new VanillaAssets()); LandBiomeCompiler.apply(before, new VanillaAssets()); DefaultWorldCompiler.apply(before);
         var changed = new TreeSet<String>();
         before.forEach((k, val) -> { if (!val.equals(pack.get(k))) changed.add(k); });
         // The speleo layer adds the debug labels of the chamber density and of the halls of the cave biomes to the noise
@@ -233,6 +233,8 @@ class KarstCaveTest {
     static Double unsetNoise(String id) {
         if (id.startsWith(K + "speleo/")) return id.endsWith("presence_lower") || id.endsWith("presence_abyss") ? -1.0 : 0.0;
         if (id.contains("/landscape/escarpment/") || id.contains("/landscape/range/") || id.contains("/landscape/desert/")) return 0.0;
+        // The local climate jitter of the altitude cooling (user 05.12): 0 is the plain contour.
+        if (id.endsWith("/landscape/climate/cooling_jitter")) return 0.0;
         return null;
     }
     // Node values within one top-level evaluation are memoised: field-shifted noises read the
@@ -261,6 +263,7 @@ class KarstCaveTest {
             }
             // Layers of 26.11 over the terrain and caves: no landform, dune or great chamber at a test point.
             case "freshgenerator:landforms": return eval(o.get("height"), v);
+            case "freshgenerator:coast_forms": return eval(o.get("height"), v);
             case "freshgenerator:dunes": return 0;
             case "freshgenerator:cave_rooms": return "shell".equals(o.get("output").getAsString()) ? 0 : 2;
             case "freshgenerator:cave_halls": return 2;

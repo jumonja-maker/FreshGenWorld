@@ -7,20 +7,30 @@ package dev.freshgenerator.landform;
 public final class LandformSurfaceScope {
     private LandformSurfaceScope() {}
     private static final ThreadLocal<LandformDensity.World> CURRENT = new ThreadLocal<>();
+    private static final java.util.concurrent.atomic.AtomicInteger CURRENT_ACTIVE = new java.util.concurrent.atomic.AtomicInteger();
 
     public static LandformDensity.World enter(LandformDensity.World world) {
         LandformDensity.World previous = CURRENT.get();
+        if (previous == null && world != null) CURRENT_ACTIVE.incrementAndGet();
+        else if (previous != null && world == null) CURRENT_ACTIVE.decrementAndGet();
         CURRENT.set(world);
         return previous;
     }
 
     public static void exit(LandformDensity.World previous) {
-        if (previous == null) CURRENT.remove();
-        else CURRENT.set(previous);
+        LandformDensity.World cur = CURRENT.get();
+        if (previous == null) {
+            if (cur != null) CURRENT_ACTIVE.decrementAndGet();
+            CURRENT.remove();
+        } else {
+            if (cur == null) CURRENT_ACTIVE.incrementAndGet();
+            CURRENT.set(previous);
+        }
     }
 
     /** Whether the native badlands pillar at (x, z) is left out. */
     public static boolean noPillar(int x, int z) {
+        if (CURRENT_ACTIVE.get() == 0) return false;
         LandformDensity.World world = CURRENT.get();
         return world != null && world.noPillar(x, z);
     }
@@ -54,20 +64,33 @@ public final class LandformSurfaceScope {
         }
     }
     private static final ThreadLocal<Corners> CORNERS = new ThreadLocal<>();
+    private static final java.util.concurrent.atomic.AtomicInteger CORNERS_ACTIVE = new java.util.concurrent.atomic.AtomicInteger();
 
     /** Starts remembering the node heights of a surface pass of this thread (no memo without a model or a context). */
     public static Corners remember(LandformDensity.World world, net.minecraft.world.level.levelgen.densityfunction.SamplerContext context) {
         Corners previous = CORNERS.get();
-        if (world == null || context == null) CORNERS.remove();
-        else CORNERS.set(new Corners(world, context));
+        if (world == null || context == null) {
+            if (previous != null) CORNERS_ACTIVE.decrementAndGet();
+            CORNERS.remove();
+        } else {
+            if (previous == null) CORNERS_ACTIVE.incrementAndGet();
+            CORNERS.set(new Corners(world, context));
+        }
         return previous;
     }
     public static void forget(Corners previous) {
-        if (previous == null) CORNERS.remove();
-        else CORNERS.set(previous);
+        Corners cur = CORNERS.get();
+        if (previous == null) {
+            if (cur != null) CORNERS_ACTIVE.decrementAndGet();
+            CORNERS.remove();
+        } else {
+            if (cur == null) CORNERS_ACTIVE.incrementAndGet();
+            CORNERS.set(previous);
+        }
     }
     /** The memo of the running pass if it belongs to this model and this sampling context, or null. */
     static Corners corners(LandformDensity.World world, net.minecraft.world.level.levelgen.densityfunction.SamplerContext context) {
+        if (CORNERS_ACTIVE.get() == 0) return null;
         Corners c = CORNERS.get();
         return c != null && c.context == context && c.world == world ? c : null;
     }

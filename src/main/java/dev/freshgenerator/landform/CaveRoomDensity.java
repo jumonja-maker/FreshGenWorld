@@ -85,7 +85,8 @@ public record CaveRoomDensity(String output) implements DensityFunction {
             }
             if (found != null) break;
         }
-        if (found == null) return null;
+        // "None" is remembered too (a world without the label: the Nether, the End): the search took the lock and walked the
+        // debug functions for every chunk there (code audit of c3dd6c0b, C-15).
         synchronized (BOUND) { BOUND.put(state, found); }
         return found;
     }
@@ -113,10 +114,10 @@ public record CaveRoomDensity(String output) implements DensityFunction {
         Model(CaveRooms rooms) { this.rooms = rooms; }
         CaveRooms.Room room(int i, int j) {
             int slot = (i & CELL_MASK) | (j & CELL_MASK) << CELL_BITS;
-            Cell c = cells.getOpaque(slot);
+            Cell c = cells.getAcquire(slot);
             if (c != null && c.i == i && c.j == j) return c.room;
             CaveRooms.Room r = rooms.room(i, j);
-            cells.setOpaque(slot, new Cell(i, j, r));
+            cells.setRelease(slot, new Cell(i, j, r));
             return r;
         }
         /** The chamber that can reach column (x, z), or null. */

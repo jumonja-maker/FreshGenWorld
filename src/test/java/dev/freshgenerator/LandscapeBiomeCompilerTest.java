@@ -214,6 +214,12 @@ class LandscapeBiomeCompilerTest {
                 double a = eval(pack, o.get("alpha"), input), first = eval(pack, o.get("first"), input);
                 yield first + a * (eval(pack, o.get("second"), input) - first);
             }
+            // The local climate jitter of the altitude cooling (user 05.12): given, or 0 (the plain contour).
+            case "minecraft:noise" -> {
+                String id = o.get("noise").getAsString();
+                if (!id.endsWith("/landscape/climate/cooling_jitter")) throw new AssertionError("Unexpected unbound native function: " + o);
+                yield input.getOrDefault("noise:" + id, 0.0);
+            }
             default -> throw new AssertionError("Unexpected unbound native function: " + o);
         };
     }

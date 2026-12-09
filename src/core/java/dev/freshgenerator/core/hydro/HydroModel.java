@@ -105,7 +105,7 @@ public final class HydroModel {
     }
 
     Tile tile(long key) {
-        int ti = Math.floorDiv(ni(key), TILE), tj = Math.floorDiv(nj(key), TILE);
+        int ti = ni(key) >> 5, tj = nj(key) >> 5;
         // A direct-mapped table of the tiles read last in front of the map: every node value goes through here, and a
         // map lookup with a boxed key was 2-4% of the samples of a fresh area (bench 29.11). Tiles are never removed
         // from a model (a full model is replaced whole), so a table entry stays the tile of its indices.
@@ -123,7 +123,7 @@ public final class HydroModel {
     /** Map key of a packed (i, j): mixed bijectively. Long.hashCode of a packed pair is i ^ j, so the tiles of a
      * region collide in a few bins (tree bins on the hottest lookup of the model). */
     static long hashed(long key) { key *= 0x9E3779B97F4A7C15L; return key ^ (key >>> 29); }
-    static int idx(long key) { return Math.floorMod(ni(key), TILE) + TILE * Math.floorMod(nj(key), TILE); }
+    static int idx(long key) { return (ni(key) & 31) + ((nj(key) & 31) << 5); }
 
     private static final int[] AVG_X = {0, 12, -12, 0, 0}, AVG_Z = {0, 0, 0, 12, -12};
     /** The samples of a model tile, row by row on free cores (HydroParallel): each node is a pure function of its
@@ -195,7 +195,7 @@ public final class HydroModel {
     boolean ocean(long key) { Tile t = tile(key); int k = idx(key); return t.h[k] < SEA_LEVEL - 0.5 && t.c[k] < OCEAN_CONTINENTS; }
 
     /** Lattice node whose cell contains a block position (cells are centred on the unjittered points). */
-    public static long nodeAt(int x, int z) { return node(Math.floorDiv(x, SPACING), Math.floorDiv(z, SPACING)); }
+    public static long nodeAt(int x, int z) { return node(x >> 5, z >> 5); }
 
     // ---------------------------------------------------------------- routing
 
@@ -223,7 +223,8 @@ public final class HydroModel {
 
     /** Pit reached by steepest descent, or OCEAN_ID. */
     long terminal(long key) {
-        ArrayList<Long> path = null;
+        long[] path = null;
+        int pathLen = 0;
         long cur = key, result;
         while (true) {
             Tile t = tile(cur); int k = idx(cur);
@@ -232,16 +233,17 @@ public final class HydroModel {
             byte r = receiver(cur);
             if (r == OCEAN) { result = OCEAN_ID; t.term[k] = OCEAN_ID; break; }
             if (r == PIT) { result = cur; t.term[k] = cur; break; }
-            if (path == null) path = new ArrayList<>();
-            path.add(cur);
+            if (path == null) path = new long[32];
+            else if (pathLen == path.length) path = Arrays.copyOf(path, path.length << 1);
+            path[pathLen++] = cur;
             cur = nb(cur, r);
-            if (path.size() > 100_000) {
+            if (pathLen > 100_000) {
                 // A flow cycle (code audit 24.11 K-4): never stop the server for it - the water goes to the sea.
                 dev.freshgenerator.core.Diagnostics.broken("hydro-descent", "FreshGenerator drainage: descent from node " + ni(key) + "," + nj(key) + " does not terminate");
                 result = OCEAN_ID; break;
             }
         }
-        if (path != null) for (long p : path) tile(p).term[idx(p)] = result;
+        if (path != null) for (int i = 0; i < pathLen; i++) { long p = path[i]; tile(p).term[idx(p)] = result; }
         return result;
     }
 
@@ -259,52 +261,306 @@ public final class HydroModel {
         boolean contains(long k) { return Arrays.binarySearch(region, k) >= 0; }
         boolean hasPit(long k) { return Arrays.binarySearch(pits, k) >= 0; }
     }
-    private record Entry(double h, long key, long parent) implements Comparable<Entry> {
-        public int compareTo(Entry o) { int c = Double.compare(h, o.h); return c != 0 ? c : Long.compare(key, o.key); }
+    /** Primitive open-addressed set of packed lattice node keys (avoids Long boxing and HashMap TreeNode diagonal collisions
+     * where Long.hashCode = i ^ j). Sentinel: NONE (Long.MIN_VALUE), never a valid packed lattice key. */
+    private static final class LongSet {
+        long[] table;
+        int mask, size, threshold;
+        LongSet(int expected) {
+            int cap = 16;
+            while (cap < expected * 2) cap <<= 1;
+            table = new long[cap];
+            Arrays.fill(table, NONE);
+            mask = cap - 1;
+            threshold = (cap * 3) >>> 2;
+        }
+        private static int slot(long k, int mask) {
+            long h = k * 0x9E3779B97F4A7C15L;
+            return (int) (h ^ (h >>> 32)) & mask;
+        }
+        boolean contains(long k) {
+            int i = slot(k, mask);
+            while (true) {
+                long v = table[i];
+                if (v == k) return true;
+                if (v == NONE) return false;
+                i = (i + 1) & mask;
+            }
+        }
+        boolean add(long k) {
+            if (size >= threshold) rehash();
+            int i = slot(k, mask);
+            while (true) {
+                long v = table[i];
+                if (v == k) return false;
+                if (v == NONE) { table[i] = k; size++; return true; }
+                i = (i + 1) & mask;
+            }
+        }
+        private void rehash() {
+            long[] old = table;
+            int cap = old.length << 1;
+            long[] next = new long[cap];
+            Arrays.fill(next, NONE);
+            int m = cap - 1;
+            for (long k : old) {
+                if (k == NONE) continue;
+                int i = slot(k, m);
+                while (next[i] != NONE) i = (i + 1) & m;
+                next[i] = k;
+            }
+            table = next; mask = m; threshold = (cap * 3) >>> 2;
+        }
+        void clear() {
+            if (size == 0) return;
+            if (table.length > 8192) {
+                table = new long[128];
+                mask = 127;
+                threshold = 96;
+            }
+            Arrays.fill(table, NONE);
+            size = 0;
+        }
+        long[] toSortedArray() {
+            long[] out = new long[size];
+            int n = 0;
+            for (long k : table) if (k != NONE) out[n++] = k;
+            Arrays.sort(out);
+            return out;
+        }
+    }
+
+    /** Primitive open-addressed map of packed lattice node keys to packed parent keys (sentinel: NONE). */
+    static final class LongLongMap {
+        private long[] keys, vals;
+        private int mask, size, threshold;
+        LongLongMap(int expected) {
+            int cap = 16;
+            while (cap < expected * 2) cap <<= 1;
+            keys = new long[cap];
+            vals = new long[cap];
+            Arrays.fill(keys, NONE);
+            mask = cap - 1;
+            threshold = (cap * 3) >>> 2;
+        }
+        private static int slot(long k, int mask) {
+            long h = k * 0x9E3779B97F4A7C15L;
+            return (int) (h ^ (h >>> 32)) & mask;
+        }
+        long get(long k) {
+            int i = slot(k, mask);
+            while (true) {
+                long v = keys[i];
+                if (v == k) return vals[i];
+                if (v == NONE) return NONE;
+                i = (i + 1) & mask;
+            }
+        }
+        void put(long k, long val) {
+            if (size >= threshold) rehash();
+            int i = slot(k, mask);
+            while (true) {
+                long v = keys[i];
+                if (v == k) { vals[i] = val; return; }
+                if (v == NONE) { keys[i] = k; vals[i] = val; size++; return; }
+                i = (i + 1) & mask;
+            }
+        }
+        private void rehash() {
+            long[] ok = keys, ov = vals;
+            int cap = ok.length << 1;
+            long[] nk = new long[cap], nv = new long[cap];
+            Arrays.fill(nk, NONE);
+            int m = cap - 1;
+            for (int j = 0; j < ok.length; j++) {
+                long k = ok[j];
+                if (k == NONE) continue;
+                int i = slot(k, m);
+                while (nk[i] != NONE) i = (i + 1) & m;
+                nk[i] = k; nv[i] = ov[j];
+            }
+            keys = nk; vals = nv; mask = m; threshold = (cap * 3) >>> 2;
+        }
+    }
+
+    /** Primitive binary min-heap matching Entry.compareTo (Double.compare on h, then Long.compare on key). */
+    private static final class FloodHeap {
+        double[] h = new double[64];
+        long[] key = new long[64], parent = new long[64];
+        int size;
+        double topH;
+        long topKey, topParent;
+        private static boolean less(double h1, long k1, double h2, long k2) {
+            int c = Double.compare(h1, h2);
+            return c < 0 || (c == 0 && k1 < k2);
+        }
+        void push(double hv, long kv, long pv) {
+            int i = size++;
+            if (i == h.length) {
+                int cap = h.length << 1;
+                h = Arrays.copyOf(h, cap); key = Arrays.copyOf(key, cap); parent = Arrays.copyOf(parent, cap);
+            }
+            while (i > 0) {
+                int p = (i - 1) >>> 1;
+                if (!less(hv, kv, h[p], key[p])) break;
+                h[i] = h[p]; key[i] = key[p]; parent[i] = parent[p]; i = p;
+            }
+            h[i] = hv; key[i] = kv; parent[i] = pv;
+        }
+        void pop() {
+            topH = h[0]; topKey = key[0]; topParent = parent[0];
+            int n = --size;
+            if (n == 0) return;
+            double hv = h[n]; long kv = key[n], pv = parent[n];
+            int i = 0, half = n >>> 1;
+            while (i < half) {
+                int c = (i << 1) + 1, r = c + 1;
+                if (r < n && less(h[r], key[r], h[c], key[c])) c = r;
+                if (!less(h[c], key[c], hv, kv)) break;
+                h[i] = h[c]; key[i] = key[c]; parent[i] = parent[c]; i = c;
+            }
+            h[i] = hv; key[i] = kv; parent[i] = pv;
+        }
+    }
+
+    /** Reusable scratch buffers for consecutive Priority-Flood merges inside group() (eliminates per-merge LongSet/FloodHeap allocations). */
+    private static final class FloodScratch {
+        final LongSet visited = new LongSet(64);
+        final FloodHeap heap = new FloodHeap();
+        void reset() {
+            visited.clear();
+            heap.size = 0;
+        }
+    }
+
+    /** Primitive sorted union of sorted long[] slices from chain[at..chain.size()) (replaces boxed TreeSet<Long> + streams). */
+    private static long[] mergeSorted(ArrayList<Flood> chain, int at, boolean region) {
+        int total = 0;
+        for (int i = at; i < chain.size(); i++) {
+            Flood m = chain.get(i);
+            total += region ? m.region.length : m.pits.length;
+        }
+        long[] buf = new long[total];
+        int pos = 0;
+        for (int i = at; i < chain.size(); i++) {
+            Flood m = chain.get(i);
+            long[] src = region ? m.region : m.pits;
+            System.arraycopy(src, 0, buf, pos, src.length);
+            pos += src.length;
+        }
+        Arrays.sort(buf);
+        if (total <= 1) return buf;
+        int u = 1;
+        for (int i = 1; i < total; i++) if (buf[i] != buf[u - 1]) buf[u++] = buf[i];
+        return u == total ? buf : Arrays.copyOf(buf, u);
     }
 
     private Flood flood(long[] seeds, long[] pits, double startLevel, boolean recordPath) {
-        HashSet<Long> visited = new HashSet<>();
-        HashMap<Long, Long> parent = recordPath ? new HashMap<>() : null;
-        PriorityQueue<Entry> heap = new PriorityQueue<>();
+        return flood(seeds, pits, startLevel, recordPath, null);
+    }
+    private Flood flood(long[] seeds, long[] pits, double startLevel, boolean recordPath, FloodScratch scratch) {
+        LongSet visited;
+        FloodHeap heap;
+        if (scratch != null) {
+            scratch.reset();
+            visited = scratch.visited;
+            heap = scratch.heap;
+        } else {
+            visited = new LongSet(Math.max(16, seeds.length * 2));
+            heap = new FloodHeap();
+        }
+        LongLongMap parent = recordPath ? new LongLongMap(Math.max(16, seeds.length * 2)) : null;
+        int lastTi = Integer.MIN_VALUE, lastTj = Integer.MIN_VALUE;
+        Tile lastTile = null;
         for (long s : seeds) visited.add(s);
-        for (long s : seeds) for (int d = 0; d < 8; d++) {
-            long m = nb(s, d);
-            if (!visited.contains(m)) heap.add(new Entry(h(m), m, s));
+        for (long s : seeds) {
+            int si = ni(s), sj = nj(s);
+            for (int d = 0; d < 8; d++) {
+                int mi = si + DX[d], mj = sj + DZ[d];
+                long m = node(mi, mj);
+                if (!visited.contains(m)) {
+                    int ti = mi >> 5, tj = mj >> 5;
+                    if (ti != lastTi || tj != lastTj) { lastTile = tile(m); lastTi = ti; lastTj = tj; }
+                    heap.push(lastTile.h[(mi & 31) + ((mj & 31) << 5)], m, s);
+                }
+            }
         }
         double level = startLevel;
         long rim = seeds[0], beyond = NONE;
-        for (long s : seeds) if (h(s) >= h(rim)) rim = s;
-        while (!heap.isEmpty()) {
-            Entry e = heap.poll();
-            if (visited.contains(e.key)) continue;
-            if (ocean(e.key) || e.h < level) { beyond = ocean(e.key) ? OCEAN_ID : e.key; rim = e.parent; break; }
-            visited.add(e.key);
-            if (parent != null) parent.put(e.key, e.parent);
-            if (e.h > level) level = e.h;
-            rim = e.key;
-            if (visited.size() > MAX_FLOOD) { beyond = NONE; break; }
+        double rimH = h(rim);
+        for (long s : seeds) {
+            int ti = ni(s) >> 5, tj = nj(s) >> 5;
+            if (ti != lastTi || tj != lastTj) { lastTile = tile(s); lastTi = ti; lastTj = tj; }
+            double hs = lastTile.h[idx(s)];
+            if (hs >= rimH) { rim = s; rimH = hs; }
+        }
+        while (heap.size > 0) {
+            heap.pop();
+            long ek = heap.topKey;
+            if (visited.contains(ek)) continue;
+            double eh = heap.topH;
+            long ep = heap.topParent;
+            int ei = ni(ek), ej = nj(ek), eti = ei >> 5, etj = ej >> 5;
+            if (eti != lastTi || etj != lastTj) { lastTile = tile(ek); lastTi = eti; lastTj = etj; }
+            int eIdx = (ei & 31) + ((ej & 31) << 5);
+            boolean isOcean = lastTile.h[eIdx] < SEA_LEVEL - 0.5 && lastTile.c[eIdx] < OCEAN_CONTINENTS;
+            if (isOcean || eh < level) { beyond = isOcean ? OCEAN_ID : ek; rim = ep; break; }
+            visited.add(ek);
+            if (parent != null) parent.put(ek, ep);
+            if (eh > level) level = eh;
+            rim = ek;
+            if (visited.size > MAX_FLOOD) { beyond = NONE; break; }
             for (int d = 0; d < 8; d++) {
-                long m = nb(e.key, d);
-                if (!visited.contains(m)) heap.add(new Entry(h(m), m, e.key));
+                int mi = ei + DX[d], mj = ej + DZ[d];
+                long m = node(mi, mj);
+                if (!visited.contains(m)) {
+                    int ti = mi >> 5, tj = mj >> 5;
+                    if (ti != lastTi || tj != lastTj) { lastTile = tile(m); lastTi = ti; lastTj = tj; }
+                    heap.push(lastTile.h[(mi & 31) + ((mj & 31) << 5)], m, ek);
+                }
             }
         }
-        long[] region = visited.stream().mapToLong(Long::longValue).sorted().toArray();
+        long[] region = visited.toSortedArray();
         long[] path = null;
         if (parent != null && beyond != NONE) {
-            ArrayList<Long> chain = new ArrayList<>();
-            for (long c = rim; ; ) { chain.add(c); Long p = parent.get(c); if (p == null) break; c = p; }
-            Collections.reverse(chain);
-            path = chain.stream().mapToLong(Long::longValue).toArray();
+            long[] rev = new long[32];
+            int len = 0;
+            for (long c = rim; ; ) {
+                if (len == rev.length) rev = Arrays.copyOf(rev, rev.length * 2);
+                rev[len++] = c;
+                long p = parent.get(c);
+                if (p == NONE) break;
+                c = p;
+            }
+            path = new long[len];
+            for (int i = 0; i < len; i++) path[i] = rev[len - 1 - i];
         }
         return new Flood(region, pits.clone(), level, rim, beyond, path);
     }
+    private final ConcurrentHashMap<Long, java.util.concurrent.CompletableFuture<Flood>> buildingRaw = new ConcurrentHashMap<>();
     private Flood rawFlood(long pit) {
-        Flood f = raw.get(hashed(pit));
+        long hk = hashed(pit);
+        Flood f = raw.get(hk);
         if (f != null) return f;
-        f = flood(new long[]{pit}, new long[]{pit}, h(pit), true);
-        Flood prior = raw.putIfAbsent(hashed(pit), f);
-        return prior != null ? prior : f;
+        // Deduplicate concurrent raw floods of the same pit without ForkJoinPool helping (strict leaf: flood never asks group/rawFlood).
+        var mine = new java.util.concurrent.CompletableFuture<Flood>();
+        var other = buildingRaw.putIfAbsent(hk, mine);
+        if (other != null) return dev.freshgenerator.core.Waits.await(other);
+        try {
+            f = raw.get(hk);
+            if (f == null) {
+                f = flood(new long[]{pit}, new long[]{pit}, h(pit), true);
+                Flood prior = raw.putIfAbsent(hk, f);
+                if (prior != null) f = prior;
+            }
+            mine.complete(f);
+            return f;
+        } catch (RuntimeException | Error e) {
+            mine.completeExceptionally(e);
+            throw e;
+        } finally {
+            buildingRaw.remove(hk, mine);
+        }
     }
 
     /** Depression around a pit after fill-spill-merge, with its kind and (lazily) its state and water. */
@@ -317,7 +573,7 @@ public final class HydroModel {
         final long deepest;
         /** Breach routing: deepest pit to rim, and (merged depressions) next hops toward the deepest pit. */
         long[] path;
-        HashMap<Long, Long> toward;
+        LongLongMap toward;
         /** A basin whose bottom lies in a sink (rift, active lava crater): its interior drains along toward to the sink. */
         boolean sink;
         /** A ponor's basin (HydroInputs.ponor): it never fills, so its rim is no spill point - the rim drains down its own
@@ -325,6 +581,8 @@ public final class HydroModel {
         boolean ponor;
         /** Highest level at which the basin holds water on the block scale (ignoring channels), or NO_WATER. */
         int preLevel = NO_WATER;
+        /** Aridity and semi-aridity of the depression (its deepest node or its interior, the drier: makeGroup). */
+        double aridShare, semiShare;
         volatile int state = UNDECIDED;
         volatile double area = Double.NaN, flow = Double.NaN;
         volatile int water = NO_WATER - 1;
@@ -366,6 +624,7 @@ public final class HydroModel {
         if (g != null) return g;
         ArrayList<Flood> chain = new ArrayList<>();
         chain.add(rawFlood(pit));
+        FloodScratch scratch = null;
         Group stopAt = null;
         while (chain.size() < 4096) {
             Flood f = chain.get(chain.size() - 1);
@@ -381,16 +640,10 @@ public final class HydroModel {
             for (int i = 0; i < chain.size(); i++) if (chain.get(i).hasPit(q) || chain.get(i).contains(q)) { at = i; break; }
             if (at >= 0) {
                 // Mutual spill (shared saddle): fill the union until the next exit.
-                TreeSet<Long> region = new TreeSet<>(), pits = new TreeSet<>();
                 double level = Double.NEGATIVE_INFINITY;
-                for (int i = at; i < chain.size(); i++) {
-                    Flood m = chain.get(i);
-                    for (long r : m.region) region.add(r);
-                    for (long p : m.pits) pits.add(p);
-                    level = Math.max(level, m.level);
-                }
-                Flood merged = flood(region.stream().mapToLong(Long::longValue).toArray(),
-                        pits.stream().mapToLong(Long::longValue).toArray(), level, false);
+                for (int i = at; i < chain.size(); i++) level = Math.max(level, chain.get(i).level);
+                if (scratch == null) scratch = new FloodScratch();
+                Flood merged = flood(mergeSorted(chain, at, true), mergeSorted(chain, at, false), level, false, scratch);
                 while (chain.size() > at) chain.remove(chain.size() - 1);
                 chain.add(merged);
                 continue;
@@ -409,12 +662,7 @@ public final class HydroModel {
             if (nested) continue; // its pits are registered with the outer depression
             long[] pits = pitsIn(f);
             PitSet id = new PitSet(pits);
-            // No once-guard here: a wait for another thread inside a query tile's build let the waiting game worker take
-            // other chunks' tasks (ForkJoinPool helps while it joins), they waited for tiles in turn, and the workers closed
-            // a ring of waits - the server hung at the world spawn (seed 656023301501852, 01.12). A depression made twice is
-            // the same value; the duplicate is dropped.
-            Group made = byPits.get(id);
-            if (made == null) { made = makeGroup(f, pits); Group prior = byPits.putIfAbsent(id, made); if (prior != null) made = prior; }
+            Group made = makeGroupOnce(id, f, pits);
             for (long p : made.pits) groups.putIfAbsent(hashed(p), made);
         }
         Group result = groups.get(hashed(pit));
@@ -424,11 +672,36 @@ public final class HydroModel {
             Flood f = rawFlood(pit);
             long[] pits = pitsIn(f);
             PitSet id = new PitSet(pits);
-            Group made = byPits.computeIfAbsent(id, k -> makeGroup(f, pits));
+            Group made = makeGroupOnce(id, f, pits);
             groups.putIfAbsent(hashed(pit), made);
             result = groups.get(hashed(pit));
         }
         return result;
+    }
+    private final ConcurrentHashMap<PitSet, java.util.concurrent.CompletableFuture<Group>> buildingGroup = new ConcurrentHashMap<>();
+    /** Deduplicates concurrent makeGroup (including block-scale HydroLakes.preCheck) without ForkJoinPool helping
+     * (core.Waits): makeGroup is a strict leaf of group() (only reads terrain, climate, floods and preCheck, never group). */
+    private Group makeGroupOnce(PitSet id, Flood f, long[] pits) {
+        Group made = byPits.get(id);
+        if (made != null) return made;
+        var mine = new java.util.concurrent.CompletableFuture<Group>();
+        var other = buildingGroup.putIfAbsent(id, mine);
+        if (other != null) return dev.freshgenerator.core.Waits.await(other);
+        try {
+            made = byPits.get(id);
+            if (made == null) {
+                made = makeGroup(f, pits);
+                Group prior = byPits.putIfAbsent(id, made);
+                if (prior != null) made = prior;
+            }
+            mine.complete(made);
+            return made;
+        } catch (RuntimeException | Error e) {
+            mine.completeExceptionally(e);
+            throw e;
+        } finally {
+            buildingGroup.remove(id, mine);
+        }
     }
     /** Whether a flood's pits hold the swallow hole of a ponor that takes its water (HydroInputs.ponor, ponorTakes). */
     private boolean ponorPit(Flood f) {
@@ -625,7 +898,18 @@ public final class HydroModel {
         for (long p : pits) if (h(p) < h(deepest) || (h(p) == h(deepest) && p < deepest)) deepest = p;
         long[] interior = Arrays.stream(f.region).filter(k -> h(k) < f.level).toArray();
         HydroClimate.Params cp = paramsAt(deepest);
-        boolean arid = cp.arid() >= 0.5;
+        // The climate of a depression is that of its floor, not of its deepest node alone: a flood region of 2 x 2.3 km in a
+        // desert (126 pits, 77% of its interior arid) took the humid climate of one pit at its edge, became a lake at Y65 and
+        // drowned every hollow of the desert under it - some 45 ponds a km2 with reeds and grass (audit of c3dd6c0b, W-08,
+        // seed -482910531 X-2500 Z500). The aridity of the interior counts as much as the deepest node's (the drier wins).
+        double aridShare = cp.arid(), semiShare = cp.semiArid();
+        if (interior.length > 1) {
+            double a = 0, s = 0;
+            for (long k : interior) { HydroClimate.Params p = paramsAt(k); a += p.arid(); s += p.semiArid(); }
+            aridShare = Math.max(aridShare, a / interior.length);
+            semiShare = Math.max(semiShare, s / interior.length);
+        }
+        boolean arid = aridShare >= 0.5;
         // A ponor that takes the water of its depression (ponorTakes); the same answer ended the chain of spills at it.
         boolean ponor = pits.length == 1 && inputs.ponor(x(deepest), z(deepest)) && ponorTakes(f);
         int kind, pre = NO_WATER;
@@ -652,7 +936,7 @@ public final class HydroModel {
         // A semi-arid hollow holds water only when deep: savannas took hollows shallower than the temperate land (3 against
         // 4 blocks) and a hot seed counted 44 lakes per 100 km2 of land, the density of a glacial lake district (audit
         // 01.12) - seasonal pans there, permanent lakes only in deep basins with a river.
-        else if (f.level - h(deepest) < cp.lakeDepth() + SEMI_ARID_DEPTH * cp.semiArid()) kind = Group.BREACH;
+        else if (f.level - h(deepest) < cp.lakeDepth() + SEMI_ARID_DEPTH * semiShare) kind = Group.BREACH;
         else {
             // Does the hollow hold water on the block scale? A lattice pit between sub-lattice outlets does not:
             // the water passes through as a river instead of ending in a lake without water.
@@ -667,6 +951,7 @@ public final class HydroModel {
         }
         Group g = new Group(f, interior, pits, kind, deepest);
         g.preLevel = pre;
+        g.aridShare = aridShare; g.semiShare = semiShare;
         if (kind == Group.BREACH) route(g, false);
         // A basin whose bottom lies in a sink: its water runs on to the sink (river into the rift) instead of ending at
         // the first node below the basin level (audit 29.11: a river of seed 31337 ended on flat forest at X-4600
@@ -681,25 +966,34 @@ public final class HydroModel {
     /** Breach routing: a Priority-Flood from the deepest pit over the depression gives every node a next hop toward
      * it; the river climbs from the pit along the reverse chain from the rim (and carves through). */
     private void route(Group g, boolean always) {
-        HashSet<Long> region = new HashSet<>();
+        LongSet region = new LongSet(Math.max(16, g.flood.region.length));
         for (long k : g.flood.region) region.add(k);
-        HashMap<Long, Long> parent = new HashMap<>();
-        PriorityQueue<Entry> heap = new PriorityQueue<>();
-        heap.add(new Entry(h(g.deepest), g.deepest, NONE));
-        HashSet<Long> seen = new HashSet<>();
-        while (!heap.isEmpty()) {
-            Entry e = heap.poll();
-            if (!seen.add(e.key)) continue;
-            if (e.parent != NONE) parent.put(e.key, e.parent);
+        LongLongMap parent = new LongLongMap(Math.max(16, g.flood.region.length));
+        FloodHeap heap = new FloodHeap();
+        heap.push(h(g.deepest), g.deepest, NONE);
+        LongSet seen = new LongSet(Math.max(16, g.flood.region.length));
+        while (heap.size > 0) {
+            heap.pop();
+            long ek = heap.topKey;
+            if (!seen.add(ek)) continue;
+            if (heap.topParent != NONE) parent.put(ek, heap.topParent);
             for (int d = 0; d < 8; d++) {
-                long m = nb(e.key, d);
-                if (region.contains(m) && !seen.contains(m)) heap.add(new Entry(h(m), m, e.key));
+                long m = nb(ek, d);
+                if (region.contains(m) && !seen.contains(m)) heap.push(h(m), m, ek);
             }
         }
-        ArrayList<Long> chain = new ArrayList<>();
-        for (long c = g.flood.rim; ; ) { chain.add(c); Long p = parent.get(c); if (p == null) break; c = p; }
-        Collections.reverse(chain);
-        g.path = chain.stream().mapToLong(Long::longValue).toArray();
+        long[] rev = new long[32];
+        int len = 0;
+        for (long c = g.flood.rim; ; ) {
+            if (len == rev.length) rev = Arrays.copyOf(rev, rev.length * 2);
+            rev[len++] = c;
+            long p = parent.get(c);
+            if (p == NONE) break;
+            c = p;
+        }
+        long[] path = new long[len];
+        for (int i = 0; i < len; i++) path[i] = rev[len - 1 - i];
+        g.path = path;
         if (always || g.pits.length > 1) g.toward = parent;
     }
 
@@ -727,8 +1021,8 @@ public final class HydroModel {
                     if (g.isInterior(key)) {
                         // Sink basin: on along the flood tree to the sink, inside the basin only (no cycle through the rim).
                         if (g.sink && g.toward != null && !inputs.sink(x(key), z(key))) {
-                            Long next = g.toward.get(key);
-                            if (next != null && g.isInterior(next)) return next;
+                            long next = g.toward.get(key);
+                            if (next != NONE && g.isInterior(next)) return next;
                         }
                         return BASIN_FLAG;
                     }
@@ -737,7 +1031,7 @@ public final class HydroModel {
                 case Group.BREACH -> {
                     int i = g.pathIndex(key);
                     if (i >= 0) return i + 1 < g.path.length ? g.path[i + 1] : g.flood.beyond;
-                    if (g.toward != null && g.flood.contains(key)) { Long next = g.toward.get(key); if (next != null) return next; }
+                    if (g.toward != null && g.flood.contains(key)) { long next = g.toward.get(key); if (next != NONE) return next; }
                 }
                 default -> { }
             }
@@ -900,16 +1194,17 @@ public final class HydroModel {
         HydroClimate.Params cp = paramsAt(g.deepest);
         // Continuous lake rules: the inflow a basin needs to hold a through-flow lake grows with aridity (3.0 in
         // deserts, 1.5 in savannas, 0 in humid land); below it, arid and semi-arid basins dry up and humid ones keep a pond.
-        double need = 3.0 * cp.arid() + 1.5 * cp.semiArid();
+        double arid = Math.max(cp.arid(), g.aridShare), semi = Math.max(cp.semiArid(), g.semiShare);
+        double need = 3.0 * arid + 1.5 * semi;
         int state;
         // A water body needs a level proven watertight on the block scale before any river reads its state:
         // without one the basin is dry (no lake without water that still feeds a river).
         if (g.flood.beyond == NONE || g.preLevel == NO_WATER) state = Group.DRY;
         else if (flow >= need) state = Group.LAKE;
         // Below that inflow an arid or semi-arid basin dries up between the rains (a pan); a humid one keeps a pond.
-        else state = cp.arid() >= 0.5 || cp.semiArid() >= 0.5 ? Group.DRY : Group.POND;
+        else state = arid >= 0.5 || semi >= 0.5 ? Group.DRY : Group.POND;
         g.pan = state == Group.DRY && g.kind == Group.BASIN && g.preLevel != NO_WATER && g.flood.beyond != NONE
-                && (cp.arid() >= 0.5 || cp.semiArid() >= 0.5);
+                && (arid >= 0.5 || semi >= 0.5);
         g.area = area;
         g.state = state;
         g.flow = flow; // published last: computed() reads flow
@@ -1064,9 +1359,35 @@ public final class HydroModel {
         if (inputs.sink((int) x, (int) z)) return new double[]{x, z};
         long md = mainDonor(key), dn = down(key);
         if (dn == OCEAN_ID || dn == BASIN_FLAG) { byte r = receiver(key); dn = r >= 0 && r < 8 ? nb(key, r) : NONE; }
-        if (md == NONE || dn == NONE) return new double[]{x, z};
-        return new double[]{(x(md) + 2 * x + x(dn)) / 4, (z(md) + 2 * z + z(dn)) / 4};
+        if (md == NONE || dn == NONE) return offForms(x, z, x, z);
+        return offForms((x(md) + 2 * x + x(dn)) / 4, (z(md) + 2 * z + z(dn)) / 4, x, z);
     }
+    /** A path point on a karst tower (HydroInputs.formRise) moves off it: to the node itself if that is clear, else to
+     * the nearest clear point on rings round it (every reach through the node then bends round the tower instead of
+     * cutting a slot through it - seed 8675309 X-908 Z11948, a node 2 blocks from the axis of a tower 60 high). */
+    private double[] offForms(double px, double pz, double x, double z) {
+        if (formFree(px, pz, PATH_MARGIN)) return new double[]{px, pz};
+        if (formFree(x, z, PATH_MARGIN)) return new double[]{x, z};
+        for (int r = PATH_RING; r <= PATH_OFF_MAX; r += PATH_RING) {
+            int k = Math.max(8, (int) Math.ceil(2 * Math.PI * r / PATH_RING));
+            for (int i = 0; i < k; i++) {
+                double a = 2 * Math.PI * i / k, qx = px + r * Math.cos(a), qz = pz + r * Math.sin(a);
+                if (formFree(qx, qz, PATH_MARGIN)) return new double[]{qx, qz};
+            }
+        }
+        return new double[]{px, pz};
+    }
+    /** No form at (x, z) nor at the four points margin blocks away along the axes. */
+    private boolean formFree(double x, double z, double margin) {
+        if (inputs.formRise((int) Math.floor(x), (int) Math.floor(z)) > 0.5) return false;
+        if (margin <= 0) return true;
+        return inputs.formRise((int) Math.floor(x + margin), (int) Math.floor(z)) <= 0.5
+                && inputs.formRise((int) Math.floor(x - margin), (int) Math.floor(z)) <= 0.5
+                && inputs.formRise((int) Math.floor(x), (int) Math.floor(z + margin)) <= 0.5
+                && inputs.formRise((int) Math.floor(x), (int) Math.floor(z - margin)) <= 0.5;
+    }
+    static final int PATH_RING = 3, PATH_OFF_MAX = 45;
+    static final double PATH_MARGIN = 6;
 
     /** Wet channel donors of a node other than the given one (siblings at a confluence). */
     long[] wetSiblings(long key, long except) {

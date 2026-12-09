@@ -9,6 +9,7 @@ import dev.freshgenerator.core.hydro.HydroClimate;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.core.hydro.HydroModel;
 import dev.freshgenerator.hydrology.HydrologyDensity;
+import dev.freshgenerator.hydrology.VanillaDensityCompiler;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Interval;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
@@ -16,6 +17,8 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.densityfunction.*;
 import net.minecraft.world.level.levelgen.densityfunction.op.SliceFunction;
 
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -44,20 +47,22 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
     /** Debug label of the hall density in the noise settings (SpeleoCaveCompiler.HALL_LABEL). */
     public static final String LABEL = "FG cave halls";
 
-    private static final Map<CompileContext, Model> MODELS = new WeakHashMap<>();
+    private static final Map<CompileContext, Map<List<DensityFunction>, Model>> MODELS = new WeakHashMap<>();
 
     @Override public DensitySampler compileSampler(CompileContext context) {
+        List<DensityFunction> key = List.of(terrain, upper, main, landforms, temperature, moisture, erosion, upperTube, mainTube);
         Model model;
         synchronized (MODELS) {
-            model = MODELS.get(context);
-            if (model == null && !MODELS.containsKey(context)) {
+            Map<List<DensityFunction>, Model> byInputs = MODELS.computeIfAbsent(context, c -> new HashMap<>());
+            model = byInputs.get(key);
+            if (model == null && !byInputs.containsKey(key)) {
                 HydroField field = fieldOf(terrain.compileSampler(context));
                 LandformDensity.World world = LandformDensity.worldOf(landforms.compileSampler(context));
                 model = field == null ? null : new Model(new CaveHalls(context.createRandom(ID).nextLong()), field,
                         upper.compileSampler(context), main.compileSampler(context), world,
                         temperature.compileSampler(context), moisture.compileSampler(context), erosion.compileSampler(context),
                         upperTube.compileSampler(context), mainTube.compileSampler(context));
-                MODELS.put(context, model);
+                byInputs.put(key, model);
             }
         }
         return new Sampler(model);
@@ -106,6 +111,8 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
     }
 
     @Override public DensityFunction rewriteChildren(DfRewriteRule rule) {
+        DensityFunction frozen = VanillaDensityCompiler.freezeForExternal(this, rule);
+        if (frozen != null) return frozen;
         return new CaveHallDensity(rule.rewrite(terrain), rule.rewrite(upper), rule.rewrite(main), rule.rewrite(landforms),
                 rule.rewrite(temperature), rule.rewrite(moisture), rule.rewrite(erosion), rule.rewrite(upperTube), rule.rewrite(mainTube));
     }
@@ -144,10 +151,10 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
         }
         CaveHalls.Hall hall(int i, int j) {
             int slot = (i & CELL_MASK) | (j & CELL_MASK) << CELL_BITS;
-            Cell c = cells.getOpaque(slot);
+            Cell c = cells.getAcquire(slot);
             if (c != null && c.i == i && c.j == j) return c.hall;
             CaveHalls.Hall h = halls.hall(i, j, this);
-            cells.setOpaque(slot, new Cell(i, j, h));
+            cells.setRelease(slot, new Cell(i, j, h));
             return h;
         }
         /** The hall whose box, widened by margin blocks, holds column (x, z) - the nearest by its centre - or null. */

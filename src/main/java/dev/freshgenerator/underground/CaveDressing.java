@@ -69,6 +69,8 @@ final class CaveDressing {
         Place at = new Place();
         at.seed = seed;
         at.mouths = mouths(level, field, x0, z0, surface, ground, p);
+        at.hasMouths = false;
+        for (int mv : at.mouths) if (mv != Integer.MIN_VALUE) { at.hasMouths = true; break; }
         // Sections without air hold nothing to dress: passed over whole.
         int bottom = chunk.getMinY(), sections = chunk.getSectionsCount();
         boolean[] airy = new boolean[sections];
@@ -104,6 +106,7 @@ final class CaveDressing {
     private static final class Place {
         long seed;
         int[] mouths;
+        boolean hasMouths;
         boolean arid, cold, warmHumid, tropical, humid, karst, rooted;
         double wet, dripBase;
         int surface, ground;
@@ -135,7 +138,7 @@ final class CaveDressing {
         boolean roof = ctx.rock(x, y + 1, z), floor = ctx.rock(x, y - 1, z);
         double u = CaveDecor.unit(seed ^ 0xD3E55L, x, y, z);
         // 1. Speleothems from the roof (and a stalagmite under them).
-        if (roof && !lit && depth >= DRIP_DEPTH && at.dripBase > 0 && natural(up)) {
+        if (roof && !lit && depth >= DRIP_DEPTH && at.dripBase > 0 && ctx.isNatural(up)) {
             double cluster = smooth(-0.15, 0.3, CaveDecor.noise(seed, 51, x + 0.6 * y, z - 0.6 * y, 18));
             if (u < at.dripBase * cluster && !ctx.nearArtificial(x, y, z)) { speleothems(ctx, seed, x, y, z, up); return; }
         }
@@ -159,9 +162,9 @@ final class CaveDressing {
         // moss by the cave lakes.
         // Nothing by the blocks of a structure (the fences of a mineshaft kept their old connections beside new blocks:
         // audit 30.11, seed 2718281828).
-        if (floor && natural(down)) {
+        if (floor && ctx.isNatural(down)) {
             if (lit) { if (!ctx.nearArtificial(x, y, z)) mouthFloor(ctx, seed, x, y, z, down, at.arid, at.cold, at.humid); return; }
-            int slide = slide(at.mouths, x - x0, y - 1, z - z0);
+            int slide = at.hasMouths ? slide(at.mouths, x - x0, y - 1, z - z0) : -1;
             if (slide >= 0 && !ctx.nearArtificial(x, y, z) && slideFloor(ctx, seed, x, y, z, down, slide, at.arid, at.cold)) return;
             if (at.humid && u < 0.55 && shore(ctx, x, y, z)) {
                 if ((down.is(BlockTags.BASE_STONE_OVERWORLD) || down.is(Blocks.DIRT) || down.is(Blocks.GRAVEL)) && !ctx.nearArtificial(x, y, z)) {
@@ -403,14 +406,18 @@ final class CaveDressing {
 
     /** The blocks of the chunk being dressed (and of its neighbours, read through the region where a rule looks across). */
     private static final class Ctx {
-        final WorldGenLevel level; final ChunkAccess chunk; final int x0, z0; final BlockPos.MutableBlockPos p;
+        final WorldGenLevel level; final ChunkAccess chunk; final LevelChunkSection[] sections; final int x0, z0, minY, maxY; final BlockPos.MutableBlockPos p;
+        final java.util.IdentityHashMap<Block, Boolean> artCache = new java.util.IdentityHashMap<>(32);
+        final java.util.IdentityHashMap<Block, Boolean> natCache = new java.util.IdentityHashMap<>(32);
         Ctx(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos p) {
-            this.level = level; this.chunk = chunk; this.x0 = x0; this.z0 = z0; this.p = p;
+            this.level = level; this.chunk = chunk; this.sections = chunk.getSections();
+            this.x0 = x0; this.z0 = z0; this.minY = chunk.getMinY(); this.maxY = minY + chunk.getHeight(); this.p = p;
         }
-        boolean inside(int x, int z) { int dx = x - x0, dz = z - z0; return dx >= 0 && dx < 16 && dz >= 0 && dz < 16; }
+        boolean inside(int x, int z) { int dx = x - x0, dz = z - z0; return (dx | dz) >= 0 && dx < 16 && dz < 16; }
         BlockState get(int x, int y, int z) {
-            if (y < chunk.getMinY() || y >= chunk.getMinY() + chunk.getHeight()) return Blocks.AIR.defaultBlockState();
-            if (inside(x, z)) { LevelChunkSection s = chunk.getSection(chunk.getSectionIndex(y)); return s.getBlockState(x - x0, y & 15, z - z0); }
+            if (y < minY || y >= maxY) return Blocks.AIR.defaultBlockState();
+            int dx = x - x0, dz = z - z0;
+            if ((dx | dz) >= 0 && dx < 16 && dz < 16) return sections[(y - minY) >> 4].getBlockState(dx, y & 15, dz);
             return level.getBlockState(p.set(x, y, z));
         }
         /** Rock (neither air, fluid nor replaceable). Across the border only the cobwebs ask (walls): read there directly -
@@ -421,9 +428,27 @@ final class CaveDressing {
         int airDown(int x, int y, int z, int max) { int n = 0; while (n < max && get(x, y - n, z).isAir()) n++; return n; }
         int airUp(int x, int y, int z, int max) { int n = 0; while (n < max && get(x, y + n, z).isAir()) n++; return n; }
         int walls(int x, int y, int z) { int n = 0; for (Direction d : Direction.Plane.HORIZONTAL) if (rock(x + d.getStepX(), y, z + d.getStepZ())) n++; return n; }
+        boolean isNatural(BlockState s) {
+            if (s.isAir()) return false;
+            Block b = s.getBlock();
+            Boolean cached = natCache.get(b);
+            if (cached != null) return cached;
+            boolean v = natural(s);
+            natCache.put(b, v);
+            return v;
+        }
+        boolean isArtificial(BlockState s) {
+            if (s.isAir()) return false;
+            Block b = s.getBlock();
+            Boolean cached = artCache.get(b);
+            if (cached != null) return cached;
+            boolean v = artificial(s);
+            artCache.put(b, v);
+            return v;
+        }
         boolean nearArtificial(int x, int y, int z) {
             for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
-                if (artificial(get(x + dx, y + dy, z + dz))) return true;
+                if (isArtificial(get(x + dx, y + dy, z + dz))) return true;
             return false;
         }
     }

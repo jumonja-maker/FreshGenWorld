@@ -15,6 +15,15 @@ public final class LandscapeBiomeCompiler {
     public static final String ENABLED_LABEL = "FG landscape climate";
     public static final String ENABLED_FUNCTION = CLIMATE + "enabled";
     public static final double COOLING_START = 96, COOLING_END = 272, MAX_COOLING = 0.42;
+    /** The height the altitude cooling reads moves by COOLING_JITTER blocks per unit of a noise of COOLING_OCTAVES octaves
+     * (COOLING_OCTAVE: 64 blocks; at 128 blocks a planar flank only shifted its straight line; a second octave of 32 blocks
+     * scattered single cells of the neighbouring belt - 596 enclosed specks in a 4 km window of seed -583920117 against 465
+     * with one, audit of d1251369 item 8): local climate - cold hollows, warm slopes. Without it every switch of the
+     * cooled temperature (the temperate and cold columns of the mountain belts: cherry grove, steppe, conifer belt, meadow)
+     * ran along one contour, and on the planar flanks between the straight valleys of a range the contours are straight
+     * lines broken into teeth at each valley (user 05.12, seed -583920117 X110 Z-470). */
+    public static final double COOLING_JITTER = 18;
+    public static final int COOLING_OCTAVE = -6, COOLING_OCTAVES = 1;
     public static final double MAX_CONTINENTAL_DRYING = 0.08;
     public static final double MAX_TERRAIN_WETTING = 0.08, MAX_RIDGE_DRYING = 0.02;
     public static final Set<String> REPLACED = Set.of(SETTINGS, path(PREFIX + "temperature"),
@@ -74,8 +83,13 @@ public final class LandscapeBiomeCompiler {
         JsonElement upper = add(-0.20, mul(1.30, smooth(61, 75, PREFIX + "coherent/height")));
         put(staged, "surface_continents", cache(sub(PREFIX + "continents",
                 mul(coastal, max(sub(PREFIX + "continents", upper), 0)))));
+        String jitter = CLIMATE + "cooling_jitter";
+        if (staged.putIfAbsent(VanillaAssets.path("noise", jitter), object("base_octave", COOLING_OCTAVE, "octave_count", COOLING_OCTAVES, "base_amplitude", 1.0)) != null)
+            throw new IllegalStateException("Landscape climate noise already exists: " + jitter);
+        put(staged, "cooling_height", cache(add(PREFIX + "coherent/height", mul(COOLING_JITTER,
+                object("type", "minecraft:noise", "noise", jitter, "xz_scale", 1.0, "y_scale", 0.0)))));
         put(staged, "altitude_cooling", cache(mul(MAX_COOLING,
-                smooth(COOLING_START, COOLING_END, PREFIX + "coherent/height"))));
+                smooth(COOLING_START, COOLING_END, ref("cooling_height")))));
         put(staged, "surface_temperature", cache(clamp(sub(ref("zone_temperature"), ref("altitude_cooling")))));
 
         // Existing snowline and forest ecology already account for elevation.
