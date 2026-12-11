@@ -39,11 +39,11 @@ class TechnicalUpdateContractTest {
             for(var e:Collections.list(zip.entries()))if(e.getName().startsWith("data/")&&e.getName().endsWith(".json")){
                 assertNotNull(p.get(e.getName()),e.getName());
                 try(var in=zip.getInputStream(e)){
-                    assertEquals(JsonParser.parseString(new String(in.readAllBytes(),StandardCharsets.UTF_8)),
-                        JsonParser.parseString(ResourceJson.encode(p.get(e.getName()))),e.getName());
+                    assertEquals(Vanilla264Compatibility.normalizePublished263(e.getName(),JsonParser.parseString(new String(in.readAllBytes(),StandardCharsets.UTF_8))),
+                        Vanilla264Compatibility.normalizeCurrent264(e.getName(),JsonParser.parseString(ResourceJson.encode(p.get(e.getName())))),e.getName());
                 }count++;
             }
-        }assertEquals(344,count);assertEquals(count,p.size());
+        }assertEquals(344,count);assertEquals(count+4*Vanilla264Compatibility.EXTRA_FILES_PER_PRESET,p.size());
     }
     @Test void rejectedCacheDoesNotRemainInProductionSources()throws Exception {
         assertFalse(Files.exists(Path.of("src/core/java/dev/freshgenerator/core/ColumnFloatCache.java")));

@@ -18,7 +18,7 @@ public final class VanillaAssets {
     public boolean exists(String path) { return resource(path) != null; }
     public JsonElement read(String path) throws IOException {
         URL url = resource(path);
-        if (url == null) throw new FileNotFoundException("Missing Minecraft 26.3 data: " + path);
+        if (url == null) throw new FileNotFoundException("Missing Minecraft 26.4 data: " + path);
         try (InputStream in = url.openStream()) {
             byte[] bytes = in.readAllBytes();
             try { fingerprints.put(path, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))); }

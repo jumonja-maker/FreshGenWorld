@@ -15,15 +15,16 @@ class CaveAccessContractTest {
   var p=WorldgenCatalog.compileBeforeBiomeRegions(new VanillaAssets());Set<String> changed=new TreeSet<>();int unchanged=0;
   try(var z=new ZipFile("dist/FreshGenerator-Fabric-26.3-0.3.0-alpha.1.jar")){
    for(var e:Collections.list(z.entries()))if(e.getName().startsWith("data/")&&e.getName().endsWith(".json")){
-    assertNotNull(p.get(e.getName()),e.getName());var now=JsonParser.parseString(ResourceJson.encode(p.get(e.getName())));
-    if(!read(z,e.getName()).equals(now))changed.add(e.getName());else unchanged++;
+    assertNotNull(p.get(e.getName()),e.getName());var now=Vanilla264Compatibility.normalizeCurrent264(e.getName(),JsonParser.parseString(ResourceJson.encode(p.get(e.getName()))));
+    if(!Vanilla264Compatibility.normalizePublished263(e.getName(),read(z,e.getName())).equals(now))changed.add(e.getName());else unchanged++;
    }
-   assertEquals(CaveAccessCompiler.REPLACED,changed);assertEquals(332,unchanged);assertEquals(340,p.size());
+   assertEquals(CaveAccessCompiler.REPLACED,changed);assertEquals(332,unchanged);assertEquals(340+4*Vanilla264Compatibility.EXTRA_FILES_PER_PRESET,p.size());
    assertEquals(read(z,CaveAccessCompiler.WEIGHT),JsonParser.parseString(ResourceJson.encode(p.get(CoherentSurfaceCompiler.ROOT+"cave_access/original_weight.json"))));
    var settings=p.get(CaveAccessCompiler.SETTINGS_PATH).deepCopy().getAsJsonObject();var debug=settings.getAsJsonArray("debug_functions");
    assertEquals(CaveAccessModel.ROOF_LABEL,debug.remove(debug.size()-1).getAsJsonObject().get("label").getAsString());
    assertEquals(CaveAccessModel.HEIGHT_LABEL,debug.remove(debug.size()-1).getAsJsonObject().get("label").getAsString());
-   assertEquals(read(z,CaveAccessCompiler.SETTINGS_PATH),JsonParser.parseString(ResourceJson.encode(settings)));
+   assertEquals(Vanilla264Compatibility.normalizePublished263(CaveAccessCompiler.SETTINGS_PATH,read(z,CaveAccessCompiler.SETTINGS_PATH)),
+           Vanilla264Compatibility.normalizeCurrent264(CaveAccessCompiler.SETTINGS_PATH,JsonParser.parseString(ResourceJson.encode(settings))));
   }
  }
  @Test void noNativeCarverBiomeFeatureOrStructureDefinitionIsOverridden()throws Exception{

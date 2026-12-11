@@ -59,11 +59,13 @@ public final class HydroIce {
         if (field == null) return;
         snowOffIce(level, origin);
         HydroField.Column c = COLUMN.get(), n = NEIGHBOUR.get();
+        var snow = dev.freshgenerator.climate.SnowCover.of(level.getLevel());
+        var landforms = dev.freshgenerator.landform.LandformDensity.world(state, noise.generatorSettings().value());
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
         int ox = origin.getX() & ~15, oz = origin.getZ() & ~15;
         for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) {
             int x = ox + i, z = oz + j, top = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z) - 1;
-            freezeUnderCanopy(level, generator, field, c, p, x, top, z);
+            freezeUnderCanopy(level, generator, field, snow, c, p, x, top, z);
             p.set(x, top, z);
             if (level.getBlockState(p).is(Blocks.ICE)) { iceStep(level, field, c, n, p, x, top, z); continue; }
             int open = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
@@ -73,12 +75,11 @@ public final class HydroIce {
                 p.set(x, top, z);
             }
             // Flowing water is a fluid of its own (FLOWING_WATER): isSame, not is(WATER).
-            if (!(level.getBlockState(p).getBlock() instanceof LiquidBlock) || !level.getFluidState(p).getType().isSame(Fluids.WATER) || level.getFluidState(p).isSource()) continue;
+            if (!(level.getBlockState(p).getBlock() instanceof LiquidBlock) || !level.getFluidState(p).is(Fluids.WATER) || level.getFluidState(p).isSource()) continue;
             field.column(x, z, c);
             int self = c.effectiveWater();
             if (self == HydroModel.NO_WATER) {
                 // The waterfall a river pours down the wall of a rift (HydroAquifer): its column is dry in the model.
-                var landforms = dev.freshgenerator.landform.LandformDensity.world(state, noise.generatorSettings().value());
                 if (landforms == null || !landforms.nearRift(x, z, 8)) continue;
                 self = (int) Math.ceil(c.terrain) - 2;
             }
@@ -94,11 +95,11 @@ public final class HydroIce {
             boolean frozen = level.getBlockState(lip).is(Blocks.ICE);
             if (!frozen && level.getFluidState(lip).is(Fluids.WATER) && level.getFluidState(lip).isSource())
                 frozen = shouldFreeze(level, generator, lip, dev.freshgenerator.climate.SnowCover.shouldFreeze(
-                        dev.freshgenerator.climate.SnowCover.of(level.getLevel()), level, lip, false, level.getBiome(lip.above()).value().shouldFreeze(level, lip, false)));
+                        snow, level, lip, false, level.getBiome(lip.above()).value().shouldFreeze(level, lip, false)));
             if (!frozen) continue;
             for (int y = top; y > self; y--) {
                 p.setY(y);
-                if (!(level.getBlockState(p).getBlock() instanceof LiquidBlock) || !level.getFluidState(p).getType().isSame(Fluids.WATER) || level.getFluidState(p).isSource()) break;
+                if (!(level.getBlockState(p).getBlock() instanceof LiquidBlock) || !level.getFluidState(p).is(Fluids.WATER) || level.getFluidState(p).isSource()) break;
                 // Packed ice: plain ice melts beside a light and left a column of water sources (code audit 26.11 KO-06).
                 level.setBlock(p, Blocks.PACKED_ICE.defaultBlockState(), 2);
             }
@@ -120,7 +121,7 @@ public final class HydroIce {
             var below = level.getBlockState(p);
             if (!below.is(Blocks.ICE) && !below.is(Blocks.PACKED_ICE) && !below.is(Blocks.BLUE_ICE)) continue;
             p.setY(top);
-            level.setBlock(p, Blocks.AIR.defaultBlockState(), 2);
+            if (level.ensureCanWrite(p)) level.setBlock(p, Blocks.AIR.defaultBlockState(), 2);
         }
     }
     static final int SNOW_RING = 8;
@@ -150,7 +151,8 @@ public final class HydroIce {
      * them stayed liquid in a frozen creek; it ran out over the ice downstream (45 blocks in 20 s; 95 and 48 blocks at
      * two such places on the earlier build). Water of the drainage network under leaves freezes by the same rule as
      * open water: the native temperature test of the biome over it (HydroIce.shouldFreeze for lakes decided whole). */
-    private static void freezeUnderCanopy(WorldGenLevel level, ChunkGenerator generator, HydroField field, HydroField.Column c,
+    private static void freezeUnderCanopy(WorldGenLevel level, ChunkGenerator generator, HydroField field,
+                                          dev.freshgenerator.climate.SnowCover.ServerField snow, HydroField.Column c,
                                           BlockPos.MutableBlockPos p, int x, int top, int z) {
         int open = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
         if (open >= top) return;
@@ -159,7 +161,7 @@ public final class HydroIce {
         field.column(x, z, c);
         if (!c.wet() || c.water != open) return;
         BlockPos water = p.immutable();
-        boolean vanilla = dev.freshgenerator.climate.SnowCover.shouldFreeze(dev.freshgenerator.climate.SnowCover.of(level.getLevel()), level, water, false,
+        boolean vanilla = dev.freshgenerator.climate.SnowCover.shouldFreeze(snow, level, water, false,
                 level.getBiome(water.above()).value().shouldFreeze(level, water, false));
         if (shouldFreeze(level, generator, water, vanilla)) level.setBlock(water, Blocks.ICE.defaultBlockState(), 2);
     }
@@ -229,12 +231,15 @@ public final class HydroIce {
     /** One thread at the normal priority: a generation thread that needs a tile it is building waits for it
      * (HydroField.buildOnce), and at the lowest priority it starved behind the generation threads of a busy machine while
      * they waited (an inversion of priorities, code review 01.12). */
-    private static final java.util.concurrent.ExecutorService PREPARE = java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+    private static final java.util.concurrent.ThreadPoolExecutor PREPARE = new java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.LinkedBlockingQueue<>(), runnable -> {
         Thread t = new Thread(runnable, "FreshGenerator drainage (in game)");
         t.setDaemon(true);
         t.setPriority(Thread.NORM_PRIORITY);
         return t;
     });
+    /** Drops queued background drainage tasks when a world stops so closed fields are not retained. */
+    public static void clearOnStop() { PREPARE.getQueue().clear(); PENDING.clear(); }
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("FreshGenerator");
 
     /** Majority of the snow line over the lake surface (SnowCover, user request 05.12; deterministic: mask-ordered
@@ -255,7 +260,7 @@ public final class HydroIce {
         // every cache node of the climate graph, so each sample recomputed the landscape height once per reference -
         // 17-36 s per lake on the serial decoration queue (Chunk Atlas profile: 41% of it). Same biomes (2267 samples,
         // seed 42), 2-3 ms per lake.
-        BiomeResolver biomes = generator.getBiomeSource().createCachingResolver(state);
+        net.minecraft.world.level.biome.NoiseBiomeResolver biomes = generator.getBiomeSource().createCachingResolver(state);
         dev.freshgenerator.landform.IslandBiomes islands = null;
         CoastBiomes coast = null;
         dev.freshgenerator.landform.LandformDensity.World landforms = null;

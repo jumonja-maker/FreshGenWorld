@@ -2,13 +2,13 @@ package dev.freshgenerator.mixin;
 
 import dev.freshgenerator.underground.CaveBiomes;
 import net.minecraft.core.Holder;
-import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.HolderGetter;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
@@ -32,14 +32,14 @@ import java.util.function.Predicate;
  * ask the same. Surface structures read the surface, where the layer keeps the source's biome. */
 @Mixin(Structure.GenerationContext.class)
 abstract class StructureCaveBiomeMixin {
-    @Shadow @Final @Mutable private BiomeResolver biomeResolver;
+    @Shadow @Final @Mutable private NoiseBiomeResolver noiseBiomeResolver;
 
-    @Inject(method = "<init>(Lnet/minecraft/core/RegistryAccess;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/world/level/biome/BiomeSource;Lnet/minecraft/world/level/biome/Climate$Sampler;Lnet/minecraft/world/level/biome/BiomeResolver;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Lnet/minecraft/world/level/levelgen/WorldgenRandom;JLnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/LevelHeightAccessor;Ljava/util/function/Predicate;)V",
+    @Inject(method = "<init>(Lnet/minecraft/core/HolderGetter$Provider;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/world/level/biome/BiomeSource;Lnet/minecraft/world/level/biome/Climate$Sampler;Lnet/minecraft/world/level/biome/NoiseBiomeResolver;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Lnet/minecraft/world/level/levelgen/WorldgenRandom;JLnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/LevelHeightAccessor;Ljava/util/function/Predicate;)V",
             at = @At("RETURN"), require = 1)
-    private void freshgenerator$caveBiomes(RegistryAccess access, ChunkGenerator generator, BiomeSource source, Climate.Sampler sampler,
-                                           BiomeResolver resolver, RandomState state, StructureTemplateManager templates, WorldgenRandom random,
+    private void freshgenerator$caveBiomes(HolderGetter.Provider access, ChunkGenerator generator, BiomeSource source, Climate.Sampler sampler,
+                                           NoiseBiomeResolver resolver, RandomState state, StructureTemplateManager templates, WorldgenRandom random,
                                            long seed, ChunkPos pos, LevelHeightAccessor height, Predicate<Holder<Biome>> valid, CallbackInfo ci) {
-        BiomeResolver caves = CaveBiomes.structureResolver(resolver, generator, source, state);
-        if (caves != null) biomeResolver = caves;
+        NoiseBiomeResolver caves = CaveBiomes.structureResolver(resolver, generator, source, state);
+        if (caves != null) noiseBiomeResolver = caves;
     }
 }

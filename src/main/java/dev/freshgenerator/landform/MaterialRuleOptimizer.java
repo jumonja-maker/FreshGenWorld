@@ -42,7 +42,10 @@ public final class MaterialRuleOptimizer {
     private static final int[] NO_BAND = new int[0];
 
     private record BandKey(DensityFunction fn, int minY, int maxY) { }
-    private static final Map<RandomState, Map<BandKey, int[]>> Y_BANDS = new WeakHashMap<>();
+    private static final Map<RandomState, java.util.concurrent.ConcurrentHashMap<BandKey, int[]>> Y_BANDS = new WeakHashMap<>();
+    private record LastBands(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<java.util.concurrent.ConcurrentHashMap<BandKey, int[]>> bands) { }
+    private static volatile LastBands lastBands;
+    public static void clearLast() { lastBands = null; }
 
     private MaterialRuleOptimizer() { }
 
@@ -114,8 +117,6 @@ public final class MaterialRuleOptimizer {
      * {@link #NEVER_RULE} so {@link #compileSequence} drops it completely. Returns {@code null} to fall back to vanilla
      * when debug flags are active or the density function has no Y-only range gate. */
     public static RuleEvaluator compileOreVein(OreVeinRule rule, MaterialRuleContext c) {
-        if (SharedConstants.DEBUG_DISABLE_ORE_VEINS) return NEVER_RULE;
-        if (SharedConstants.DEBUG_ORE_VEINS) return null;
         if (!((Object) c instanceof MaterialRuleContextExtAccessor ext) || !((Object) c instanceof MaterialRuleContextAccessor acc)) return null;
         DensityVolume fullVol = ext.freshgenerator$expectedVolume();
         if (fullVol == null || fullVol.stepBlockX() != 1 || fullVol.stepBlockY() != 1 || fullVol.stepBlockZ() != 1) return null;
@@ -133,16 +134,20 @@ public final class MaterialRuleOptimizer {
                 fullVol.minBlockX(), subLo, fullVol.minBlockZ());
         DensitySamplerSet samplers = ext.freshgenerator$densitySamplers();
         DensitySampler.Bound densitySampler = samplers.get(rule.density());
-        DensityBuffer densityBuf = DensityBuffer.createUnpooled(subVol.size());
-        densitySampler.sampleVolume(densityBuf, subVol);
-        boolean anyPositive = false;
-        for (int i = 0, sz = subVol.size(); i < sz; i++) {
-            if (densityBuf.get(i) > 0.0f) { anyPositive = true; break; }
+        int sz = subVol.size();
+        DensityBuffer densityBuf;
+        try (var probe = densitySampler.sampleVolume(subVol)) {
+            boolean anyPositive = false;
+            for (int i = 0; i < sz; i++) {
+                if (probe.get(i) > 0.0f) { anyPositive = true; break; }
+            }
+            if (!anyPositive) return NEVER_RULE;
+            densityBuf = DensityBuffer.createUnpooled(sz);
+            for (int i = 0; i < sz; i++) densityBuf.set(i, probe.get(i));
         }
-        if (!anyPositive) return NEVER_RULE;
         // Chunk actually has an ore vein: sample richness on the same thin sub-volume (hits toggle cache!).
         DensitySampler.Bound richnessSampler = samplers.get(rule.richness());
-        DensityBuffer richnessBuf = DensityBuffer.createUnpooled(subVol.size());
+        DensityBuffer richnessBuf = DensityBuffer.createUnpooled(sz);
         richnessSampler.sampleVolume(richnessBuf, subVol);
         MaterialRules.DensityGetter gap = c.getDensitiesInChunk(rule.fillerGap(), false);
         PositionalRandomFactory randomFactory = c.getOrCreateRandomFactory(ORE_RANDOM_ID);
@@ -180,18 +185,20 @@ public final class MaterialRuleOptimizer {
 
     private static int[] activeYBand(RandomState state, DensityFunction fn, int minY, int maxY) {
         BandKey key = new BandKey(fn, minY, maxY);
-        synchronized (Y_BANDS) {
-            Map<BandKey, int[]> byKey = Y_BANDS.get(state);
-            if (byKey != null) {
-                int[] hit = byKey.get(key);
-                if (hit != null) return hit;
+        java.util.concurrent.ConcurrentHashMap<BandKey, int[]> byKey = null;
+        LastBands l = lastBands;
+        if (l != null && l.state.get() == state) byKey = l.bands.get();
+        if (byKey == null) {
+            synchronized (Y_BANDS) {
+                byKey = Y_BANDS.computeIfAbsent(state, k -> new java.util.concurrent.ConcurrentHashMap<>());
             }
+            lastBands = new LastBands(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(byKey));
         }
+        int[] hit = byKey.get(key);
+        if (hit != null) return hit;
         int[] res = computeActiveYBand(state, fn, minY, maxY);
-        synchronized (Y_BANDS) {
-            Y_BANDS.computeIfAbsent(state, k -> new java.util.HashMap<>()).put(key, res);
-        }
-        return res;
+        int[] prior = byKey.putIfAbsent(key, res);
+        return prior != null ? prior : res;
     }
 
     private static int[] computeActiveYBand(RandomState state, DensityFunction fn, int minY, int maxY) {

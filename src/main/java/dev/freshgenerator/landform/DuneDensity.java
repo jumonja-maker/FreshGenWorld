@@ -45,10 +45,12 @@ public record DuneDensity(DensityFunction amplitude, double spacing) implements 
     @Override public int domainAxes() { return AXIS_X | AXIS_Z; }
     @Override public MapCodec<DuneDensity> codec() { return CODEC; }
 
-    static final class Sampler implements DensitySampler {
+    public static final class Sampler implements DensitySampler {
         private final DensitySampler amplitude;
         private final DuneField field;
         Sampler(DensitySampler amplitude, DuneField field) { this.amplitude = amplitude; this.field = field; }
+        public DensitySampler amplitude() { return amplitude; }
+        public DuneField field() { return field; }
         @Override public float sampleValue(SamplerContext context, int x, int y, int z) {
             float a = amplitude.sampleValue(context, x, y, z);
             return a > 0 ? (float) (a * field.height(x, z)) : 0f;

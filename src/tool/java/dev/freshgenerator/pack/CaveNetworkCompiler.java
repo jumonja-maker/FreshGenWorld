@@ -43,14 +43,20 @@ public final class CaveNetworkCompiler {
         put(out,"native_passages",min(P+"caves/entrances",add(P+"caves/spaghetti_2d",P+"caves/spaghetti_roughness_function")));
         addNoise(out,"link_a");addNoise(out,"link_b");
         put(out,"links",sub(max(abs(noise(N+"link_a",1,1.25)),abs(noise(N+"link_b",1,1.25))),.16));
-        put(out,"body",object("type","minecraft:interpolated","cell_size_xz",4,"cell_size_y",4,
+        put(out,"body",object("type","minecraft:upscale",
+            "x",object("cell_size",4,"mode","interpolate_linear"),
+            "y",object("cell_size",4,"mode","interpolate_linear"),
+            "z",object("cell_size",4,"mode","interpolate_linear"),
             "input",min(N+"chambers",min(N+"native_passages",N+"links"))));
         // A persistent narrow mountain access footprint. At Y0 the same two noise
         // fields occur in the deeper width-.16 links, so every width-.11 access
         // column joins that network there. Matching four-block interpolation is
         // essential to this inclusion. A second 3D noise tube could close above
         // the deep roof and strand the apparent entrance in a sealed pocket.
-        put(out,"access_footprint",object("type","minecraft:interpolated","cell_size_xz",4,"cell_size_y",4,
+        put(out,"access_footprint",object("type","minecraft:upscale",
+            "x",object("cell_size",4,"mode","interpolate_linear"),
+            "y",object("cell_size",4,"mode","interpolate_linear"),
+            "z",object("cell_size",4,"mode","interpolate_linear"),
             "input",sub(max(abs(noise(N+"link_a",1,0)),abs(noise(N+"link_b",1,0))),.11)));
         put(out,"access_body",max(N+"access_footprint",sub(.5,N+"entrance_gate")));
         put(out,"access_limit",max(mul(.125,sub("minecraft:y",N+"ceiling")),mul(.125,sub(-4,"minecraft:y"))));

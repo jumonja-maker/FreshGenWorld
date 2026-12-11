@@ -3,7 +3,7 @@ package dev.freshgenerator.mixin;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.hydrology.HydrologyDensity;
 import dev.freshgenerator.road.RoadNetwork;
-import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.HolderGetter;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.StructureManager;
@@ -16,7 +16,8 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import java.util.concurrent.CompletableFuture;
 
 /** The roads that may cover a chunk are planned ahead when the chunk gets its structure starts (RoadNetwork.ahead, code
  * audit 01.12 V-3: they were planned by its decoration, a synchronous stage). Only in a world whose road network exists
@@ -24,8 +25,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(ChunkGenerator.class)
 abstract class RoadAheadMixin {
     @Inject(method = "createStructures", at = @At("TAIL"))
-    private void freshgenerator$planRoadsAhead(RegistryAccess registries, ChunkGeneratorStructureState structures, StructureManager manager,
-                                               ChunkAccess chunk, StructureTemplateManager templates, ResourceKey<Level> level, CallbackInfo ci) {
+    private void freshgenerator$planRoadsAhead(HolderGetter.Provider registries, ChunkGeneratorStructureState structures, StructureManager manager,
+                                               ChunkAccess chunk, StructureTemplateManager templates, ResourceKey<Level> level,
+                                               CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         if (!((Object) this instanceof NoiseBasedChunkGenerator noise) || !manager.shouldGenerateStructures()) return;
         RandomState state = structures.randomState();
         RoadNetwork roads = RoadNetwork.existing(state);

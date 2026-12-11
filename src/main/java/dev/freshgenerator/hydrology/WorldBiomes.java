@@ -2,7 +2,7 @@ package dev.freshgenerator.hydrology;
 
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeResolver;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -20,7 +20,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 public final class WorldBiomes {
     private WorldBiomes() { }
 
-    public static BiomeResolver fallback(BiomeSource source, RandomState state, ChunkGenerator generator, BiomeResolver uncached) {
+    public static NoiseBiomeResolver fallback(BiomeSource source, RandomState state, ChunkGenerator generator, NoiseBiomeResolver uncached) {
         if (!(generator instanceof NoiseBasedChunkGenerator noise)) return uncached;
         dev.freshgenerator.core.hydro.HydroField field = HydrologyDensity.field(state, noise.generatorSettings().value());
         if (field == null) return uncached;
@@ -32,10 +32,10 @@ public final class WorldBiomes {
         // One spare resolver is reused by the next lookup (code audit 26.11 OpenAI FG094-04: a new caching resolver and
         // wrapper per lookup, even for the same position). A lookup takes it, so no two threads share its caching
         // context; a second thread meanwhile makes its own. No thread-local: it dies with this level's fallback.
-        return new BiomeResolver() {
-            private final java.util.concurrent.atomic.AtomicReference<BiomeResolver> spare = new java.util.concurrent.atomic.AtomicReference<>();
+        return new NoiseBiomeResolver() {
+            private final java.util.concurrent.atomic.AtomicReference<NoiseBiomeResolver> spare = new java.util.concurrent.atomic.AtomicReference<>();
             @Override public Holder<Biome> getNoiseBiome(int qx, int qy, int qz) {
-                BiomeResolver r = spare.getAndSet(null);
+                NoiseBiomeResolver r = spare.getAndSet(null);
                 if (r == null) r = HydroBiomes.wrapReady(source.createCachingResolver(state), field, rivers, maxQy,
                         dev.freshgenerator.landform.IslandBiomes.forFallback(state, settings, source), CoastBiomes.of(state, settings, source, field, true),
                         dev.freshgenerator.underground.CaveBiomes.of(state, settings, source, field, true));

@@ -27,7 +27,7 @@ final class NaturalWorldVerifier {
         if(!(level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator generator))throw new AssertionError("Wrong generator");
         if(!generator.generatorSettings().unwrapKey().orElseThrow().toString().contains(expected))throw new AssertionError("Preset fallback");
         var settings=generator.generatorSettings().value();
-        RandomState state=RandomState.create(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),settings);
+        RandomState state=RandomState.createForTesting(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),settings);
         String prefix=expected+"/",oldPrefix=expected.replace("_v2","_v1")+"/";
         var delta=function(server,prefix+"height_delta");
         var program=NaturalTerrainProgram.compile(prefix,expected.contains("highlands")?TerrainProfile.HIGHLANDS:TerrainProfile.BALANCED);
@@ -91,7 +91,7 @@ final class NaturalWorldVerifier {
         StringBuilder csv=new StringBuilder("x,z,base_surface_y\n");
         for(int i=0;i<17;i++)for(int j=0;j<17;j++) {
             int x=bx+(i-8)*16,z=bz+(j-8)*16;
-            int h=generator.getBaseHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,level,state);
+            int h=generator.getFirstFreeHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,level,state);
             if(h < -64 || h>320)throw new AssertionError("Height outside dimension: "+h);
             heights[i][j]=h;distinct.add(h);min=Math.min(min,h);max=Math.max(max,h);
             csv.append(x).append(',').append(z).append(',').append(h).append('\n');
@@ -107,8 +107,8 @@ final class NaturalWorldVerifier {
             previous=null;
             for(int j=-8;j<=8;j++) {
                 int x=bx+i*128,z=bz+j*128;
-                int h=generator.getBaseHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,level,state);
-                String biome=level.getUncachedNoiseBiome(Math.floorDiv(x,4),Math.floorDiv(h,4),Math.floorDiv(z,4)).unwrapKey().orElseThrow().toString();
+                int h=generator.getFirstFreeHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,level,state);
+                String biome=level.getUncachedBiome(x,h,z).unwrapKey().orElseThrow().toString();
                 biomes.add(biome);
                 if(previous!=null&&!previous.equals(biome)) {
                     if(boundaryPairs==0) {

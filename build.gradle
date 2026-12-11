@@ -1,7 +1,7 @@
-plugins { id 'net.fabricmc.fabric-loom' version '1.19.4' }
+plugins { id 'net.fabricmc.fabric-loom' version '1.19.7' }
 group = project.group
 version = project.version
-base { archivesName = 'FreshGenerator-Fabric-26.3' }
+base { archivesName = 'FreshGenerator-Fabric-26.4' }
 repositories { mavenCentral() }
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"

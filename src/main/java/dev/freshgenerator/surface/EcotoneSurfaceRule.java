@@ -212,6 +212,9 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
   * surface pass, one thread). Only memoizes 2-D field values and ground nodes of that chunk. */
  static final class Column {
   private static final java.util.Map<MaterialRuleContext,java.util.Map<java.util.List<Object>,Column>> CONTEXTS=new java.util.WeakHashMap<>();
+  /** Per-thread 1-slot weak cache of the active chunk's MaterialRuleContext map (eliminates synchronized(CONTEXTS)
+   * contention across C2ME worker threads compiling dozens of EcotoneSurfaceRule copies per chunk). */
+  private static final ThreadLocal<Object[]> LAST_CTX=new ThreadLocal<>();
   int x=Integer.MIN_VALUE,z=Integer.MIN_VALUE;float elevation,climate,eroded,wetness;double slope,relief;EcotoneModel.Fields fields;
   DensityFunction reliefFor;
   /** Whether the temperature, erosion, moisture, slope and relief of this column have been read (each on first use). */
@@ -224,8 +227,21 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
   final long[] nodeKey=new long[64];
   final double[] nodeVal=new double[64];
   {java.util.Arrays.fill(nodeKey,Long.MIN_VALUE);}
+  @SuppressWarnings("unchecked")
   static Column of(MaterialRuleContext c,java.util.List<Object> key){
-   synchronized(CONTEXTS){return CONTEXTS.computeIfAbsent(c,k->new java.util.HashMap<>()).computeIfAbsent(key,k->new Column());}
+   Object[] slot=LAST_CTX.get();
+   if(slot!=null&&((java.lang.ref.WeakReference<?>)slot[0]).get()==c){
+    java.util.Map<java.util.List<Object>,Column> byKey=(java.util.Map<java.util.List<Object>,Column>)slot[1];
+    return byKey.computeIfAbsent(key,k->new Column());
+   }
+   java.util.Map<java.util.List<Object>,Column> byKey;
+   Column col;
+   synchronized(CONTEXTS){
+    byKey=CONTEXTS.computeIfAbsent(c,k->new java.util.HashMap<>());
+    col=byKey.computeIfAbsent(key,k->new Column());
+   }
+   LAST_CTX.set(new Object[]{new java.lang.ref.WeakReference<>(c),byKey});
+   return col;
   }
  }
  private static float finite(float value,String field){

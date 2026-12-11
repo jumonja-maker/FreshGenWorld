@@ -35,8 +35,11 @@ public final class CoherentSurfaceCompiler {
         // C1 soft ceiling approaching 304, not a flat cut at a fixed mountain altitude.
         put(out, "limited_height", cache(max(-48.0, add(min(ref("raw_height"), 256.0),
                 mul(48.0, div(ref("height_excess"), add(48.0, ref("height_excess"))))))));
-        put(out, "height", cache(object("type", "minecraft:interpolated", "cell_size_xz", 32,
-                "cell_size_y", 1, "input", ref("limited_height"))));
+        put(out, "height", cache(object("type", "minecraft:upscale",
+                "x", object("cell_size", 32, "mode", "interpolate_linear"),
+                "y", object("cell_size", 1, "mode", "interpolate_linear"),
+                "z", object("cell_size", 32, "mode", "interpolate_linear"),
+                "input", ref("limited_height"))));
         put(out, "depth_blocks", sub(ref("height"), "minecraft:y"));
         put(out, "surface_density", object("type", "minecraft:squeeze", "input", mul(ref("depth_blocks"), 0.08)));
         // Surface openings in lowlands remain; elevated slopes gain a continuous roof.

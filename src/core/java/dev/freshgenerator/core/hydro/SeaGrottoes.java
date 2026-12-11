@@ -125,8 +125,15 @@ public final class SeaGrottoes {
         int slot = (i & CELL_MASK) | (j & CELL_MASK) << CELL_BITS;
         CellEntry e = cells.getAcquire(slot);
         if (e != null && e.i == i && e.j == j) return e.value == NONE ? null : (Grotto) e.value;
-        if (cellMap.size() > 16384) cellMap.clear();
-        Object o = cellMap.computeIfAbsent(mix(i, j, 0), k -> { Grotto g = build(i, j); return g == null ? NONE : g; });
+        long key = mix(i, j, 0);
+        Object o = cellMap.get(key);
+        if (o == null) {
+            if (cellMap.size() > 16384) cellMap.clear();
+            Grotto g = build(i, j);
+            Object next = g == null ? NONE : g;
+            Object prior = cellMap.putIfAbsent(key, next);
+            o = prior != null ? prior : next;
+        }
         cells.setRelease(slot, new CellEntry(i, j, o));
         return o == NONE ? null : (Grotto) o;
     }
@@ -136,8 +143,15 @@ public final class SeaGrottoes {
         int slot = (i & CELL_MASK) | (j & CELL_MASK) << CELL_BITS;
         CellEntry e = mouths.getAcquire(slot);
         if (e != null && e.i == i && e.j == j) return e.value == NONE ? null : (double[]) e.value;
-        if (mouthMap.size() > 16384) mouthMap.clear();
-        Object o = mouthMap.computeIfAbsent(mix(i, j, 1), k -> { double[] m = findMouth(i, j); return m == null ? NONE : m; });
+        long key = mix(i, j, 1);
+        Object o = mouthMap.get(key);
+        if (o == null) {
+            if (mouthMap.size() > 16384) mouthMap.clear();
+            double[] m = findMouth(i, j);
+            Object next = m == null ? NONE : m;
+            Object prior = mouthMap.putIfAbsent(key, next);
+            o = prior != null ? prior : next;
+        }
         mouths.setRelease(slot, new CellEntry(i, j, o));
         return o == NONE ? null : (double[]) o;
     }
@@ -229,7 +243,7 @@ public final class SeaGrottoes {
         return new Grotto(bmx, bmz, bdx, bdz, planned, width, height, bend, open, length);
     }
     static final double SPACING = 48;
-    private static Long mix(int i, int j, int salt) {
+    private static long mix(int i, int j, int salt) {
         long v = ((long) i << 32) | (j & 0xffffffffL);
         v = (v ^ (v >>> 30)) * 0xBF58476D1CE4E5B9L; v = (v ^ (v >>> 27)) * 0x94D049BB133111EBL; v ^= v >>> 31;
         return v * 31 + salt;

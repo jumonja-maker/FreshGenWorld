@@ -72,7 +72,10 @@ public final class HydroOutlet {
         }
         best = Math.sqrt(best);
         double half = r.w0 / 2;
-        if (Double.isInfinite(best) || best <= half + 2) return null;
+        // Skip only when the river head already overlaps the lake shore (best <= 1.0): skipping at best <= half + 2
+        // left a 1-block dry levee sill between lake water and river water where water cannot pass in Minecraft
+        // (iter51, seed 941827364519 X-313 Z-1738: W130 | .130 | W129 at best = 1.29).
+        if (Double.isInfinite(best) || best <= 1.0) return null;
         double sx = qx + 0.5, sz = qz + 0.5, len = Math.hypot(ex - sx, ez - sz);
         // Quadratic curve shore -> river start whose end tangent is the river's own direction (no kink at the
         // junction): the control point lies on the river's backward tangent. The curve bends naturally unless the

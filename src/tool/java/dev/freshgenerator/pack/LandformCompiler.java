@@ -51,7 +51,10 @@ public final class LandformCompiler {
         JsonObject regional = sub(obj("type", "freshgenerator:lattice", "spacing", 32, "interpolation", "cubic", "input", L + "pre_landform"), e + "level");
         JsonObject gentle = mul(HUMID_DROP, spline(regional, new double[][]{{-SMOOTH_HALF, 0, 0}, {SMOOTH_HALF, 1, 0}}));
         JsonObject profile = add(gentle, mul(e + "arid", sub(sharp, gentle)));
-        JsonObject raised = add(L + "pre_landform", mul(e + "mask", mul(e + "drop", profile)));
+        // Taper escarpment uplift smoothly off high alpine summits (iter53 A-1): leaves all Y88..210 cliff bands and
+        // plateaus untouched while keeping h + 30*fade strictly monotonic (min slope +0.54) and strictly below Y312.
+        staged.put(path(e + "top_fade"), cache(spline(L + "pre_landform", new double[][]{{ESCARP_FADE_LOW, 1, 0}, {ESCARP_FADE_OUT, 0, 0}})));
+        JsonObject raised = add(L + "pre_landform", mul(e + "mask", mul(e + "drop", mul(profile, e + "top_fade"))));
         staged.put(path(e + "height"), cache(range(e + "mask", 1.0e-4, 2.0, raised, L + "pre_landform")));
         JsonObject landforms = new JsonObject();
         landforms.addProperty("type", "freshgenerator:landforms");
@@ -126,6 +129,9 @@ public final class LandformCompiler {
     public static final double TALUS = 0.35;
     /** Half of the regional height band of the smooth rise in humid country, and its share of the drop. */
     public static final double SMOOTH_HALF = 20, HUMID_DROP = 0.6;
+    /** High-altitude taper for escarpment uplift (iter53 A-1): full escarpments through Y175, monotone taper to zero by
+     * Y265 (min d(h + 30*fade)/dh = +0.50) so alpine summits >= Y265 suffer zero negative slope or ceiling push. */
+    public static final double ESCARP_FADE_LOW = 175.0, ESCARP_FADE_OUT = 265.0;
     /** Aridity: zone temperature ARID_T0 -> ARID_T1 times dryness of the biome moisture ARID_M0 -> ARID_M1. */
     public static final double ARID_T0 = 0.15, ARID_T1 = 0.35, ARID_M0 = -0.25, ARID_M1 = 0.05;
     private static final Gson G = new Gson();

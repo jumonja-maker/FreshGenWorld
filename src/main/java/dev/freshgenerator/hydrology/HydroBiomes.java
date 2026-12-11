@@ -6,7 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeResolver;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
 import net.minecraft.world.level.biome.BiomeSource;
 
 /** River biomes from real channels: rivers of 5+ blocks get river, or frozen_river where the surrounding biome is
@@ -66,7 +66,7 @@ public final class HydroBiomes {
         boolean matches(net.minecraft.world.level.levelgen.RandomState s, BiomeSource b, HydroField f) {
             return state.get() == s && source.get() == b && field == f;
         }
-        Holder<Biome> at(BiomeResolver original, int qx, int qy, int qz) {
+        Holder<Biome> at(NoiseBiomeResolver original, int qx, int qy, int qz) {
             int bx = (qx << 2) + 2, bz = (qz << 2) + 2;
             if (readable(field, bx, bz)) {
                 field.column(bx, bz, column);
@@ -80,12 +80,12 @@ public final class HydroBiomes {
     private static final java.util.concurrent.ConcurrentHashMap<Thread, PointMemo> POINT_MEMOS = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Drops cached per-thread point-lookup memos when a server stops so closed worlds are never retained. */
-    public static void clearPointMemos() { POINT_MEMOS.clear(); }
+    public static void clearPointMemos() { POINT_MEMOS.clear(); lastRivers = null; }
 
     /** Fast stored-biome resolver for a point query ({@code findClosestBiome3d} with tiny radius and accept-all
      * predicate). Thread-safe via per-thread weakly-bound memo cleared on server stop; returns {@code original} when the
      * source has no river. */
-    public static BiomeResolver pointLookup(BiomeResolver original, net.minecraft.world.level.levelgen.RandomState state,
+    public static NoiseBiomeResolver pointLookup(NoiseBiomeResolver original, net.minecraft.world.level.levelgen.RandomState state,
                                             BiomeSource source, HydroField field,
                                             dev.freshgenerator.landform.LandformDensity.World landforms,
                                             net.minecraft.world.level.levelgen.NoiseGeneratorSettings settings) {
@@ -97,7 +97,7 @@ public final class HydroBiomes {
             memo = new PointMemo(state, source, field, landforms, rivers,
                     dev.freshgenerator.landform.IslandBiomes.of(state, landforms, source, settings),
                     CoastBiomes.of(state, null, source, field));
-            if (POINT_MEMOS.size() > 16) POINT_MEMOS.keySet().removeIf(t -> !t.isAlive());
+            if (POINT_MEMOS.size() > 4) POINT_MEMOS.keySet().removeIf(t -> !t.isAlive());
             POINT_MEMOS.put(self, memo);
         }
         PointMemo active = memo;
@@ -113,8 +113,8 @@ public final class HydroBiomes {
      * 161803398 X-3605 Z-4377). */
     /** Per-chunk resolver: caches the 16 (qx, qz) drainage columns of a chunk (instead of reading field.column
      * ~108 times per column) and reuses the layered resolver passed to CaveBiomes without per-cell lambda allocation. */
-    private static final class ChunkResolver implements BiomeResolver {
-        private final BiomeResolver original;
+    private static final class ChunkResolver implements NoiseBiomeResolver {
+        private final NoiseBiomeResolver original;
         private final HydroField field;
         private final Holder<Biome>[] rivers;
         private final int maxQy;
@@ -124,8 +124,8 @@ public final class HydroBiomes {
         private final long[] colKey = new long[16];
         private final HydroField.Column[] cols = new HydroField.Column[16];
         private HydroField.Column activeCol;
-        private final BiomeResolver layered;
-        ChunkResolver(BiomeResolver original, HydroField field, Holder<Biome>[] rivers, int maxQy,
+        private final NoiseBiomeResolver layered;
+        ChunkResolver(NoiseBiomeResolver original, HydroField field, Holder<Biome>[] rivers, int maxQy,
                       dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast,
                       dev.freshgenerator.underground.CaveBiomes caves) {
             this.original = original; this.field = field; this.rivers = rivers; this.maxQy = maxQy;
@@ -149,7 +149,7 @@ public final class HydroBiomes {
         }
     }
 
-    public static BiomeResolver wrap(BiomeResolver original, HydroField field, BiomeSource source, int maxQy,
+    public static NoiseBiomeResolver wrap(NoiseBiomeResolver original, HydroField field, BiomeSource source, int maxQy,
                                      dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast,
                                      dev.freshgenerator.underground.CaveBiomes caves) {
         Holder<Biome>[] rivers = rivers(source);
@@ -162,7 +162,7 @@ public final class HydroBiomes {
      * elsewhere - a lookup never builds the model (an explorer map makes 16 384 lookups over unexplored land). Audits
      * 25.11 K4, OpenAI code 1, Opus KO-06: a river column read as beach before its chunk loaded (seed 42 X2970 Z2486).
      * Built means readable: with the tiles of its four neighbours and off the deep sea floor (code review 01.12). */
-    static BiomeResolver wrapReady(BiomeResolver original, HydroField field, Holder<Biome>[] rivers, int maxQy,
+    static NoiseBiomeResolver wrapReady(NoiseBiomeResolver original, HydroField field, Holder<Biome>[] rivers, int maxQy,
                                    dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast,
                                    dev.freshgenerator.underground.CaveBiomes caves) {
         if (rivers == null) return original;
@@ -194,7 +194,7 @@ public final class HydroBiomes {
      * the sea fill is off there, a closed bowl). The land over the caves the cave layer reads (CaveBiomes): the same in the
      * chunk, the fallback resolver, the biome search and the structure checks, which read no drainage model (code review
      * 01.12). */
-    public static Holder<Biome> landAbove(BiomeResolver original, int qx, int qy, int qz, double base, boolean seaFree,
+    public static Holder<Biome> landAbove(NoiseBiomeResolver original, int qx, int qy, int qz, double base, boolean seaFree,
                                           dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast) {
         Holder<Biome> b = original.getNoiseBiome(qx, qy, qz);
         // Speckles of the source take the biome round them (IslandBiomes.speckle, user request 04.12).
@@ -210,13 +210,20 @@ public final class HydroBiomes {
 
     /** {river, frozen_river (or river)} of a source, or null when it has no river (cached per BiomeSource). */
     private static final java.util.Map<BiomeSource, Holder<Biome>[]> RIVERS = new java.util.WeakHashMap<>();
+    private record LastRivers(BiomeSource source, Holder<Biome>[] rivers) { }
+    private static volatile LastRivers lastRivers;
     @SuppressWarnings("unchecked")
     private static final Holder<Biome>[] NO_RIVERS = new Holder[0];
     @SuppressWarnings("unchecked")
     static Holder<Biome>[] rivers(BiomeSource source) {
+        LastRivers lr = lastRivers;
+        if (lr != null && lr.source == source) return lr.rivers == NO_RIVERS ? null : lr.rivers;
         synchronized (RIVERS) {
             Holder<Biome>[] cached = RIVERS.get(source);
-            if (cached != null) return cached == NO_RIVERS ? null : cached;
+            if (cached != null) {
+                lastRivers = new LastRivers(source, cached);
+                return cached == NO_RIVERS ? null : cached;
+            }
         }
         Holder<Biome> river = null, frozen = null;
         for (Holder<Biome> h : source.possibleBiomes()) {
@@ -226,12 +233,13 @@ public final class HydroBiomes {
         }
         Holder<Biome>[] res = river == null ? NO_RIVERS : new Holder[]{river, frozen != null ? frozen : river};
         synchronized (RIVERS) { RIVERS.put(source, res); }
+        lastRivers = new LastRivers(source, res);
         return res == NO_RIVERS ? null : res;
     }
 
     /** The biome a chunk stores at a quart cell: the source biome (shifted by the incision of deep valleys) or the
      * river biome over the water of a wide river, with the cave layer (null: none). */
-    private static Holder<Biome> stored(BiomeResolver original, HydroField field, HydroField.Column c, int qx, int qy, int qz, Holder<Biome>[] rivers, int maxQy,
+    private static Holder<Biome> stored(NoiseBiomeResolver original, HydroField field, HydroField.Column c, int qx, int qy, int qz, Holder<Biome>[] rivers, int maxQy,
                                         dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast,
                                         dev.freshgenerator.underground.CaveBiomes caves) {
         field.column((qx << 2) + 2, (qz << 2) + 2, c);
@@ -244,10 +252,10 @@ public final class HydroBiomes {
 
     /** The stored biome of a quart cell for a known drainage column (package-private for the tests; rivers null: without
      * the river layer). */
-    static Holder<Biome> fromColumn(BiomeResolver original, HydroField.Column c, int qx, int qy, int qz, Holder<Biome>[] rivers, int maxQy) {
+    static Holder<Biome> fromColumn(NoiseBiomeResolver original, HydroField.Column c, int qx, int qy, int qz, Holder<Biome>[] rivers, int maxQy) {
         return fromColumn(original, c, qx, qy, qz, rivers, maxQy, null, null);
     }
-    static Holder<Biome> fromColumn(BiomeResolver original, HydroField.Column c, int qx, int qy, int qz, Holder<Biome>[] rivers, int maxQy,
+    static Holder<Biome> fromColumn(NoiseBiomeResolver original, HydroField.Column c, int qx, int qy, int qz, Holder<Biome>[] rivers, int maxQy,
                                     dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast) {
         // Biome depth and the deep climate count from the ground before the rivers: the floor and walls of a deep
         // valley would read as underground (another climate, cave biomes). They take the biome of the height
@@ -308,8 +316,8 @@ public final class HydroBiomes {
      * <li>any other search checks the stored biome only where the source matches (snowy_taiga at distance 0 on a frozen
      * river), within the same radius.</li></ul>
      * The model of the rings ahead is computed on a shared pool of threads while the search runs (prefetch). */
-    public static final class Search implements BiomeResolver {
-        private final BiomeResolver original;
+    public static final class Search implements NoiseBiomeResolver {
+        private final NoiseBiomeResolver original;
         private final HydroField field;
         private final Holder<Biome>[] rivers;
         private final java.util.function.Predicate<Holder<Biome>> wanted;
@@ -339,17 +347,23 @@ public final class HydroBiomes {
         /** Places checked against the blocks of the world so far, and the most a search checks. */
         private int refines;
         static final int REFINES = 12;
+        private boolean onlyIce;
+        private int searchRadius;
 
         /** The place to stand in column (qx, qz), once per column: the search reads the heights of a column one after
          * another (NO_SPOT where there is none). */
         private int[] spot(int qx, int qz) {
             long k = key(qx, qz);
             if (k == spotKey && spotLast != null) return spotLast;
-            int[] spot = spots.find(qx, qz, wanted);
+            int[] spot = onlyIce && refines >= REFINES - 2 ? null : spots.find(qx, qz, wanted);
             // Made exact by the blocks there (the lakes, the plants): a place under water is none, the search goes on. Each
             // look generates the chunk there (as the teleport would), so a search makes REFINES of them at most.
             if (spot != null && level != null && refines++ < REFINES) {
                 BlockPos at = dev.freshgenerator.underground.CaveSpot.refine(level, spot, wanted);
+                if (at != null && onlyIce) {
+                    long dx = (long)at.getX() - ox, dz = (long)at.getZ() - oz;
+                    if (dx * dx + dz * dz > (long)searchRadius * searchRadius) at = null;
+                }
                 spot = at == null ? null : new int[]{at.getX(), at.getY(), at.getZ()};
             }
             spotKey = k; spotLast = spot == null ? NO_SPOT : spot;
@@ -393,7 +407,7 @@ public final class HydroBiomes {
         private volatile boolean done;
         private boolean prefetching;
 
-        Search(BiomeResolver original, HydroField field, BiomeSource source, java.util.function.Predicate<Holder<Biome>> wanted, Holder<Biome>[] rivers, int ox, int oz) {
+        Search(NoiseBiomeResolver original, HydroField field, BiomeSource source, java.util.function.Predicate<Holder<Biome>> wanted, Holder<Biome>[] rivers, int ox, int oz) {
             this.original = original; this.field = field; this.rivers = rivers; this.wanted = wanted; this.ox = ox; this.oz = oz;
             riverSearch = wantsRiver(source, wanted);
             unwanted = source.possibleBiomes().stream().filter(h -> !wanted.test(h)).findFirst().orElse(null);
@@ -411,7 +425,7 @@ public final class HydroBiomes {
                     int[] spot = spot(qx, qz);
                     if (spot.length == 0) return unwanted;
                     hits.put(key(qx, qz), spot);
-                    return spots.biomeAt(spot[0], spot[1], spot[2]);
+                    return onlyIce ? level.getBiome(new BlockPos(spot[0], spot[1], spot[2])) : spots.biomeAt(spot[0], spot[1], spot[2]);
                 }
                 Holder<Biome> base = original.getNoiseBiome(qx, qy, qz);
                 // An ocean biome of the source over a volcano may be island land in the chunks: the stored biome answers
@@ -478,9 +492,16 @@ public final class HydroBiomes {
             return onlyRivers ? unwanted : stored(original, field, c, qx, qy, qz, rivers, Integer.MAX_VALUE, islands, coast, caves);
         }
 
+        /** Release a failed/nested search without attempting to locate in a partially unloaded world. */
+        public void cancel() { done = true; }
+
         /** The search result with a river hit moved onto the river itself; ends the prefetch of this search. */
         public com.mojang.datafixers.util.Pair<BlockPos, Holder<Biome>> finish(com.mojang.datafixers.util.Pair<BlockPos, Holder<Biome>> result) {
             done = true;
+            if (result == null && onlyIce && level instanceof net.minecraft.server.level.ServerLevel server && server.getServer().isSameThread()) {
+                BlockPos floor = spots.iceHallSpot(server, ox, oz, searchRadius, wanted, REFINES - refines);
+                return floor == null ? null : com.mojang.datafixers.util.Pair.of(floor, server.getBiome(floor));
+            }
             if (result == null) return null;
             BlockPos at = result.getFirst();
             int[] hit = hits.get(key(QuartPos.fromBlock(at.getX()), QuartPos.fromBlock(at.getZ())));
@@ -488,7 +509,13 @@ public final class HydroBiomes {
         }
         /** The level searched (for the blocks of a place to stand). */
         private net.minecraft.world.level.LevelReader level;
-        public void level(net.minecraft.world.level.LevelReader level) { this.level = level; }
+        public void level(net.minecraft.world.level.LevelReader level, int radius) {
+            this.level = level;
+            this.searchRadius = radius;
+            if (onlyIce && level instanceof net.minecraft.server.level.ServerLevel server && server.getServer().isSameThread())
+                spots.reserveHallSearch();
+            else onlyIce = false;
+        }
         private static long key(int qx, int qz) { return ((long) qx << 32) | (qz & 0xffffffffL); }
     }
 
@@ -496,7 +523,7 @@ public final class HydroBiomes {
      * with the land biomes of volcanic islands, the coast biomes that follow the real coast and the cave biomes of the
      * place (each null: none), and the noise of the world (state, settings: null for none), so that a cave biome is
      * answered with a place to stand in it (CaveSpot). */
-    public static BiomeResolver search(BiomeResolver original, HydroField field, BiomeSource source, java.util.function.Predicate<Holder<Biome>> wanted, BlockPos origin,
+    public static NoiseBiomeResolver search(NoiseBiomeResolver original, HydroField field, BiomeSource source, java.util.function.Predicate<Holder<Biome>> wanted, BlockPos origin,
                                        dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast,
                                        dev.freshgenerator.underground.CaveBiomes caves,
                                        net.minecraft.world.level.levelgen.RandomState state, net.minecraft.world.level.levelgen.NoiseGeneratorSettings settings) {
@@ -512,6 +539,8 @@ public final class HydroBiomes {
         if (state != null) s.landforms = dev.freshgenerator.landform.LandformDensity.boundWorld(state);
         if (s.wantsCave && state != null) s.spots = dev.freshgenerator.underground.CaveSpot.of(state, settings, field, caves, original, s::land, s::landAbove);
         s.wantsLand = !s.wantsCave || s.unwanted == null || source.possibleBiomes().stream().anyMatch(h -> wanted.test(h) && !caves.isCave(h));
+        s.onlyIce = s.spots != null && !s.wantsLand && source.possibleBiomes().stream().filter(wanted)
+                .allMatch(h -> h.is(dev.freshgenerator.underground.CaveBiomes.UPPER_ICE_CAVES) || h.is(dev.freshgenerator.underground.CaveBiomes.ICE_CAVES));
         return s;
     }
 
@@ -531,9 +560,10 @@ public final class HydroBiomes {
         // took it out, long after the search had ended (audit 03.12, CODE-03).
         java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger();
         for (int w = 0; w < Math.min(WORKERS, tiles.size()); w++) PREFETCH.execute(() -> {
+            HydroField.Column col = new HydroField.Column();
             for (int i; !search.done && (i = next.getAndIncrement()) < tiles.size(); ) {
                 int[] tile = tiles.get(i);
-                try { field.column(tile[0] * q + q / 2, tile[1] * q + q / 2, new HydroField.Column()); }
+                try { field.column(tile[0] * q + q / 2, tile[1] * q + q / 2, col); }
                 catch (RuntimeException e) { LOG.warn("FreshGenerator river search: model prefetch failed at tile {},{}", tile[0], tile[1], e); }
             }
         });

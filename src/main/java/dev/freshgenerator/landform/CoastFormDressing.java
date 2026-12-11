@@ -35,6 +35,16 @@ import java.util.List;
  * Only the own columns of the chunk are written; every decision is a pure function of the forms (sites) and the place. */
 final class CoastFormDressing {
     private CoastFormDressing() { }
+    private record SeededNoise(long seed, GradientNoise noise) { }
+    private static volatile SeededNoise lastPatch;
+
+    private static GradientNoise patchOf(long seed) {
+        SeededNoise lp = lastPatch;
+        if (lp != null && lp.seed == seed) return lp.noise;
+        GradientNoise n = new GradientNoise(seed);
+        lastPatch = new SeededNoise(seed, n);
+        return n;
+    }
 
     static boolean dress(WorldGenLevel level, NoiseBasedChunkGenerator noise, RandomState state, NoiseGeneratorSettings settings, int x0, int z0) {
         CoastForms f = CoastFormDensity.forms(state, settings);
@@ -46,7 +56,7 @@ final class CoastFormDressing {
         // A fjord round the chunk (its corners and middle inside a trough): only then the walls are looked at per column.
         boolean fjordNear = f.fjords.across(x0, z0, in) >= 0 || f.fjords.across(x0 + 15, z0, in) >= 0 || f.fjords.across(x0, z0 + 15, in) >= 0
                 || f.fjords.across(x0 + 15, z0 + 15, in) >= 0 || f.fjords.across(x0 + 8, z0 + 8, in) >= 0;
-        GradientNoise patch = new GradientNoise(seed);
+        GradientNoise patch = patchOf(seed);
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         boolean any = false;
         for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {

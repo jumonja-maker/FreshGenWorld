@@ -42,6 +42,12 @@ class DistantHorizonsCompatTest {
         @Override public Noise createNoiseSampler(Holder<NormalNoise> noise) { throw new UnsupportedOperationException(); }
         @Override public RandomSource createRandom(Identifier id) { return new LegacyRandomSource(id.hashCode() ^ 42L); }
         @Override public RandomSource createEndIslandRandom() { return new LegacyRandomSource(42L); }
+        @Override public net.minecraft.world.level.levelgen.densityfunction.op.upscale.Upscaler.Cache upscalerCache() {
+            throw new UnsupportedOperationException();
+        }
+        @Override public net.minecraft.world.level.levelgen.VerticalAnchor.Context verticalAnchors() {
+            return new net.minecraft.world.level.levelgen.VerticalAnchor.Context(-64, 384, 63);
+        }
     }
 
     /** Constant leaf DensityFunction returning a fixed value. */
@@ -178,7 +184,7 @@ class DistantHorizonsCompatTest {
             @Override protected java.util.stream.Stream<Holder<net.minecraft.world.level.biome.Biome>> collectPossibleBiomes() {
                 return java.util.stream.Stream.of(plains, river, forest);
             }
-            @Override public net.minecraft.world.level.biome.BiomeResolver createResolver(net.minecraft.world.level.biome.Climate.Sampler s) {
+            @Override public net.minecraft.world.level.biome.NoiseBiomeResolver createResolver(net.minecraft.world.level.biome.Climate.Sampler s) {
                 return (x, y, z) -> plains;
             }
         };

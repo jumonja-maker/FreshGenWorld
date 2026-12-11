@@ -26,20 +26,33 @@ public final class SeaReach {
     private static final long VALID = 1L << 40, OPEN = 1L << 41;
     private static final VarHandle SLOT = MethodHandles.arrayElementVarHandle(long[].class);
     private static final Map<RandomState, SeaReach> WORLDS = new WeakHashMap<>();
+    private static final Map<BaseTerrain, SeaReach> BY_TERRAIN = new WeakHashMap<>();
+    private record Last(RandomState state, SeaReach reach) { }
+    private static volatile Last last;
 
     private final BaseTerrain terrain;
     private final long[] memo = new long[1 << (2 * SLOT_BITS)];
 
     private SeaReach(BaseTerrain terrain) { this.terrain = terrain; }
-    /** A sea reach on a given ground, not shared (tests). */
-    static SeaReach forTerrain(BaseTerrain terrain) { return new SeaReach(terrain); }
-
-    /** The sea reach of a world (one per RandomState, on its drainage model's ground). */
-    public static SeaReach of(RandomState state, BaseTerrain terrain) {
-        synchronized (WORLDS) {
-            return WORLDS.computeIfAbsent(state, s -> new SeaReach(terrain));
-        }
+    /** Shared sea reach for a BaseTerrain (reused by HydroModel.sampleNode and CoastBiomes/IslandBiomes). */
+    static SeaReach forTerrain(BaseTerrain terrain) {
+        synchronized (WORLDS) { return BY_TERRAIN.computeIfAbsent(terrain, SeaReach::new); }
     }
+
+    /** The sea reach of a world (one per RandomState, sharing its drainage model's BaseTerrain instance). */
+    public static SeaReach of(RandomState state, BaseTerrain terrain) {
+        Last l = last;
+        if (l != null && l.state == state) return l.reach;
+        SeaReach reach;
+        synchronized (WORLDS) {
+            reach = WORLDS.computeIfAbsent(state, s -> BY_TERRAIN.computeIfAbsent(terrain, SeaReach::new));
+        }
+        last = new Last(state, reach);
+        return reach;
+    }
+
+    /** Drops the last-world shortcut when a server stops. */
+    public static void clearLast() { last = null; }
 
 
     /** The cell centre lies on the ground grid (a multiple of 4): its height is that grid corner, one evaluation instead

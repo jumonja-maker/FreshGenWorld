@@ -34,6 +34,8 @@ public final class HydroField {
     private final java.util.concurrent.atomic.AtomicInteger builds = new java.util.concurrent.atomic.AtomicInteger();
     static final int MIN_BUILDS = 1024;
 
+    private static final java.util.concurrent.atomic.AtomicLong NEXT_ID = new java.util.concurrent.atomic.AtomicLong(1);
+    private final long id = NEXT_ID.getAndIncrement();
     public HydroField(HydroModel model) { this.model = model; this.grottoes = new SeaGrottoes(this, model.seed); }
     /** Sea caves at the foot of the cliffs of the coast (cut by the noise fill). */
     private final SeaGrottoes grottoes;
@@ -67,10 +69,12 @@ public final class HydroField {
         final HydroOutlet[] outlets;
         /** Deltas and estuaries at the river mouths reaching the tile (HydroMouth). */
         final HydroMouth[] mouths;
-        /** HydroModel.generation of the model that built the tile. */
+        /** HydroModel and generation that built this tile (paired so evaluate() never mixes generations across renew()). */
+        final HydroModel model;
         final int generation;
-        Tile(HydroReach[] reaches, HydroModel.Group[] lakes, HydroModel.Group[] pans, HydroOutlet[] outlets, HydroMouth[] mouths, int generation) {
-            this.reaches = reaches; this.lakes = lakes; this.pans = pans; this.outlets = outlets; this.mouths = mouths; this.generation = generation;
+        Tile(HydroReach[] reaches, HydroModel.Group[] lakes, HydroModel.Group[] pans, HydroOutlet[] outlets, HydroMouth[] mouths, HydroModel model) {
+            this.reaches = reaches; this.lakes = lakes; this.pans = pans; this.outlets = outlets; this.mouths = mouths;
+            this.model = model; this.generation = model == null ? 0 : model.generation;
         }
     }
 
@@ -146,7 +150,7 @@ public final class HydroField {
                 t = build(qx, qz);
                 builds.incrementAndGet();
                 if (tiles.size() > MAX_TILES) trimTiles();
-                tiles.put(key, t);
+                if (t.generation == this.model.generation) tiles.put(key, t);
                 clock = ticks.incrementAndGet();
             }
             mine.complete(t);
@@ -207,21 +211,23 @@ public final class HydroField {
         }
         ArrayList<HydroModel.Group> lakes = new ArrayList<>();
         ArrayList<HydroModel.Group> pans = new ArrayList<>();
-        for (HydroModel.Group g : model.pansNear(i0 + MARGIN / 2, j0 + MARGIN / 2, i1 - MARGIN / 2, j1 - MARGIN / 2))
-            if (g.playa.intersects(bx0, bz0, bx1, bz1)) pans.add(g);
         ArrayList<HydroOutlet> outlets = new ArrayList<>();
-        for (HydroModel.Group g : model.lakesNear(i0 + MARGIN / 2, j0 + MARGIN / 2, i1 - MARGIN / 2, j1 - MARGIN / 2)) {
-            // The shore distance reaches DIST_CAP beyond the mask: a lake just outside the tile still guards its bank
-            // inside it (audit 23.11: seed 8675309 X1569 Z-4225 saw no lake 19 blocks away - cave mouths allowed).
-            int d = HydroLakes.DIST_CAP + 1;
-            // A lake's shore cut (HydroShore) may reach farther than its water.
-            if (g.mask != null && (g.mask.intersects(bx0 - d, bz0 - d, bx1 + d, bz1 + d)
-                    || (g.mask.shore != null && g.mask.shore.intersects(bx0, bz0, bx1, bz1)))) lakes.add(g);
-            HydroOutlet o = model.outlet(g);
-            if (o != null && o.intersects(bx0, bz0, bx1, bz1)) outlets.add(o);
+        int d = HydroLakes.DIST_CAP + 1;
+        for (HydroModel.Group g : model.basinsNear(i0 + MARGIN / 2, j0 + MARGIN / 2, i1 - MARGIN / 2, j1 - MARGIN / 2)) {
+            model.decided(g);
+            if (g.pan && model.playa(g) != null && g.playa.intersects(bx0, bz0, bx1, bz1)) pans.add(g);
+            if (model.water(g) != HydroModel.NO_WATER) {
+                // The shore distance reaches DIST_CAP beyond the mask: a lake just outside the tile still guards its bank
+                // inside it (audit 23.11: seed 8675309 X1569 Z-4225 saw no lake 19 blocks away - cave mouths allowed).
+                // A lake's shore cut (HydroShore) may reach farther than its water.
+                if (g.mask != null && (g.mask.intersects(bx0 - d, bz0 - d, bx1 + d, bz1 + d)
+                        || (g.mask.shore != null && g.mask.shore.intersects(bx0, bz0, bx1, bz1)))) lakes.add(g);
+                HydroOutlet o = model.outlet(g);
+                if (o != null && o.intersects(bx0, bz0, bx1, bz1)) outlets.add(o);
+            }
         }
         return new Tile(list.toArray(new HydroReach[0]), lakes.toArray(new HydroModel.Group[0]), pans.toArray(new HydroModel.Group[0]),
-                outlets.toArray(new HydroOutlet[0]), mouths.toArray(new HydroMouth[0]), model.generation);
+                outlets.toArray(new HydroOutlet[0]), mouths.toArray(new HydroMouth[0]), model);
     }
     /** Replaces a full model by a fresh one (once, whichever thread sees it first) and forgets the query tiles of the old
      * one: the worker threads build them again from the fresh model, the server thread sees them as not ready. */
@@ -372,15 +378,26 @@ public final class HydroField {
         final long[] key = new long[MEMO];
         final Column[] value = new Column[MEMO];
         Memo() { java.util.Arrays.fill(key, Long.MIN_VALUE); for (int i = 0; i < MEMO; i++) value[i] = new Column(); }
+        void clear() { java.util.Arrays.fill(key, Long.MIN_VALUE); }
     }
-    /** Everything a thread keeps for this field, behind one thread-local lookup per column (three separate ones cost
-     * up to six lookups per column on a miss: about 2% of the samples of a chunk, bench 29.11). */
+    /** Everything a thread keeps for column evaluation, shared as one static ThreadLocal tagged with ownerId (bounded to
+     * ~850 KB per thread across all worlds instead of leaking ~25 MB per closed world on long-lived worker pools). */
     private static final class Local {
+        long ownerId;
         final Memo memo = new Memo(), raw = new Memo();
         final Column neighbour = new Column(), result = new Column();
         final Scratch scratch = new Scratch();
     }
-    private final ThreadLocal<Local> local = ThreadLocal.withInitial(Local::new);
+    private static final ThreadLocal<Local> LOCAL = ThreadLocal.withInitial(Local::new);
+    private Local local() {
+        Local l = LOCAL.get();
+        if (l.ownerId != id) {
+            l.memo.clear();
+            l.raw.clear();
+            l.ownerId = id;
+        }
+        return l;
+    }
     private static final int[] NX = {1, -1, 0, 0}, NZ = {0, 0, 1, -1};
     /** Natural bank over river and lake water: blocks above the natural ground, plus per block of local slope. */
     static final double LEVEE = 1.25, LEVEE_SLOPE = 2.0, LEVEE_MAX = 4.0;
@@ -388,6 +405,50 @@ public final class HydroField {
     static final double MOUTH_FADE = 4;
     /** Bank above the water in a riffle zone: just over a block, so the bank's top block is one above the water. */
     static final double RIFFLE_BANK = 1.01;
+
+    /** Strict upper bound on {@code terrain(sx, sz)} over every 4-block grid corner in
+     * {@code [(minX & ~3) .. (maxX & ~3)] x [(minZ & ~3) .. (maxZ & ~3)]} for columns at or above sea level
+     * (used by sky-air bounds and lazy {@code iterateNoiseColumn} to prove {@code NoiseBasedAquifer} returns AIR).
+     * Never builds any new query tile. */
+    public double maxTerrainBoundBox(int minX, int minZ, int maxX, int maxZ) {
+        BaseTerrain bt = model.terrain;
+        int gx0 = minX & ~3, gx1 = maxX & ~3;
+        int gz0 = minZ & ~3, gz1 = maxZ & ~3;
+        double maxBase = Double.NEGATIVE_INFINITY;
+        for (int gz = gz0; gz <= gz1; gz += BaseTerrain.CELL) {
+            for (int gx = gx0; gx <= gx1; gx += BaseTerrain.CELL) {
+                double h = bt.corner(gx, gz);
+                if (h > maxBase) maxBase = h;
+            }
+        }
+        // Only a levee beside a wet reach/lake/outlet/mouth can raise terrain above base (by at most LEVEE_MAX = 4.0).
+        // If every query tile overlapping [gx0-1..gx1+1] x [gz0-1..gz1+1] is already built and has no wet feature box
+        // intersecting it, terrain <= base holds strictly with zero levee margin.
+        int bx0 = gx0 - 1, bx1 = gx1 + 1, bz0 = gz0 - 1, bz1 = gz1 + 1;
+        int qx0 = bx0 >> 7, qx1 = bx1 >> 7, qz0 = bz0 >> 7, qz1 = bz1 >> 7;
+        int gen = model.generation;
+        for (int qz = qz0; qz <= qz1; qz++) for (int qx = qx0; qx <= qx1; qx++) {
+            Tile t = readyTile(qx, qz, gen);
+            if (t == null) return maxBase + LEVEE_MAX;
+            for (HydroReach r : t.reaches) if (r.wet && r.maxX >= bx0 && r.minX <= bx1 && r.maxZ >= bz0 && r.minZ <= bz1) return maxBase + LEVEE_MAX;
+            for (HydroModel.Group g : t.lakes) if (g.mask != null && g.mask.intersects(bx0, bz0, bx1, bz1)) return maxBase + LEVEE_MAX;
+            for (HydroOutlet o : t.outlets) if (o.intersects(bx0, bz0, bx1, bz1)) return maxBase + LEVEE_MAX;
+            for (HydroMouth m : t.mouths) if (m.intersects(bx0, bz0, bx1, bz1)) return maxBase + LEVEE_MAX;
+        }
+        return maxBase;
+    }
+
+    /** Strict upper bound on {@code terrain(sx & ~3, sz & ~3)} over {@code [x - 8, x + 8] x [z - 8, z + 8]}. */
+    public double maxTerrainBound8(int x, int z) {
+        return maxTerrainBoundBox(x - 8, z - 8, x + 8, z + 8);
+    }
+    private Tile readyTile(int qx, int qz, int gen) {
+        int slot = (qx & RECENT_MASK) | ((qz & RECENT_MASK) << RECENT_BITS);
+        TileSlot s = recentTiles.getAcquire(slot);
+        if (s != null && s.qx == qx && s.qz == qz) return s.tile.generation == gen ? s.tile : null;
+        Tile t = tiles.get(HydroModel.hashed(HydroModel.node(qx, qz)));
+        return t != null && t.generation == gen ? t : null;
+    }
 
     /** column(x, z).terrain and column(x, z).dryBanks() read from this thread's memo: one thread-local lookup and no
      * copy of the column (the density samplers read one value per point and paid two lookups and a copy: about 1% of
@@ -398,7 +459,7 @@ public final class HydroField {
     private Column memoized(int x, int z) {
         long k = ((long) x << 32) ^ (z & 0xffffffffL);
         int slot = (int) ((k * 0x9E3779B97F4A7C15L) >>> 52) & (MEMO - 1);
-        Local l = local.get();
+        Local l = local();
         Memo m = l.memo;
         if (m.key[slot] != k) column(x, z, l.result, l, k, slot);
         return m.value[slot];
@@ -408,7 +469,7 @@ public final class HydroField {
     public void column(int x, int z, Column out) {
         long k = ((long) x << 32) ^ (z & 0xffffffffL);
         int slot = (int) ((k * 0x9E3779B97F4A7C15L) >>> 52) & (MEMO - 1);
-        Local l = local.get();
+        Local l = local();
         Memo m = l.memo;
         if (m.key[slot] == k) { copy(m.value[slot], out); return; }
         column(x, z, out, l, k, slot);
@@ -462,12 +523,12 @@ public final class HydroField {
     }
 
     private void evaluate(int x, int z, Column out, Scratch scratch) {
-        HydroModel model = this.model;
+        Tile t = tile(x, z);
+        HydroModel model = t.model;
         double h0 = model.terrain.at(x, z);
         out.base = h0; out.terrain = h0; out.water = HydroModel.NO_WATER; out.kind = NONE; out.channelDistance = Double.POSITIVE_INFINITY;
         out.wetDistance = Double.POSITIVE_INFINITY; out.width = 0; out.nearWater = HydroModel.NO_WATER; out.playa = HydroModel.NO_WATER;
         out.seaFree = model.inputs.seaFree(x, z);
-        Tile t = tile(x, z);
         double[] tmp = scratch.tmp, pr = scratch.pr, ev = scratch.ev;
         int count = 0;
         HydroReach[] found = scratch.found;
@@ -606,7 +667,7 @@ public final class HydroField {
         if (!(owned && ownerWet)) for (HydroModel.Group g : t.lakes) {
             HydroShore sh = g.mask.shore;
             if (sh == null) continue;
-            double cut = sh.incision(x, z, h0);
+            double cut = sh.incision(x, z, h0, pr);
             if (cut > 0) terrain = Math.min(terrain, h0 - cut);
         }
         // Closed pockets below a held channel's water are ponds at that level (HydroReach.pocketLevel).
@@ -719,11 +780,12 @@ public final class HydroField {
         out.water = water;
         out.kind = kind;
         out.hold = hold;
-        // The salt flat of a dry basin: its floor up to the flood level, where no river or pool holds water.
-        if (water == HydroModel.NO_WATER) for (HydroModel.Group g : t.pans) {
+        // The salt flat of a dry basin: its floor up to the flood level, where no river, pool or sea holds water (iter53 R3-4).
+        if (water == HydroModel.NO_WATER && (terrain >= HydroModel.SEA_LEVEL || out.seaFree)) for (HydroModel.Group g : t.pans) {
             HydroLakes.Mask p = g.playa;
             if (p != null && p.contains(x, z)) { out.playa = p.level; break; }
         }
+        for (int q = 0; q < count; q++) found[q] = null;
     }
 
 
@@ -796,8 +858,13 @@ public final class HydroField {
         double raise = 0;
         for (int i = 0; i < count; i++) {
             if (i == n || tmp[FLAGS + i] > 0 || found[i].connected(near)) continue;
-            double t = Math.max(0, Math.min(1, (tmp[i * 2] - tmp[n * 2]) / 12));
-            raise = Math.max(raise, Math.max(0, tmp[CARVES + i] - c) * (1 - t) * tmp[EW + i]);
+            double diff = tmp[CARVES + i] - c;
+            if (diff <= 0) continue;
+            // Scale the inter-valley ridge blend width with elevation difference (iter53 A-5): a fixed 12-block span
+            // (6 blocks on the ground) forced a 60-block vertical cliff where a high mountain stream ran near a deep gorge.
+            double span = Math.max(12, Math.min(36, diff * 0.6));
+            double t = Math.max(0, Math.min(1, (tmp[i * 2] - tmp[n * 2]) / span));
+            raise = Math.max(raise, diff * (1 - t) * tmp[EW + i]);
         }
         return c + raise;
     }

@@ -61,9 +61,9 @@ public final class GlacialWorldAudit implements ModInitializer {
         level=server.overworld();generator=(NoiseBasedChunkGenerator)level.getChunkSource().getGenerator();
         if(!"freshgenerator:highlands_v2".equals(generator.generatorSettings().unwrapKey().orElseThrow().identifier().toString()))
             throw new AssertionError("Wrong generator");
-        var state=level.getChunkSource().randomState();sea=state.surfaceSystem().getSeaLevel();
-        biomes=level.getBiomeManager().withDifferentSource(generator.getBiomeSource().createCachingResolver(state));
-        environment=new GlacialSurface.Environment(state,state.surfaceSystem(),biomes,generator.generatorSettings().value());
+        var state=level.getChunkSource().randomState();sea=state.materialSystem().getSeaLevel();
+        biomes=new BiomeManager(generator.getBiomeSource().createCachingResolver(state), BiomeManager.obfuscateSeed(level.getSeed()));
+        environment=new GlacialSurface.Environment(state,state.materialSystem(),biomes,generator.generatorSettings().value());
         climate=state.createClimateSampler(SamplerContext.builder().enableCaches().build());
         Path sitesPath=Path.of(Objects.requireNonNull(System.getenv("FG_GLACIAL_SITES")));
         List<Site> sites;

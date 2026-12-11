@@ -47,19 +47,26 @@ public final class BaseTerrain {
         return hashed(x, z);
     }
 
-    /** Whether the input at a grid node is already cached (computes nothing; false may be stale, never wrong). */
-    public boolean cached(int x, int z) {
+    /** Cached height at a grid node, or {@link Double#NaN} if not cached (computes nothing). */
+    public double getCached(int x, int z) {
         if (((x | z) & (CELL - 1)) == 0) {
             int i = x >> 2, j = z >> 2, ti = i >> SLOT_BITS, tj = j >> SLOT_BITS;
             if (ti >= TAG_MIN && ti <= TAG_MAX && tj >= TAG_MIN && tj <= TAG_MAX) {
                 int slot = (i & SLOT_MASK) | (j & SLOT_MASK) << SLOT_BITS;
                 int tag = VALID | (ti & TAG_MASK) << TAG_BITS | (tj & TAG_MASK);
-                if ((int) ((long) SLOT.getOpaque(grid, slot) >>> 32) == tag) return true;
+                long e = (long) SLOT.getOpaque(grid, slot);
+                if ((int) (e >>> 32) == tag) return Float.intBitsToFloat((int) e);
             }
         }
         int hash = x * 0x9E3779B1 ^ Integer.rotateLeft(z * 0x85EBCA6B, 13);
         Corner entry = corners.get((hash ^ (hash >>> 15)) & (CACHE - 1));
-        return entry != null && entry.x == x && entry.z == z;
+        return entry != null && entry.x == x && entry.z == z ? entry.h : Double.NaN;
+    }
+
+    /** Whether the input at a grid node is already cached (computes nothing; false may be stale, never wrong). */
+    public boolean cached(int x, int z) {
+        double v = getCached(x, z);
+        return v == v;
     }
 
     private double hashed(int x, int z) {
@@ -146,6 +153,12 @@ public final class BaseTerrain {
         }
         /** Takes back a claim that was not handed to other cores (a later wave may ask for the corner again). */
         void release(int i) { requested[i >>> 6] &= ~(1L << (i & 63)); }
+        /** Populates {@code corners[i]} directly from the shared cache if present; returns {@code true} on hit. */
+        boolean tryLoadCached(int i, int u, int v) {
+            double h = getCached((gx0 + u) << 2, (gz0 + v) << 2);
+            if (h == h) { corners[i] = h; return true; }
+            return false;
+        }
         /** Whether the corner at grid coordinates (gx0 + u, gz0 + v) is already in the terrain cache (no division). */
         boolean cachedCornerAt(int u, int v) { return cached((gx0 + u) << 2, (gz0 + v) << 2); }
         /** Whether the corner is in the terrain's cache already (reading it costs a lookup, not a field evaluation). */
@@ -159,6 +172,17 @@ public final class BaseTerrain {
             double val = corners[i];
             if (val != val) corners[i] = val = corner((gx0 + u) << 2, (gz0 + v) << 2);
             return val;
+        }
+        /** Copies already-loaded corners from an overlapping window (reuses plain-lake corners inside COVE_PAD). */
+        void copyFrom(Window src) {
+            int gxStart = Math.max(gx0, src.gx0), gxEnd = Math.min(gx0 + gw, src.gx0 + src.gw);
+            int gzStart = Math.max(gz0, src.gz0), gzEnd = Math.min(gz0 + gh, src.gz0 + src.gh);
+            int len = gxEnd - gxStart;
+            if (len <= 0 || gzEnd <= gzStart) return;
+            for (int gz = gzStart; gz < gzEnd; gz++) {
+                System.arraycopy(src.corners, (gxStart - src.gx0) + src.gw * (gz - src.gz0),
+                        corners, (gxStart - gx0) + gw * (gz - gz0), len);
+            }
         }
     }
 

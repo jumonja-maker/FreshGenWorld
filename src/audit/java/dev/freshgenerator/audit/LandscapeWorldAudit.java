@@ -51,7 +51,7 @@ public final class LandscapeWorldAudit implements ModInitializer {
    server.registryAccess().lookupOrThrow(Registries.DENSITY_FUNCTION).get(ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse(P+key)))
        .ifPresent(f->fields.put(key,state.getSampler(f.value())));
   }
-  biomes=level.getBiomeManager().withDifferentSource(gen.getBiomeSource().createCachingResolver(state));
+  biomes=new BiomeManager(gen.getBiomeSource().createCachingResolver(state), BiomeManager.obfuscateSeed(level.getSeed()));
   float max=-Float.MAX_VALUE,min=Float.MAX_VALUE;double coastScore=Double.MAX_VALUE,forestScore=Double.MAX_VALUE;
   Site peak=null,coast=null,forest=null,rocky=null,mixed=null;int land=0,giant=0,tall=0;int n=257,step=128,origin=-16384;
   double mixedScore=Double.MAX_VALUE;
@@ -146,7 +146,7 @@ public final class LandscapeWorldAudit implements ModInitializer {
   Map<Integer,Integer> canopyHeights=new TreeMap<>(),rootedStemHeights=new TreeMap<>();
   try(var w=Files.newBufferedWriter(Path.of(s.name()+"-blocks.csv"))){w.write("x,z,top_y,block,base_y,leaves,logs,ground_block,canopy_height,rooted_stem_height\n");
    for(int z=z0;z<z0+side;z++)for(int x=x0;x<x0+side;x++){
-    var chunk=level.getChunk(Math.floorDiv(x,16),Math.floorDiv(z,16));int base=gen.getBaseHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state)-1;
+    var chunk=level.getChunk(Math.floorDiv(x,16),Math.floorDiv(z,16));int base=gen.getFirstFreeHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state)-1;
     boolean leaves=false,logs=false;int top=base,leafTop=base;String topBlock="minecraft:air";
     for(int y=Math.min(319,Math.max(base+48,70));y>=Math.max(-63,base-6);y--){var b=chunk.getBlockState(new BlockPos(x,y,z));
      if(b.is(BlockTags.LEAVES)){leaves=true;leafTop=Math.max(leafTop,y);}if(b.is(BlockTags.LOGS))logs=true;

@@ -38,7 +38,7 @@ abstract class VillageWaterMixin {
     @ModifyReturnValue(method = "generate", at = @At("RETURN"))
     private StructureStart freshgenerator$noVillageOnWater(StructureStart start, @Local(argsOnly = true) Holder<Structure> structure,
                                                           @Local(argsOnly = true) ChunkGenerator generator, @Local(argsOnly = true) RandomState state) {
-        if (start == null || !start.isValid() || !(generator instanceof NoiseBasedChunkGenerator noise)) return start;
+        if (start == null || start.getPieces().isEmpty() || !(generator instanceof NoiseBasedChunkGenerator noise)) return start;
         String id = structure.unwrapKey().map(k -> k.identifier().toString()).orElse("");
         boolean village = VillageTerrainPlan.villageId(id);
         if (!village && !VillageWater.surfaceId(id)) return start;
@@ -46,17 +46,19 @@ abstract class VillageWaterMixin {
         if (field == null) return start;
         if (!village) return VillageWater.filterSurface(start, field, id);
         StructureStart out = VillageWater.filter(start, field);
-        RoadNetwork roads = RoadNetwork.existing(state);
-        if (roads != null && out.isValid()) roads.record(structure, out.getChunkPos(), out);
+        if (out != null && !out.getPieces().isEmpty() && !RoadNetwork.isPlanning()) {
+            RoadNetwork roads = RoadNetwork.existing(state);
+            if (roads != null) roads.record(structure, out.getChunkPos(), out);
+        }
         return out;
     }
 
     /** A village the road planner already built is handed to the world instead of being built a second time (the same
      * Structure.generate with the same seed, chunk and structure). */
     @Inject(method = "generate", at = @At("HEAD"), cancellable = true)
-    private void freshgenerator$plannedVillage(Holder<Structure> structure, ResourceKey<Level> level, RegistryAccess registries,
+    private void freshgenerator$plannedVillage(Holder<Structure> structure, ResourceKey<Level> level, net.minecraft.core.HolderGetter.Provider registries,
                                                ChunkGenerator generator, BiomeSource biomes, Climate.Sampler sampler, RandomState state,
-                                               StructureTemplateManager templates, long seed, ChunkPos pos, int references,
+                                               StructureTemplateManager templates, long seed, ChunkPos pos,
                                                LevelHeightAccessor height, Predicate<Holder<Biome>> valid,
                                                CallbackInfoReturnable<StructureStart> cir) {
         if (!(generator instanceof NoiseBasedChunkGenerator)) return;

@@ -67,6 +67,12 @@ class LandformSitesTest {
                 assertEquals(1.0, Landforms.volcanicGround(m.near(v.x, v.z, flat, cache), v.x, v.z), 1e-9, "the summit");
                 int flank = (int) Math.round(v.x + 0.6 * v.radius);
                 assertEquals(1.0, Landforms.volcanicGround(m.near(flank, v.z, flat, cache), flank, v.z), 1e-9, "the flank");
+                // Continuous fade to 0 strictly inside v.reach() so touching() never leaves a compass-circle step (iter53 R3-3).
+                int rim = (int) Math.floor(v.x + v.radius - 1);
+                if (!v.hasFlows()) {
+                    double nearEdge = Landforms.volcanicGround(m.near(rim, v.z, flat, cache), rim, v.z);
+                    assertTrue(nearEdge < 0.05, "volcanicGround fades smoothly before reach edge: " + nearEdge);
+                }
                 int far = (int) Math.ceil(v.x + v.reach() + 200);
                 assertEquals(0.0, Landforms.volcanicGround(m.near(far, v.z, flat, cache), far, v.z), 1e-9, "beyond the volcano");
             }

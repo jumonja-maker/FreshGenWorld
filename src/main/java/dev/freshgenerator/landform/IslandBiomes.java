@@ -28,10 +28,8 @@ public final class IslandBiomes {
     private final RandomState state;
     private Climate.Sampler climate;
 
-    /** Zone temperature and regional moisture of the world (null: the land layer is off), with this instance's caching
-     * context, and the holders of the mod's land biomes in LandBiomeRules.BIOMES order (null where the source lacks one). */
-    private final net.minecraft.world.level.levelgen.densityfunction.DensitySampler zoneT, moisture;
-    private final SamplerContext fields = SamplerContext.builder().enableCaches().build();
+    /** Compiled 2D zone temperature and regional moisture evaluators (null: the land layer is off). */
+    private final dev.freshgenerator.hydrology.Flat2DSamplerCompiler.Float2D zoneT, moisture;
     /** The snow line of the world (null: the land layer is off): river or frozen river (HydroBiomes). */
     private final dev.freshgenerator.climate.SnowCover.ServerField snow;
     public dev.freshgenerator.climate.SnowCover.ServerField snow() { return snow; }
@@ -39,7 +37,8 @@ public final class IslandBiomes {
      * possibleBiomes(), per-cell unwrapKey().map().orElse() string builds, and repeated SetN.contains tag/id lookups. */
     private static final int F_OCEAN = 1, F_BEACH = 1 << 1, F_RIVER = 1 << 2, F_WARM_BAND = 1 << 3,
             F_REPLACEABLE = 1 << 4, F_CLIMATE = 1 << 5, F_CORRECTED = 1 << 6, F_BOREAL = 1 << 7,
-            F_SNOWY = 1 << 8, F_KEPT = 1 << 9, F_LOWLAND = 1 << 10, F_WOODED = 1 << 11;
+            F_SNOWY = 1 << 8, F_KEPT = 1 << 9, F_LOWLAND = 1 << 10, F_WOODED = 1 << 11,
+            F_FEN = 1 << 12, F_SALT_HOST = 1 << 13;
     private static final class BiomeIndex {
         final Holder<Biome>[] land;
         final Holder<Biome> beach;
@@ -68,9 +67,12 @@ public final class IslandBiomes {
                 if (dev.freshgenerator.core.LandBiomeRules.corrected(id)) f |= F_CORRECTED;
                 if (dev.freshgenerator.core.LandBiomeRules.boreal(id)) f |= F_BOREAL;
                 if (dev.freshgenerator.core.LandBiomeRules.snowy(id)) f |= F_SNOWY;
+                if (dev.freshgenerator.core.LandBiomeRules.fenSource(id)) f |= F_FEN;
+                if (dev.freshgenerator.core.LandBiomeRules.saltFlatHost(id)) f |= F_SALT_HOST;
                 if ((f & F_RIVER) != 0 || path.equals("mushroom_fields") || path.equals("lush_caves")
                         || path.equals("dripstone_caves") || path.equals("deep_dark") || path.equals("sulfur_caves")) f |= F_KEPT;
-                if (path.equals("plains") || path.equals("sunflower_plains") || path.equals("savanna")) f |= F_LOWLAND;
+                if (path.equals("plains") || path.equals("sunflower_plains") || path.equals("savanna")
+                        || path.equals("savanna_plateau") || path.equals("windswept_savanna")) f |= F_LOWLAND;
                 if (b.is(BiomeTags.IS_FOREST) || b.is(BiomeTags.IS_TAIGA) || b.is(BiomeTags.IS_JUNGLE)) f |= F_WOODED;
                 flags.put(b, f);
             }
@@ -96,16 +98,29 @@ public final class IslandBiomes {
             if (dev.freshgenerator.core.LandBiomeRules.corrected(id)) v |= F_CORRECTED;
             if (dev.freshgenerator.core.LandBiomeRules.boreal(id)) v |= F_BOREAL;
             if (dev.freshgenerator.core.LandBiomeRules.snowy(id)) v |= F_SNOWY;
+            if (dev.freshgenerator.core.LandBiomeRules.fenSource(id)) v |= F_FEN;
+            if (dev.freshgenerator.core.LandBiomeRules.saltFlatHost(id)) v |= F_SALT_HOST;
             if ((v & F_RIVER) != 0 || path.equals("mushroom_fields") || path.equals("lush_caves")
                     || path.equals("dripstone_caves") || path.equals("deep_dark") || path.equals("sulfur_caves")) v |= F_KEPT;
-            if (path.equals("plains") || path.equals("sunflower_plains") || path.equals("savanna")) v |= F_LOWLAND;
+            if (path.equals("plains") || path.equals("sunflower_plains") || path.equals("savanna")
+                    || path.equals("savanna_plateau") || path.equals("windswept_savanna")) v |= F_LOWLAND;
             if (b.is(BiomeTags.IS_FOREST) || b.is(BiomeTags.IS_TAIGA) || b.is(BiomeTags.IS_JUNGLE)) v |= F_WOODED;
             return v;
         }
     }
     private static final java.util.Map<MultiNoiseBiomeSource, BiomeIndex> INDICES = new java.util.WeakHashMap<>();
+    private record LastIndex(java.lang.ref.WeakReference<MultiNoiseBiomeSource> source, java.lang.ref.WeakReference<BiomeIndex> index) { }
+    private static volatile LastIndex lastIndex;
     private static BiomeIndex indexOf(MultiNoiseBiomeSource source) {
-        synchronized (INDICES) { return INDICES.computeIfAbsent(source, BiomeIndex::new); }
+        LastIndex l = lastIndex;
+        if (l != null && l.source.get() == source) {
+            BiomeIndex idx = l.index.get();
+            if (idx != null) return idx;
+        }
+        BiomeIndex idx;
+        synchronized (INDICES) { idx = INDICES.computeIfAbsent(source, BiomeIndex::new); }
+        lastIndex = new LastIndex(new java.lang.ref.WeakReference<>(source), new java.lang.ref.WeakReference<>(idx));
+        return idx;
     }
 
     /** Shared thread-safe direct-mapped memo of surface biomes and large-patch membership across chunks of one world
@@ -132,11 +147,22 @@ public final class IslandBiomes {
         }
     }
     private static final java.util.Map<RandomState, java.util.Map<MultiNoiseBiomeSource, SpeckleCache>> SPECKLES = new java.util.WeakHashMap<>();
+    private record LastSpeckle(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<MultiNoiseBiomeSource> source,
+                               java.lang.ref.WeakReference<SpeckleCache> cache) { }
+    private static volatile LastSpeckle lastSpeckle;
     private static SpeckleCache speckleCacheOf(RandomState state, MultiNoiseBiomeSource source) {
+        LastSpeckle l = lastSpeckle;
+        if (l != null && l.state.get() == state && l.source.get() == source) {
+            SpeckleCache c = l.cache.get();
+            if (c != null) return c;
+        }
+        SpeckleCache c;
         synchronized (SPECKLES) {
-            return SPECKLES.computeIfAbsent(state, s -> new java.util.IdentityHashMap<>())
+            c = SPECKLES.computeIfAbsent(state, s -> new java.util.IdentityHashMap<>())
                     .computeIfAbsent(source, SpeckleCache::new);
         }
+        lastSpeckle = new LastSpeckle(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(source), new java.lang.ref.WeakReference<>(c));
+        return c;
     }
 
     private final BiomeIndex index;
@@ -152,10 +178,9 @@ public final class IslandBiomes {
 
     private IslandBiomes(LandformDensity.World landforms, MultiNoiseBiomeSource source, RandomState state) {
         this.landforms = landforms; this.source = source; this.state = state;
-        Fields f;
-        synchronized (FIELDS) { f = FIELDS.get(state); }
-        zoneT = f == null ? null : state.getSampler(f.zoneT);
-        moisture = f == null ? null : state.getSampler(f.moisture);
+        Fields f = fieldsOf(state);
+        zoneT = f == null ? null : f.zoneTFn;
+        moisture = f == null ? null : f.moistureFn;
         snow = f == null ? null : dev.freshgenerator.climate.SnowCover.of(state, f.zoneT);
         index = indexOf(source);
         sharedSpeckle = speckleCacheOf(state, source);
@@ -163,17 +188,48 @@ public final class IslandBiomes {
     }
     /** The climate fields of a world's RandomState, bound by the first resolver made with its settings (the chunk fill). */
     private record Fields(net.minecraft.world.level.levelgen.densityfunction.DensityFunction zoneT,
-                          net.minecraft.world.level.levelgen.densityfunction.DensityFunction moisture) { }
+                          net.minecraft.world.level.levelgen.densityfunction.DensityFunction moisture,
+                          dev.freshgenerator.hydrology.Flat2DSamplerCompiler.Float2D zoneTFn,
+                          dev.freshgenerator.hydrology.Flat2DSamplerCompiler.Float2D moistureFn) { }
     private static final java.util.Map<RandomState, Fields> FIELDS = new java.util.WeakHashMap<>();
+    private record LastFields(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<Fields> fields, boolean none) { }
+    private static volatile LastFields lastFields;
+    public static void clearLast() { lastIndex = null; lastSpeckle = null; lastFields = null; }
+    private static Fields fieldsOf(RandomState state) {
+        LastFields l = lastFields;
+        if (l != null && l.state.get() == state) {
+            if (l.none) return null;
+            Fields f = l.fields.get();
+            if (f != null) return f;
+        }
+        Fields f;
+        boolean known;
+        synchronized (FIELDS) { known = FIELDS.containsKey(state); f = known ? FIELDS.get(state) : null; }
+        if (known) lastFields = new LastFields(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(f), f == null);
+        return f;
+    }
     /** Labels of the zone climate in the world's debug functions (LandBiomeCompiler, ClimateNicheCompiler). */
     public static final String ZONE_TEMPERATURE = "FG zone temperature", REGIONAL_MOISTURE = "FG regional biome moisture";
     private static void bind(RandomState state, NoiseGeneratorSettings settings) {
         if (settings == null) return;
+        LastFields l = lastFields;
+        if (l != null && l.state.get() == state && (l.none || l.fields.get() != null)) return;
         synchronized (FIELDS) {
-            if (FIELDS.containsKey(state)) return;
-            var t = dev.freshgenerator.cave.DebugFields.find(settings, ZONE_TEMPERATURE);
-            var m = dev.freshgenerator.cave.DebugFields.find(settings, REGIONAL_MOISTURE);
-            FIELDS.put(state, t == null || m == null ? null : new Fields(t, m));
+            if (FIELDS.containsKey(state)) {
+                Fields f = FIELDS.get(state);
+                lastFields = new LastFields(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(f), f == null);
+                return;
+            }
+        }
+        var t = dev.freshgenerator.cave.DebugFields.find(settings, ZONE_TEMPERATURE);
+        var m = dev.freshgenerator.cave.DebugFields.find(settings, REGIONAL_MOISTURE);
+        Fields built = t == null || m == null ? null : new Fields(t, m,
+                dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(state.getSampler(t)),
+                dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(state.getSampler(m)));
+        synchronized (FIELDS) {
+            Fields f = FIELDS.containsKey(state) ? FIELDS.get(state) : built;
+            if (!FIELDS.containsKey(state)) FIELDS.put(state, built);
+            lastFields = new LastFields(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(f), f == null);
         }
     }
 
@@ -229,7 +285,7 @@ public final class IslandBiomes {
 
     /** The source biome b of a cell of column (qx, qz), or the biome round it when the column's surface biome is a speckle
      * and b is that biome. */
-    public Holder<Biome> speckle(Holder<Biome> b, net.minecraft.world.level.biome.BiomeResolver original, int qx, int qz) {
+    public Holder<Biome> speckle(Holder<Biome> b, net.minecraft.world.level.biome.NoiseBiomeResolver original, int qx, int qz) {
         if (!boundGround()) return b;
         int slot = (qx & 3) | (qz & 3) << 2;
         long key = cell(qx, qz);
@@ -455,48 +511,80 @@ public final class IslandBiomes {
         String id = index.id(biome);
         int slot = (qx & 3) | (qz & 3) << 2;
         long key = (long) qx << 32 ^ (qz & 0xffffffffL);
+        int snowY = (int) Math.floor(Math.max(ground, 62)) + 1;
         if (snowKey[slot] != key) {
             snowKey[slot] = key;
+            int sx = (qx << 2) + 2, sz = (qz << 2) + 2;
+            snowT[slot] = snow.temperature(sx, sz);
+            snowYSlot[slot] = snowY;
             // Over water the snow line at its surface, not at the floor: the middle of a sea-level lake 25-55 deep read the
             // snow line at its bed and left a blot of tundra in a lake of taiga (audits of c3dd6c0b, seed 4417733 X620 Z4410).
-            snowCold[slot] = snow.cold((qx << 2) + 2, (int) Math.floor(Math.max(ground, 62)) + 1, (qz << 2) + 2);
+            snowCold[slot] = dev.freshgenerator.core.SnowLine.cold(snowT[slot], sx, snowY, sz);
+        } else if (snowYSlot[slot] != snowY) {
+            snowYSlot[slot] = snowY;
+            snowCold[slot] = dev.freshgenerator.core.SnowLine.cold(snowT[slot], (qx << 2) + 2, snowY, (qz << 2) + 2);
         }
-        String to = dev.freshgenerator.core.LandBiomeRules.snowLine(id, ground, snowCold[slot]);
+        String to = dev.freshgenerator.core.LandBiomeRules.snowLine(id, ground, snowCold[slot], snowT[slot]);
         if (to == null) return biome;
         Holder<Biome> h = byId(to);
         return h == null ? biome : h;
     }
     private final long[] snowKey = new long[16];
+    private final int[] snowYSlot = new int[16];
     private final boolean[] snowCold = new boolean[16];
+    private final double[] snowT = new double[16];
     { java.util.Arrays.fill(snowKey, Long.MIN_VALUE); }
     /** A biome of the source by id (the source's own holders), or null. */
     private Holder<Biome> byId(String id) { return index.byId.get(id); }
     /** The land rules of a cell (LandBiomeRules), before the snow line. */
     private Holder<Biome> rules(Holder<Biome> biome, int qx, int qy, int qz, double ground) {
+        int slot = (qx & 3) | (qz & 3) << 2;
+        long key = (long) qx << 32 ^ (qz & 0xffffffffL);
+        int x = (qx << 2) + 2, z = (qz << 2) + 2;
+        boolean onTower = false;
+        if (zoneT != null && (qy << 2) + 2 >= ground - dev.freshgenerator.core.LandBiomeRules.DEPTH) {
+            if (slotKey[slot] != key) {
+                slotKey[slot] = key; slotGround[slot] = ground; slotClimate[slot] = false;
+                slotFixFrom[slot] = null; slotFixTo[slot] = null;
+                slotTowerFrom[slot] = null; slotTowerTo[slot] = null;
+                // The edge of a volcanic field follows a dithered weight, not the circle of its threshold.
+                slotV[slot] = landforms.volcanicGround(x, z) - dev.freshgenerator.core.LandBiomeRules.ditherV(x, z);
+                // A karst tower is a rock on the plain, not a mountain: the rules of height read the plain under it (a spot of
+                // cloud forest stood on every tower top over Y112, audit of aed8b0a2).
+                var forms = landforms.coastForms();
+                slotRise[slot] = forms == null ? 0 : forms.towerRise(x, z);
+            } else if (slotGround[slot] != ground) {
+                // Ground-dependent sub-caches invalidate when CoastBiomes.shoreBiome (base) and fromColumn (carved) share a slot.
+                slotGround[slot] = ground;
+                slotFixFrom[slot] = null; slotFixTo[slot] = null;
+                slotTowerFrom[slot] = null; slotTowerTo[slot] = null;
+                slotWetKey[slot] = Long.MIN_VALUE;
+            }
+            // Tall karst towers cool the native lookup temperature and capped tropical towers with plains/forest (iter51,
+            // seed 5630996342356151296 X370 Z560): undo the tower's own altitude cooling before the forest band and rules.
+            if (slotRise[slot] >= 4 && (index.flags(biome) & F_REPLACEABLE) != 0) {
+                onTower = true;
+                if (slotTowerFrom[slot] != biome) {
+                    slotTowerFrom[slot] = biome;
+                    slotTowerTo[slot] = towerBaseBiome(biome, qx, qz, x, z, ground, slotRise[slot]);
+                }
+                biome = slotTowerTo[slot];
+            }
+        }
         // The warm edge of the temperate forests (WarmForestBand), in the whole column: under the oak forest of the band the
-        // cells kept their jungle and /locate jungle pointed at Y20 under it (subagent audit of 2a4fb38a).
-        biome = band(biome, qx, qz, ground);
+        // cells kept their jungle and /locate jungle pointed at Y20 under it (subagent audit of 2a4fb38a). Skip on karst
+        // towers (whose climate sample still carries tower cooling and only form in tropical zones >= 0.24).
+        if (!onTower) biome = band(biome, qx, qz, ground);
         if (zoneT == null || (qy << 2) + 2 < ground - dev.freshgenerator.core.LandBiomeRules.DEPTH) return biome;
         int bf = index.flags(biome);
         if ((bf & F_REPLACEABLE) == 0) return biome;
         String id = index.id(biome);
-        int slot = (qx & 3) | (qz & 3) << 2;
-        long key = (long) qx << 32 ^ (qz & 0xffffffffL);
-        int x = (qx << 2) + 2, z = (qz << 2) + 2;
-        if (slotKey[slot] != key) {
-            slotKey[slot] = key; slotClimate[slot] = false; slotFixFrom[slot] = null; slotFixTo[slot] = null;
-            // The edge of a volcanic field follows a dithered weight, not the circle of its threshold.
-            slotV[slot] = landforms.volcanicGround(x, z) - dev.freshgenerator.core.LandBiomeRules.ditherV(x, z);
-            // A karst tower is a rock on the plain, not a mountain: the rules of height read the plain under it (a spot of
-            // cloud forest stood on every tower top over Y112, audit of aed8b0a2).
-            var forms = landforms.coastForms();
-            slotRise[slot] = forms == null ? 0 : forms.towerRise(x, z);
-        }
         boolean ocean = (bf & F_OCEAN) != 0;
         // The zone climate only for a source some climate rule acts on (a volcano needs it too: cold zones keep their snow).
         if (!slotClimate[slot] && ((bf & F_CLIMATE) != 0 || slotV[slot] >= dev.freshgenerator.core.LandBiomeRules.VOLCANIC_MIN)) {
-            slotT[slot] = zoneT.sampleValue(fields, x, 0, z) + dev.freshgenerator.core.LandBiomeRules.ditherT(x, z);
-            slotM[slot] = moisture.sampleValue(fields, x, 0, z) + dev.freshgenerator.core.LandBiomeRules.ditherM(x, z);
+            slotT[slot] = zoneT.sample(x, z) + dev.freshgenerator.core.LandBiomeRules.ditherT(x, z);
+            slotM[slot] = moisture.sample(x, z) + dev.freshgenerator.core.LandBiomeRules.ditherM(x, z);
+            slotH[slot] = dev.freshgenerator.core.LandBiomeRules.ditherH(x, z);
             slotClimate[slot] = true;
         }
         if (!slotClimate[slot]) return biome;
@@ -515,37 +603,72 @@ public final class IslandBiomes {
                 ocean = (bf & F_OCEAN) != 0;
             }
         }
-        // Mires of the flat humid boreal lowlands (LandBiomeRules.mire): the erosion of the table and the slope of the ground.
-        if ((bf & F_BOREAL) != 0 && slotT[slot] < dev.freshgenerator.core.LandBiomeRules.MIRE_T1
+        // Mires (boreal peatlands) and fen (lagg collar round swamps and mires): share one lazy erosion + slope read.
+        boolean mayMire = (bf & F_BOREAL) != 0 && slotT[slot] < dev.freshgenerator.core.LandBiomeRules.MIRE_T1
                 && slotT[slot] >= dev.freshgenerator.core.LandBiomeRules.MIRE_LAND_T0 && slotM[slot] >= dev.freshgenerator.core.LandBiomeRules.MIRE_M
-                && ground < dev.freshgenerator.core.LandBiomeRules.MIRE_TOP && boundGround()) {
-            if (slotMireKey[slot] != key) {
-                slotMireKey[slot] = key;
+                && ground >= 63 && ground < dev.freshgenerator.core.LandBiomeRules.MIRE_TOP;
+        boolean mayFen = (bf & F_FEN) != 0 && ground >= 63 && ground <= dev.freshgenerator.core.LandBiomeRules.FEN_MAX_GROUND
+                && slotM[slot] > dev.freshgenerator.core.LandBiomeRules.FEN_M
+                && slotT[slot] >= dev.freshgenerator.core.LandBiomeRules.MIRE_LAND_T0 && slotT[slot] < .20;
+        if ((mayMire || mayFen) && boundGround()) {
+            if (slotWetKey[slot] != key) {
+                slotWetKey[slot] = key;
                 if (climate == null) climate = state.createClimateSampler(SamplerContext.builder().enableCaches().build());
-                double erosion = Climate.unquantizeCoord(climate.sample(qx, Math.floorDiv((int) Math.floor(ground), 4), qz).erosion());
+                slotWetErosion[slot] = Climate.unquantizeCoord(climate.sample(qx, Math.floorDiv((int) Math.floor(ground), 4), qz).erosion());
                 double gx = (speckleGround.at(x + 8, z) - speckleGround.at(x - 8, z)) / 16, gz = (speckleGround.at(x, z + 8) - speckleGround.at(x, z - 8)) / 16;
-                slotMire[slot] = dev.freshgenerator.core.LandBiomeRules.mire(id, slotT[slot], slotM[slot], ground, erosion, Math.hypot(gx, gz));
+                slotWetSlope[slot] = Math.hypot(gx, gz);
             }
-            if (slotMire[slot]) {
+            if (mayMire && dev.freshgenerator.core.LandBiomeRules.mire(id, slotT[slot], slotM[slot], ground, slotWetErosion[slot], slotWetSlope[slot])) {
                 Holder<Biome> h = land[MIRE_INDEX];
                 if (h != null) return h;
             }
+            if (mayFen && dev.freshgenerator.core.LandBiomeRules.fen(id, slotT[slot], slotM[slot], ground, slotWetErosion[slot], slotWetSlope[slot])) {
+                Holder<Biome> h = land[FEN_INDEX];
+                if (h != null) return h;
+            }
         }
-        String kind = dev.freshgenerator.core.LandBiomeRules.classify(id, ocean, (qy << 2) + 2, ground - slotRise[slot], slotT[slot], slotM[slot], slotV[slot]);
+        double plainGround = ground - slotRise[slot];
+        String kind = dev.freshgenerator.core.LandBiomeRules.classify(id, ocean, (qy << 2) + 2, plainGround, plainGround + slotH[slot], slotT[slot], slotM[slot], slotV[slot]);
         if (kind == null) return biome;
-        // A clearing in a forest keeps its grassland: no steppe or semi-desert patch inside the trees.
-        if ((kind.equals(dev.freshgenerator.core.LandBiomeRules.COLD_STEPPE) || kind.equals(dev.freshgenerator.core.LandBiomeRules.SEMI_DESERT))
+        // A clearing in a forest keeps its grassland: no steppe, semi-desert or dry woodland patch inside closed trees.
+        if ((kind.equals(dev.freshgenerator.core.LandBiomeRules.COLD_STEPPE) || kind.equals(dev.freshgenerator.core.LandBiomeRules.SEMI_DESERT)
+                || (kind.equals(dev.freshgenerator.core.LandBiomeRules.DRY_WOODLAND) && (bf & F_LOWLAND) != 0))
                 && clearing(qx, qz)) return biome;
         int idx = dev.freshgenerator.core.LandBiomeRules.BIOMES.indexOf(kind);
         // A native biome (LandBiomeRules.highCold) or one of the mod's.
         Holder<Biome> h = idx < 0 ? byId(kind) : land[idx];
         return h == null ? biome : h;
     }
+    /** Re-reads the source biome on a tall karst tower with the altitude cooling and highland moisture cap of the tower
+     * itself removed (iter51, seed 5630996342356151296 X340 Z546: belt_moisture clamped ph to 0.090 on tower tops). */
+    private Holder<Biome> towerBaseBiome(Holder<Biome> biome, int qx, int qz, int x, int z, double ground, double rise) {
+        double plain = ground - rise;
+        double zt = zoneT.sample(x, z);
+        double delta = dev.freshgenerator.core.SnowLine.effective(zt, plain)
+                - dev.freshgenerator.core.SnowLine.effective(zt, ground);
+        boolean uncapM = plain < 116 && ground >= 112 && moisture != null;
+        if (delta <= 1e-4 && !uncapM) return biome;
+        if (climate == null) climate = state.createClimateSampler(SamplerContext.builder().enableCaches().build());
+        // Sample at surface height (ground) with depth = 0L so tall towers (rise >= 50) never read underground cave depth
+        // or switch belt_depth into raw deep fields, and reject F_KEPT (caves) along with water/shores (iter51 code audit).
+        Climate.TargetPoint p = climate.sample(qx, Math.floorDiv((int) Math.floor(ground), 4), qz);
+        long raised = Climate.quantizeCoord((float) (Climate.unquantizeCoord(p.temperature()) + delta));
+        long hum = p.humidity();
+        if (uncapM) {
+            double ph = Climate.unquantizeCoord(hum);
+            double rm = moisture.sample(x, z);
+            if (rm > ph) hum = Climate.quantizeCoord((float) rm);
+        }
+        Holder<Biome> h = source.getNoiseBiome(new Climate.TargetPoint(raised, hum, p.continentalness(), p.erosion(), 0L, p.weirdness()));
+        return (index.flags(h) & (F_OCEAN | F_RIVER | F_BEACH | F_KEPT)) != 0 ? biome : h;
+    }
     private static final int MIRE_INDEX = dev.freshgenerator.core.LandBiomeRules.BIOMES.indexOf(dev.freshgenerator.core.LandBiomeRules.MIRE);
+    private static final int FEN_INDEX = dev.freshgenerator.core.LandBiomeRules.BIOMES.indexOf(dev.freshgenerator.core.LandBiomeRules.FEN);
     private static final int SALT_FLAT_INDEX = dev.freshgenerator.core.LandBiomeRules.BIOMES.indexOf(dev.freshgenerator.core.LandBiomeRules.SALT_FLAT);
     @SuppressWarnings("unchecked")
-    private final Holder<Biome>[] slotFixFrom = new Holder[16], slotFixTo = new Holder[16];
-    private final double[] slotRise = new double[16];
+    private final Holder<Biome>[] slotFixFrom = new Holder[16], slotFixTo = new Holder[16],
+            slotTowerFrom = new Holder[16], slotTowerTo = new Holder[16];
+    private final double[] slotRise = new double[16], slotH = new double[16], slotGround = new double[16];
     /** Erosion of dry lowland (the column of the native table next to the swamps). */
     private static final long DRY_EROSION = Climate.quantizeCoord(0.3f);
     /** Only answers SeaReach already knows (the level's fallback resolver on the server thread: no exploration there). */
@@ -578,9 +701,9 @@ public final class IslandBiomes {
         return h == null ? biome : h;
     }
 
-    private final long[] slotMireKey = new long[16];
-    private final boolean[] slotMire = new boolean[16];
-    { java.util.Arrays.fill(slotMireKey, Long.MIN_VALUE); }
+    private final long[] slotWetKey = new long[16];
+    private final double[] slotWetErosion = new double[16], slotWetSlope = new double[16];
+    { java.util.Arrays.fill(slotWetKey, Long.MIN_VALUE); }
     private final long[] bandKey = new long[16];
     @SuppressWarnings("unchecked")
     private final Holder<Biome>[] bandFrom = new Holder[16], bandTo = new Holder[16];
@@ -593,16 +716,17 @@ public final class IslandBiomes {
         if (bandKey[slot] != key || bandFrom[slot] != biome) {
             bandKey[slot] = key; bandFrom[slot] = biome;
             if (climate == null) climate = state.createClimateSampler(SamplerContext.builder().enableCaches().build());
-            bandTo[slot] = WarmForestBand.of(source).apply(biome, climate.sample(qx, ((int) Math.floor(ground)) >> 2, qz), (qx << 2) + 2, (qz << 2) + 2);
+            bandTo[slot] = WarmForestBand.of(source).apply(source, biome, climate.sample(qx, ((int) Math.floor(ground)) >> 2, qz), (qx << 2) + 2, (qz << 2) + 2);
         }
         return bandTo[slot];
     }
 
-    /** The salt flat over the floor of a dry basin (HydroField.Column.playa) in a cell near that floor, or the given one. */
+    /** The salt flat over the floor of a dry basin (HydroField.Column.playa) in a cell near that floor, or the given one.
+     * Restricted to dry/open host biomes so a playa straddling into forest or jungle keeps its host biome (iter51). */
     public Holder<Biome> saltFlat(Holder<Biome> biome, int qy, double ground, int playa) {
         if (playa == dev.freshgenerator.core.hydro.HydroModel.NO_WATER) return biome;
         Holder<Biome> h = land[SALT_FLAT_INDEX];
-        if (h == null || (index.flags(biome) & F_OCEAN) != 0) return biome;
+        if (h == null || (index.flags(biome) & F_SALT_HOST) == 0) return biome;
         int y = (qy << 2) + 2;
         return y >= ground - dev.freshgenerator.core.LandBiomeRules.DEPTH ? h : biome;
     }

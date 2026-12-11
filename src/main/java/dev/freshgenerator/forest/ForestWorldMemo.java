@@ -9,7 +9,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeResolver;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
 import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
@@ -32,8 +32,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * no global state). Every candidate's site reads biomes and heights 16-32 blocks around it; neighbouring candidates
  * and chunks asked for the same cells again - the forest was ~22% of the serial decoration queue (Chunk Atlas
  * profile, 23.11). One memo per RandomState (world and data load), bounded: cleared past LIMIT entries. */
-final class ForestWorldMemo {
+public final class ForestWorldMemo {
     private static final Map<RandomState, ForestWorldMemo> WORLDS = new WeakHashMap<>();
+    private static volatile Object[] lastMemo;
+    public static void clearLast() { lastMemo = null; }
     /** Entries per table before it is cleared: the working set is the few chunks being decorated, a million per table
      * held 100+ MB (code audit 24.11 K-9). */
     static final int LIMIT = 1 << 18;
@@ -106,22 +108,61 @@ final class ForestWorldMemo {
         metadataReady = true;
     }
 
+    private final ConcurrentHashMap<Feature, ConcurrentHashMap<Integer, Feature>> adaptedFeatures = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<PlacedFeature, ConcurrentHashMap<Integer, PlacedFeature>> adaptedPlaced = new ConcurrentHashMap<>();
+
     Feature adaptFeature(Feature feature, int sizeBand, int crownBand) {
-        synchronized (growth) { return growth.adapt(feature, sizeBand, crownBand); }
+        int band = (sizeBand << 16) | (crownBand & 0xFFFF);
+        ConcurrentHashMap<Integer, Feature> byBand = adaptedFeatures.get(feature);
+        if (byBand != null) {
+            Feature hit = byBand.get(band);
+            if (hit != null) return hit;
+        }
+        Feature made;
+        synchronized (growth) { made = growth.adapt(feature, sizeBand, crownBand); }
+        if (byBand == null) {
+            ConcurrentHashMap<Integer, Feature> next = new ConcurrentHashMap<>();
+            ConcurrentHashMap<Integer, Feature> priorMap = adaptedFeatures.putIfAbsent(feature, next);
+            byBand = priorMap != null ? priorMap : next;
+        }
+        Feature prior = byBand.putIfAbsent(band, made);
+        return prior != null ? prior : made;
     }
     PlacedFeature adaptPlaced(PlacedFeature feature, int sizeBand, int crownBand) {
-        synchronized (growth) { return growth.adapt(feature, sizeBand, crownBand); }
+        int band = (sizeBand << 16) | (crownBand & 0xFFFF);
+        ConcurrentHashMap<Integer, PlacedFeature> byBand = adaptedPlaced.get(feature);
+        if (byBand != null) {
+            PlacedFeature hit = byBand.get(band);
+            if (hit != null) return hit;
+        }
+        PlacedFeature made;
+        synchronized (growth) { made = growth.adapt(feature, sizeBand, crownBand); }
+        if (byBand == null) {
+            ConcurrentHashMap<Integer, PlacedFeature> next = new ConcurrentHashMap<>();
+            ConcurrentHashMap<Integer, PlacedFeature> priorMap = adaptedPlaced.putIfAbsent(feature, next);
+            byBand = priorMap != null ? priorMap : next;
+        }
+        PlacedFeature prior = byBand.putIfAbsent(band, made);
+        return prior != null ? prior : made;
     }
     private static ResourceKey<DensityFunction> dfKey(String name) {
         return ResourceKey.create(Registries.DENSITY_FUNCTION, Identifier.parse(ForestEnvironment.SETTINGS + "/" + name));
     }
 
     static ForestWorldMemo of(RandomState state) {
-        synchronized (WORLDS) { return WORLDS.computeIfAbsent(state, s -> new ForestWorldMemo()); }
+        Object[] l = lastMemo;
+        if (l != null && ((java.lang.ref.WeakReference<?>) l[0]).get() == state) {
+            ForestWorldMemo m = (ForestWorldMemo) ((java.lang.ref.WeakReference<?>) l[1]).get();
+            if (m != null) return m;
+        }
+        ForestWorldMemo m;
+        synchronized (WORLDS) { m = WORLDS.computeIfAbsent(state, s -> new ForestWorldMemo()); }
+        lastMemo = new Object[]{new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(m)};
+        return m;
     }
 
     /** Noise biome of a quart cell from the world's source, memoized. */
-    Holder<Biome> biome(int qx, int qy, int qz, BiomeResolver source) {
+    Holder<Biome> biome(int qx, int qy, int qz, NoiseBiomeResolver source) {
         long key = quartKey(qx, qy, qz);
         Holder<Biome> b = biomes.get(key);
         if (b != null) return b;

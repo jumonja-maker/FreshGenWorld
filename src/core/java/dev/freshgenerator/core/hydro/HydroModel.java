@@ -88,6 +88,7 @@ public final class HydroModel {
         final long[] term = new long[NODES], down = new long[NODES];
         /** Bit d: neighbour d drains into this node; -1 unknown. */
         final short[] donorBits = new short[NODES];
+        final Group[] group = new Group[NODES];
         final float[] area = new float[NODES], flow = new float[NODES], water = new float[NODES], recvLevel = new float[NODES], bed = new float[NODES];
         /** Continuous climate parameters every node needs (HydroClimate.params): runoff, channel-head area,
          * width/depth factors and the permanent-water factor. Basin parameters are computed on demand at the
@@ -104,6 +105,8 @@ public final class HydroModel {
         }
     }
 
+    private final ConcurrentHashMap<Long, java.util.concurrent.CompletableFuture<Tile>> buildingTile = new ConcurrentHashMap<>();
+
     Tile tile(long key) {
         int ti = ni(key) >> 5, tj = nj(key) >> 5;
         // A direct-mapped table of the tiles read last in front of the map: every node value goes through here, and a
@@ -114,9 +117,31 @@ public final class HydroModel {
         if (t != null && t.ti == ti && t.tj == tj) return t;
         long tk = hashed(node(ti, tj));
         t = tiles.get(tk);
-        if (t == null) t = tiles.computeIfAbsent(tk, k -> sample(ti, tj));
+        if (t == null) t = sampleOnce(tk, ti, tj);
         recent.set(slot, t);
         return t;
+    }
+    /** Deduplicates concurrent sampling of the same model tile without holding a ConcurrentHashMap bin monitor across
+     * sample()/HydroParallel.run() (eliminates 106 ms worker stalls under parallel chunk generation). Strict leaf. */
+    private Tile sampleOnce(long tk, int ti, int tj) {
+        var mine = new java.util.concurrent.CompletableFuture<Tile>();
+        var other = buildingTile.putIfAbsent(tk, mine);
+        if (other != null) return dev.freshgenerator.core.Waits.await(other);
+        try {
+            Tile t = tiles.get(tk);
+            if (t == null) {
+                t = sample(ti, tj);
+                Tile prior = tiles.putIfAbsent(tk, t);
+                if (prior != null) t = prior;
+            }
+            mine.complete(t);
+            return t;
+        } catch (RuntimeException | Error e) {
+            mine.completeExceptionally(e);
+            throw e;
+        } finally {
+            buildingTile.remove(tk, mine);
+        }
     }
     private static final int RECENT_BITS = 5, RECENT_MASK = (1 << RECENT_BITS) - 1;
     private final java.util.concurrent.atomic.AtomicReferenceArray<Tile> recent = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << (2 * RECENT_BITS));
@@ -162,9 +187,14 @@ public final class HydroModel {
             tile.c[k] = (float) inputs.continents(x, z);
             tile.t[k] = (float) inputs.temperature(x, z);
             tile.m[k] = (float) inputs.moisture(x, z);
-            tile.e[k] = (float) inputs.erosion(x, z);
-            tile.setting[k] = (byte) HydroClimate.setting(tile.t[k], tile.m[k], tile.e[k], h).ordinal();
-            HydroClimate.Params p = HydroClimate.params(tile.t[k], tile.m[k], tile.e[k], h);
+            double e = inputs.erosion(x, z);
+            // Warm/hot flat lowlands away from the sea lose mangrove_swamp (LandBiomeRules.correct -> DRY_EROSION 0.30):
+            // gate warm WETLAND inside HydroClimate.params too so the blend box stays continuous across e=0.55 / h=75 (iter51).
+            boolean seaNear = !(tile.t[k] >= 0.2 - HydroClimate.BLEND_T && e > 0.55 - HydroClimate.BLEND_E && h < 75 + HydroClimate.BLEND_H)
+                    || inputs.seaNear(x, z);
+            tile.e[k] = (float) e;
+            tile.setting[k] = (byte) (HydroClimate.setting(tile.t[k], tile.m[k], e, h, seaNear).ordinal() | (seaNear ? 0 : 0x80));
+            HydroClimate.Params p = HydroClimate.params(tile.t[k], tile.m[k], e, h, seaNear);
             // Rain that soaks into a young volcanic cone does not run off (HydroInputs.infiltration).
             tile.runoff[k] = (float) (p.runoff() * (1 - inputs.infiltration(x, z)));
             tile.chanArea[k] = (float) p.channelArea(); tile.widthK[k] = (float) p.widthK();
@@ -184,12 +214,12 @@ public final class HydroModel {
     public double h(long key) { return tile(key).h[idx(key)]; }
     public int x(long key) { return tile(key).x[idx(key)]; }
     public int z(long key) { return tile(key).z[idx(key)]; }
-    public HydroClimate.Setting setting(long key) { return HydroClimate.Setting.values()[tile(key).setting[idx(key)]]; }
+    public HydroClimate.Setting setting(long key) { return HydroClimate.Setting.values()[tile(key).setting[idx(key)] & 0x7F]; }
     /** Continuous channel width and depth factors of a node. */
     double widthK(long key) { return tile(key).widthK[idx(key)]; }
     double depthK(long key) { return tile(key).depthK[idx(key)]; }
     /** Full climate parameters of a node (basin rules: aridity, lake depths). */
-    HydroClimate.Params paramsAt(long key) { Tile t = tile(key); int k = idx(key); return HydroClimate.params(t.t[k], t.m[k], t.e[k], t.h[k]); }
+    HydroClimate.Params paramsAt(long key) { Tile t = tile(key); int k = idx(key); return HydroClimate.params(t.t[k], t.m[k], t.e[k], t.h[k], (t.setting[k] & 0x80) == 0); }
     double moisture(long key) { return tile(key).m[idx(key)]; }
     double dist(long a, long b) { return Math.hypot(x(a) - x(b), z(a) - z(b)); }
     boolean ocean(long key) { Tile t = tile(key); int k = idx(key); return t.h[k] < SEA_LEVEL - 0.5 && t.c[k] < OCEAN_CONTINENTS; }
@@ -223,6 +253,7 @@ public final class HydroModel {
 
     /** Pit reached by steepest descent, or OCEAN_ID. */
     long terminal(long key) {
+        long p0 = 0, p1 = 0, p2 = 0, p3 = 0;
         long[] path = null;
         int pathLen = 0;
         long cur = key, result;
@@ -233,9 +264,21 @@ public final class HydroModel {
             byte r = receiver(cur);
             if (r == OCEAN) { result = OCEAN_ID; t.term[k] = OCEAN_ID; break; }
             if (r == PIT) { result = cur; t.term[k] = cur; break; }
-            if (path == null) path = new long[32];
-            else if (pathLen == path.length) path = Arrays.copyOf(path, path.length << 1);
-            path[pathLen++] = cur;
+            if (path == null) {
+                if (pathLen == 0) p0 = cur;
+                else if (pathLen == 1) p1 = cur;
+                else if (pathLen == 2) p2 = cur;
+                else if (pathLen == 3) p3 = cur;
+                else {
+                    path = new long[32];
+                    path[0] = p0; path[1] = p1; path[2] = p2; path[3] = p3;
+                    path[4] = cur;
+                }
+                pathLen++;
+            } else {
+                if (pathLen == path.length) path = Arrays.copyOf(path, path.length << 1);
+                path[pathLen++] = cur;
+            }
             cur = nb(cur, r);
             if (pathLen > 100_000) {
                 // A flow cycle (code audit 24.11 K-4): never stop the server for it - the water goes to the sea.
@@ -243,7 +286,14 @@ public final class HydroModel {
                 result = OCEAN_ID; break;
             }
         }
-        if (path != null) for (int i = 0; i < pathLen; i++) { long p = path[i]; tile(p).term[idx(p)] = result; }
+        if (path != null) {
+            for (int i = 0; i < pathLen; i++) { long p = path[i]; tile(p).term[idx(p)] = result; }
+        } else {
+            if (pathLen > 0) tile(p0).term[idx(p0)] = result;
+            if (pathLen > 1) tile(p1).term[idx(p1)] = result;
+            if (pathLen > 2) tile(p2).term[idx(p2)] = result;
+            if (pathLen > 3) tile(p3).term[idx(p3)] = result;
+        }
         return result;
     }
 
@@ -310,6 +360,26 @@ public final class HydroModel {
                 next[i] = k;
             }
             table = next; mask = m; threshold = (cap * 3) >>> 2;
+        }
+        void remove(long k) {
+            int i = slot(k, mask);
+            while (true) {
+                long v = table[i];
+                if (v == NONE) return;
+                if (v == k) break;
+                i = (i + 1) & mask;
+            }
+            size--;
+            int hole = i;
+            for (int j = (hole + 1) & mask; ; j = (j + 1) & mask) {
+                long v = table[j];
+                if (v == NONE) { table[hole] = NONE; return; }
+                int ideal = slot(v, mask);
+                if (((hole - ideal) & mask) < ((j - ideal) & mask)) {
+                    table[hole] = v;
+                    hole = j;
+                }
+            }
         }
         void clear() {
             if (size == 0) return;
@@ -423,28 +493,45 @@ public final class HydroModel {
         }
     }
 
-    /** Reusable scratch buffers for consecutive Priority-Flood merges inside group() (eliminates per-merge LongSet/FloodHeap allocations). */
+    /** Reusable scratch buffers for consecutive Priority-Flood merges inside group() (eliminates per-merge LongSet/FloodHeap/seed allocations). */
     private static final class FloodScratch {
         final LongSet visited = new LongSet(64);
         final FloodHeap heap = new FloodHeap();
+        long[] seedBuf = new long[64];
+        int seedLen;
         void reset() {
             visited.clear();
             heap.size = 0;
         }
     }
 
-    /** Primitive sorted union of sorted long[] slices from chain[at..chain.size()) (replaces boxed TreeSet<Long> + streams). */
-    private static long[] mergeSorted(ArrayList<Flood> chain, int at, boolean region) {
+    /** Primitive sorted union of sorted long[] slices from chain[at..chain.size()) into scratch.seedBuf (zero per-merge allocation). */
+    private static void mergeRegionsIntoScratch(ArrayList<Flood> chain, int at, FloodScratch scratch) {
         int total = 0;
+        for (int i = at; i < chain.size(); i++) total += chain.get(i).region.length;
+        long[] buf = scratch.seedBuf;
+        if (buf.length < total) scratch.seedBuf = buf = new long[Math.max(total, buf.length << 1)];
+        int pos = 0;
         for (int i = at; i < chain.size(); i++) {
-            Flood m = chain.get(i);
-            total += region ? m.region.length : m.pits.length;
+            long[] src = chain.get(i).region;
+            System.arraycopy(src, 0, buf, pos, src.length);
+            pos += src.length;
         }
+        Arrays.sort(buf, 0, total);
+        if (total <= 1) { scratch.seedLen = total; return; }
+        int u = 1;
+        for (int i = 1; i < total; i++) if (buf[i] != buf[u - 1]) buf[u++] = buf[i];
+        scratch.seedLen = u;
+    }
+
+    /** Primitive sorted union of sorted pits slices from chain[at..chain.size()). */
+    private static long[] mergePits(ArrayList<Flood> chain, int at) {
+        int total = 0;
+        for (int i = at; i < chain.size(); i++) total += chain.get(i).pits.length;
         long[] buf = new long[total];
         int pos = 0;
         for (int i = at; i < chain.size(); i++) {
-            Flood m = chain.get(i);
-            long[] src = region ? m.region : m.pits;
+            long[] src = chain.get(i).pits;
             System.arraycopy(src, 0, buf, pos, src.length);
             pos += src.length;
         }
@@ -456,9 +543,9 @@ public final class HydroModel {
     }
 
     private Flood flood(long[] seeds, long[] pits, double startLevel, boolean recordPath) {
-        return flood(seeds, pits, startLevel, recordPath, null);
+        return flood(seeds, seeds.length, pits, startLevel, recordPath, null, true);
     }
-    private Flood flood(long[] seeds, long[] pits, double startLevel, boolean recordPath, FloodScratch scratch) {
+    private Flood flood(long[] seeds, int seedLen, long[] pits, double startLevel, boolean recordPath, FloodScratch scratch, boolean clonePits) {
         LongSet visited;
         FloodHeap heap;
         if (scratch != null) {
@@ -466,14 +553,15 @@ public final class HydroModel {
             visited = scratch.visited;
             heap = scratch.heap;
         } else {
-            visited = new LongSet(Math.max(16, seeds.length * 2));
+            visited = new LongSet(Math.max(16, seedLen * 2));
             heap = new FloodHeap();
         }
-        LongLongMap parent = recordPath ? new LongLongMap(Math.max(16, seeds.length * 2)) : null;
+        LongLongMap parent = recordPath ? new LongLongMap(Math.max(16, seedLen * 2)) : null;
         int lastTi = Integer.MIN_VALUE, lastTj = Integer.MIN_VALUE;
         Tile lastTile = null;
-        for (long s : seeds) visited.add(s);
-        for (long s : seeds) {
+        for (int si0 = 0; si0 < seedLen; si0++) visited.add(seeds[si0]);
+        for (int si0 = 0; si0 < seedLen; si0++) {
+            long s = seeds[si0];
             int si = ni(s), sj = nj(s);
             for (int d = 0; d < 8; d++) {
                 int mi = si + DX[d], mj = sj + DZ[d];
@@ -488,7 +576,8 @@ public final class HydroModel {
         double level = startLevel;
         long rim = seeds[0], beyond = NONE;
         double rimH = h(rim);
-        for (long s : seeds) {
+        for (int si0 = 0; si0 < seedLen; si0++) {
+            long s = seeds[si0];
             int ti = ni(s) >> 5, tj = nj(s) >> 5;
             if (ti != lastTi || tj != lastTj) { lastTile = tile(s); lastTi = ti; lastTj = tj; }
             double hs = lastTile.h[idx(s)];
@@ -535,7 +624,7 @@ public final class HydroModel {
             path = new long[len];
             for (int i = 0; i < len; i++) path[i] = rev[len - 1 - i];
         }
-        return new Flood(region, pits.clone(), level, rim, beyond, path);
+        return new Flood(region, clonePits ? pits.clone() : pits, level, rim, beyond, path);
     }
     private final ConcurrentHashMap<Long, java.util.concurrent.CompletableFuture<Flood>> buildingRaw = new ConcurrentHashMap<>();
     private Flood rawFlood(long pit) {
@@ -587,8 +676,8 @@ public final class HydroModel {
         volatile double area = Double.NaN, flow = Double.NaN;
         volatile int water = NO_WATER - 1;
         volatile HydroLakes.Mask mask;
-        /** A dry basin of an arid or semi-arid climate with a proven level (a pan between the rains, decide): its floor is a
-         * salt flat. */
+        /** A dry basin of an arid or hot semi-desert climate with a proven level (a pan between the rains, decide): its
+         * floor is a salt flat. */
         boolean pan;
         /** The salt flat of a pan (playa), lazy: undecided until asked, then the mask or null. */
         volatile HydroLakes.Mask playa;
@@ -619,9 +708,55 @@ public final class HydroModel {
         public long rim() { return flood.rim; }
     }
 
-    Group group(long pit) {
-        Group g = groups.get(hashed(pit));
+    private static final java.lang.invoke.VarHandle GROUPS = java.lang.invoke.MethodHandles.arrayElementVarHandle(Group[].class);
+    private final ConcurrentHashMap<Long, java.util.concurrent.CompletableFuture<Group>> buildingGroupPit = new ConcurrentHashMap<>();
+
+    private Group cachedGroup(long pit) {
+        Tile t = tile(pit); int k = idx(pit);
+        Group g = (Group) GROUPS.getAcquire(t.group, k);
         if (g != null) return g;
+        g = groups.get(hashed(pit));
+        if (g != null) GROUPS.setRelease(t.group, k, g);
+        return g;
+    }
+    private Group publishGroup(long pit, Group g) {
+        Group prior = groups.putIfAbsent(hashed(pit), g);
+        Group kept = prior != null ? prior : g;
+        Tile t = tile(pit);
+        GROUPS.setRelease(t.group, idx(pit), kept);
+        return kept;
+    }
+
+    Group group(long pit) {
+        Tile pt = tile(pit); int pk = idx(pit);
+        Group g = (Group) GROUPS.getAcquire(pt.group, pk);
+        if (g != null) return g;
+        long hk = hashed(pit);
+        g = groups.get(hk);
+        if (g != null) { GROUPS.setRelease(pt.group, pk, g); return g; }
+        // Deduplicate concurrent fill-spill-merge chains on the same pit (strict leaf: group() never calls group()).
+        var mine = new java.util.concurrent.CompletableFuture<Group>();
+        var other = buildingGroupPit.putIfAbsent(hk, mine);
+        if (other != null) return dev.freshgenerator.core.Waits.await(other);
+        try {
+            g = groups.get(hk);
+            if (g != null) {
+                GROUPS.setRelease(pt.group, pk, g);
+                mine.complete(g);
+                return g;
+            }
+            g = computeGroup(pit);
+            mine.complete(g);
+            return g;
+        } catch (RuntimeException | Error e) {
+            mine.completeExceptionally(e);
+            throw e;
+        } finally {
+            buildingGroupPit.remove(hk, mine);
+        }
+    }
+
+    private Group computeGroup(long pit) {
         ArrayList<Flood> chain = new ArrayList<>();
         chain.add(rawFlood(pit));
         FloodScratch scratch = null;
@@ -643,12 +778,13 @@ public final class HydroModel {
                 double level = Double.NEGATIVE_INFINITY;
                 for (int i = at; i < chain.size(); i++) level = Math.max(level, chain.get(i).level);
                 if (scratch == null) scratch = new FloodScratch();
-                Flood merged = flood(mergeSorted(chain, at, true), mergeSorted(chain, at, false), level, false, scratch);
+                mergeRegionsIntoScratch(chain, at, scratch);
+                Flood merged = flood(scratch.seedBuf, scratch.seedLen, mergePits(chain, at), level, false, scratch, false);
                 while (chain.size() > at) chain.remove(chain.size() - 1);
                 chain.add(merged);
                 continue;
             }
-            Group known = groups.get(hashed(q));
+            Group known = cachedGroup(q);
             if (known != null) { stopAt = known; break; }
             chain.add(rawFlood(q));
         }
@@ -663,18 +799,17 @@ public final class HydroModel {
             long[] pits = pitsIn(f);
             PitSet id = new PitSet(pits);
             Group made = makeGroupOnce(id, f, pits);
-            for (long p : made.pits) groups.putIfAbsent(hashed(p), made);
+            for (long p : made.pits) publishGroup(p, made);
         }
-        Group result = groups.get(hashed(pit));
-        if (result == null && stopAt != null) { groups.putIfAbsent(hashed(pit), stopAt); result = groups.get(hashed(pit)); }
+        Group result = cachedGroup(pit);
+        if (result == null && stopAt != null) result = publishGroup(pit, stopAt);
         if (result == null) {
             // Defensive: never leave a pit without a depression (its own flood).
             Flood f = rawFlood(pit);
             long[] pits = pitsIn(f);
             PitSet id = new PitSet(pits);
             Group made = makeGroupOnce(id, f, pits);
-            groups.putIfAbsent(hashed(pit), made);
-            result = groups.get(hashed(pit));
+            result = publishGroup(pit, made);
         }
         return result;
     }
@@ -886,17 +1021,31 @@ public final class HydroModel {
     private final ConcurrentHashMap<PitSet, Group> byPits = new ConcurrentHashMap<>();
     /** Extra coarse depth a semi-arid hollow needs to hold a lake (blocks). */
     static final double SEMI_ARID_DEPTH = 2.0;
-    /** Every pit inside a flood region (nested hollows included). */
+    /** Every pit inside a flood region (nested hollows included), sorted and deduplicated without Long boxing. */
     private long[] pitsIn(Flood f) {
-        TreeSet<Long> pits = new TreeSet<>();
-        for (long p : f.pits) pits.add(p);
-        for (long k : f.region) if (receiver(k) == PIT) pits.add(k);
-        return pits.stream().mapToLong(Long::longValue).toArray();
+        long[] buf = Arrays.copyOf(f.pits, Math.max(f.pits.length + 4, 8));
+        int n = f.pits.length;
+        for (long k : f.region) {
+            if (receiver(k) == PIT) {
+                if (n == buf.length) buf = Arrays.copyOf(buf, buf.length << 1);
+                buf[n++] = k;
+            }
+        }
+        Arrays.sort(buf, 0, n);
+        if (n <= 1) return n == buf.length ? buf : Arrays.copyOf(buf, n);
+        int u = 1;
+        for (int i = 1; i < n; i++) if (buf[i] != buf[u - 1]) buf[u++] = buf[i];
+        return u == buf.length ? buf : Arrays.copyOf(buf, u);
     }
     private Group makeGroup(Flood f, long[] pits) {
         long deepest = pits[0];
         for (long p : pits) if (h(p) < h(deepest) || (h(p) == h(deepest) && p < deepest)) deepest = p;
-        long[] interior = Arrays.stream(f.region).filter(k -> h(k) < f.level).toArray();
+        long[] region = f.region;
+        double fLevel = f.level;
+        long[] tmp = new long[region.length];
+        int nInt = 0;
+        for (long k : region) if (h(k) < fLevel) tmp[nInt++] = k;
+        long[] interior = nInt == tmp.length ? tmp : Arrays.copyOf(tmp, nInt);
         HydroClimate.Params cp = paramsAt(deepest);
         // The climate of a depression is that of its floor, not of its deepest node alone: a flood region of 2 x 2.3 km in a
         // desert (126 pits, 77% of its interior arid) took the humid climate of one pit at its edge, became a lake at Y65 and
@@ -1048,8 +1197,7 @@ public final class HydroModel {
     private final ConcurrentHashMap<Long, Group[]> rimDonors = new ConcurrentHashMap<>();
     private static final Group[] NO_GROUPS = new Group[0];
 
-    /** Upstream neighbours draining into a lattice node: lattice donors, then lakes whose rim it is. */
-    Object[] donors(long key) {
+    private short donorMask(long key) {
         Tile tile = tile(key); int k = idx(key);
         short bits = tile.donorBits[k];
         if (bits < 0) {
@@ -1059,11 +1207,17 @@ public final class HydroModel {
             if (lakes.length > 0) { rimDonors.put(hashed(key), lakes); bits |= 0x100; }
             tile.donorBits[k] = bits;
         }
-        Group[] lakes = NO_GROUPS;
-        if ((bits & 0x100) != 0) {
-            lakes = rimDonors.get(hashed(key));
-            if (lakes == null) lakes = rimLakes(key); // entry not yet visible to this thread
-        }
+        return bits;
+    }
+    private Group[] rimDonorLakes(long key, short bits) {
+        if ((bits & 0x100) == 0) return NO_GROUPS;
+        Group[] lakes = rimDonors.get(hashed(key));
+        return lakes != null ? lakes : rimLakes(key);
+    }
+    /** Upstream neighbours draining into a lattice node: lattice donors, then lakes whose rim it is. */
+    Object[] donors(long key) {
+        short bits = donorMask(key);
+        Group[] lakes = rimDonorLakes(key, bits);
         Object[] out = new Object[Integer.bitCount(bits & 0xFF) + lakes.length];
         int n = 0;
         for (int d = 0; d < 8; d++) if ((bits & (1 << d)) != 0) out[n++] = nb(key, d);
@@ -1086,28 +1240,29 @@ public final class HydroModel {
         }
         return lakes == null ? NO_GROUPS : lakes.toArray(NO_GROUPS);
     }
-    Object[] donors(Group g) {
-        ArrayList<Object> list = new ArrayList<>();
+    private static final long[] NO_LONGS = new long[0];
+    private long[] groupDonors(Group g) {
+        long[] out = null;
+        int n = 0;
         for (long u : g.interior) for (int d = 0; d < 8; d++) {
             long v = nb(u, d);
-            if (!g.isInterior(v) && down(v) == u) list.add(v);
+            if (!g.isInterior(v) && down(v) == u) {
+                if (out == null) out = new long[16];
+                else if (n == out.length) out = Arrays.copyOf(out, out.length << 1);
+                out[n++] = v;
+            }
         }
-        return list.toArray();
+        return out == null ? NO_LONGS : (n == out.length ? out : Arrays.copyOf(out, n));
     }
 
     // ---------------------------------------------------------------- accumulation
 
-    private static final class Frame {
-        final long key; final Group g; Object[] donors; int next; double area, flow;
-        Frame(long key, Group g) { this.key = key; this.g = g; }
-    }
     /** Acquire/release access to the flow of a node: the flow publishes the pair area-flow of the node. With plain reads a
      * thread could see the flow of a node another thread just computed and still its old NaN area, and add NaN to the
      * area of everything downstream for good (audit 01.12 B-1). */
     private static final java.lang.invoke.VarHandle FLOATS = java.lang.invoke.MethodHandles.arrayElementVarHandle(float[].class);
-    private boolean computed(Object o) {
-        if (o instanceof Group g) return !Double.isNaN(g.flow);
-        long k = (Long) o; return !Float.isNaN((float) FLOATS.getAcquire(tile(k).flow, idx(k)));
+    private boolean computedNode(long k) {
+        return !Float.isNaN((float) FLOATS.getAcquire(tile(k).flow, idx(k)));
     }
     /** Catchment area (km²) of a node. */
     public double area(long key) {
@@ -1137,63 +1292,187 @@ public final class HydroModel {
     }
 
     private void accumulate(long start) {
-        if (computed(start)) return;
-        ArrayDeque<Frame> stack = new ArrayDeque<>();
-        HashSet<Object> onStack = new HashSet<>();
-        stack.push(new Frame(start, null)); onStack.add(start);
-        while (!stack.isEmpty()) {
-            Frame f = stack.peek();
-            if (f.donors == null) {
-                if (f.g != null) {
-                    f.donors = donors(f.g);
-                    for (long u : f.g.interior) { f.area += CELL_KM2; f.flow += CELL_KM2 * runoff(u); }
-                } else {
-                    f.donors = donors(f.key);
-                    f.area = CELL_KM2; f.flow = CELL_KM2 * runoff(f.key);
+        if (computedNode(start)) return;
+        int cap = 32, sp = 0;
+        long[] sKey = new long[cap];
+        Group[] sGroup = new Group[cap];
+        short[] sMask = new short[cap];
+        Group[][] sLakes = new Group[cap][];
+        long[][] sGDonors = new long[cap][];
+        int[] sNext = new int[cap];
+        double[] sArea = new double[cap], sFlow = new double[cap];
+        LongSet onNodes = null;
+        sKey[0] = start; sMask[0] = -1;
+        while (sp >= 0) {
+            Group fg = sGroup[sp];
+            if (fg != null) {
+                long[] gd = sGDonors[sp];
+                if (gd == null) {
+                    sGDonors[sp] = gd = groupDonors(fg);
+                    double a = 0, fl = 0;
+                    for (long u : fg.interior) { a += CELL_KM2; fl += CELL_KM2 * runoff(u); }
+                    sArea[sp] = a; sFlow[sp] = fl;
                 }
-            }
-            boolean pushed = false;
-            while (f.next < f.donors.length) {
-                Object d = f.donors[f.next];
-                if (computed(d)) {
-                    if (d instanceof Group g) {
-                        if (g.state == Group.LAKE) { f.area += g.area; f.flow += g.flow; }
-                    } else {
-                        long k = (Long) d; Tile t = tile(k); f.area += t.area[idx(k)];
-                        // Transmission losses of dry land (the donor's own aridity over the link to this node).
-                        f.flow += t.flow[idx(k)] * (f.g != null ? 1 : HydroClimate.transmission(t.runoff[idx(k)], dist(k, f.key)));
+                int nxt = sNext[sp];
+                boolean pushed = false;
+                while (nxt < gd.length) {
+                    long dk = gd[nxt];
+                    if (computedNode(dk)) {
+                        Tile t = tile(dk); int idx = idx(dk);
+                        sArea[sp] += t.area[idx];
+                        sFlow[sp] += t.flow[idx];
+                        nxt++;
+                        continue;
                     }
-                    f.next++;
-                    continue;
+                    boolean on;
+                    if (onNodes != null) on = onNodes.contains(dk);
+                    else { on = false; for (int i = 0; i <= sp; i++) if (sGroup[i] == null && sKey[i] == dk) { on = true; break; } }
+                    if (on) {
+                        dev.freshgenerator.core.Diagnostics.broken("hydro-accumulate-cycle", "FreshGenerator water: a cycle of flow in the drainage model; its area is not counted twice");
+                        nxt++;
+                        continue;
+                    }
+                    sNext[sp] = nxt;
+                    int nextSp = sp + 1;
+                    if (nextSp == cap) {
+                        cap <<= 1;
+                        sKey = Arrays.copyOf(sKey, cap); sGroup = Arrays.copyOf(sGroup, cap);
+                        sMask = Arrays.copyOf(sMask, cap); sLakes = Arrays.copyOf(sLakes, cap);
+                        sGDonors = Arrays.copyOf(sGDonors, cap); sNext = Arrays.copyOf(sNext, cap);
+                        sArea = Arrays.copyOf(sArea, cap); sFlow = Arrays.copyOf(sFlow, cap);
+                    }
+                    sp = nextSp;
+                    sKey[sp] = dk; sGroup[sp] = null; sMask[sp] = -1; sLakes[sp] = null; sGDonors[sp] = null; sNext[sp] = 0;
+                    if (onNodes != null) onNodes.add(dk);
+                    else if (sp >= 24) {
+                        onNodes = new LongSet(64);
+                        for (int i = 0; i <= sp; i++) if (sGroup[i] == null) onNodes.add(sKey[i]);
+                    }
+                    pushed = true;
+                    break;
                 }
-                if (onStack.contains(d)) {
-                    // A cycle of flow: the donor is skipped as everywhere else, but reported (code audit 25.11 Fable K-13).
-                    dev.freshgenerator.core.Diagnostics.broken("hydro-accumulate-cycle", "FreshGenerator water: a cycle of flow in the drainage model; its area is not counted twice");
-                    f.next++;
-                    continue;
-                }
-                stack.push(d instanceof Group g ? new Frame(0, g) : new Frame((Long) d, null));
-                onStack.add(d);
-                pushed = true;
-                break;
-            }
-            if (pushed) continue;
-            stack.pop();
-            if (f.g != null) {
-                onStack.remove(f.g);
-                decide(f.g, f.area, f.flow);
+                if (pushed) continue;
+                double area = sArea[sp], flow = sFlow[sp];
+                sGroup[sp] = null; sGDonors[sp] = null;
+                sp--;
+                decide(fg, area, flow);
             } else {
-                onStack.remove(f.key);
-                Tile t = tile(f.key); int k = idx(f.key);
-                t.area[k] = (float) f.area;
-                FLOATS.setRelease(t.flow, k, (float) f.flow);
+                long fk = sKey[sp];
+                short mask = sMask[sp];
+                Group[] lakes;
+                if (mask < 0) {
+                    sMask[sp] = mask = donorMask(fk);
+                    sLakes[sp] = lakes = rimDonorLakes(fk, mask);
+                    sArea[sp] = CELL_KM2; sFlow[sp] = CELL_KM2 * runoff(fk);
+                } else lakes = sLakes[sp];
+                int nxt = sNext[sp];
+                boolean pushed = false;
+                while (nxt < 8) {
+                    if ((mask & (1 << nxt)) == 0) { nxt++; continue; }
+                    long dk = nb(fk, nxt);
+                    if (computedNode(dk)) {
+                        Tile t = tile(dk); int idx = idx(dk);
+                        sArea[sp] += t.area[idx];
+                        // Transmission losses of dry land (the donor's own aridity over the link to this node).
+                        sFlow[sp] += t.flow[idx] * HydroClimate.transmission(t.runoff[idx], dist(dk, fk));
+                        nxt++;
+                        continue;
+                    }
+                    boolean on;
+                    if (onNodes != null) on = onNodes.contains(dk);
+                    else { on = false; for (int i = 0; i <= sp; i++) if (sGroup[i] == null && sKey[i] == dk) { on = true; break; } }
+                    if (on) {
+                        dev.freshgenerator.core.Diagnostics.broken("hydro-accumulate-cycle", "FreshGenerator water: a cycle of flow in the drainage model; its area is not counted twice");
+                        nxt++;
+                        continue;
+                    }
+                    sNext[sp] = nxt;
+                    int nextSp = sp + 1;
+                    if (nextSp == cap) {
+                        cap <<= 1;
+                        sKey = Arrays.copyOf(sKey, cap); sGroup = Arrays.copyOf(sGroup, cap);
+                        sMask = Arrays.copyOf(sMask, cap); sLakes = Arrays.copyOf(sLakes, cap);
+                        sGDonors = Arrays.copyOf(sGDonors, cap); sNext = Arrays.copyOf(sNext, cap);
+                        sArea = Arrays.copyOf(sArea, cap); sFlow = Arrays.copyOf(sFlow, cap);
+                    }
+                    sp = nextSp;
+                    sKey[sp] = dk; sGroup[sp] = null; sMask[sp] = -1; sLakes[sp] = null; sGDonors[sp] = null; sNext[sp] = 0;
+                    if (onNodes != null) onNodes.add(dk);
+                    else if (sp >= 24) {
+                        onNodes = new LongSet(64);
+                        for (int i = 0; i <= sp; i++) if (sGroup[i] == null) onNodes.add(sKey[i]);
+                    }
+                    pushed = true;
+                    break;
+                }
+                if (pushed) continue;
+                while (nxt < 8 + lakes.length) {
+                    Group g = lakes[nxt - 8];
+                    if (!Double.isNaN(g.flow)) {
+                        if (g.state == Group.LAKE) { sArea[sp] += g.area; sFlow[sp] += g.flow; }
+                        nxt++;
+                        continue;
+                    }
+                    boolean on = isDeciding(g);
+                    for (int i = 0; !on && i <= sp; i++) if (sGroup[i] == g) { on = true; break; }
+                    if (on) {
+                        dev.freshgenerator.core.Diagnostics.broken("hydro-accumulate-cycle", "FreshGenerator water: a cycle of flow in the drainage model; its area is not counted twice");
+                        nxt++;
+                        continue;
+                    }
+                    sNext[sp] = nxt;
+                    int nextSp = sp + 1;
+                    if (nextSp == cap) {
+                        cap <<= 1;
+                        sKey = Arrays.copyOf(sKey, cap); sGroup = Arrays.copyOf(sGroup, cap);
+                        sMask = Arrays.copyOf(sMask, cap); sLakes = Arrays.copyOf(sLakes, cap);
+                        sGDonors = Arrays.copyOf(sGDonors, cap); sNext = Arrays.copyOf(sNext, cap);
+                        sArea = Arrays.copyOf(sArea, cap); sFlow = Arrays.copyOf(sFlow, cap);
+                    }
+                    sp = nextSp;
+                    sKey[sp] = 0; sGroup[sp] = g; sMask[sp] = 0; sLakes[sp] = null; sGDonors[sp] = null; sNext[sp] = 0;
+                    pushed = true;
+                    break;
+                }
+                if (pushed) continue;
+                double area = sArea[sp], flow = sFlow[sp];
+                sLakes[sp] = null;
+                if (onNodes != null) onNodes.remove(fk);
+                sp--;
+                Tile t = tile(fk); int k = idx(fk);
+                t.area[k] = (float) area;
+                FLOATS.setRelease(t.flow, k, (float) flow);
             }
+        }
+    }
+    /** Per-thread stack of basins currently inside decide(): prevents re-entry if a degenerate cycle ever reached them. */
+    private static final ThreadLocal<ArrayList<Group>> DECIDING = ThreadLocal.withInitial(() -> new ArrayList<>(2));
+    private static boolean isDeciding(Group g) {
+        ArrayList<Group> stack = DECIDING.get();
+        for (int i = 0; i < stack.size(); i++) if (stack.get(i) == g) return true;
+        return false;
+    }
+    /** True when at least one perennial wet channel (baseChannel == 2) enters this basin's interior. */
+    private boolean hasWetInflow(Group g) {
+        ArrayList<Group> stack = DECIDING.get();
+        for (int i = 0; i < stack.size(); i++) if (stack.get(i) == g) return false;
+        stack.add(g);
+        try {
+            for (long u : g.interior) {
+                // Interior cells without any outside donor or overflowing rim lake have area = CELL_KM2 < MIN_CHANNEL_AREA.
+                if (donorMask(u) == 0) continue;
+                if (baseChannel(u) == 2) return true;
+            }
+            return false;
+        } finally {
+            stack.remove(stack.size() - 1);
         }
     }
     private void decide(Group g, double area, double flow) {
         HydroClimate.Params cp = paramsAt(g.deepest);
         // Continuous lake rules: the inflow a basin needs to hold a through-flow lake grows with aridity (3.0 in
-        // deserts, 1.5 in savannas, 0 in humid land); below it, arid and semi-arid basins dry up and humid ones keep a pond.
+        // deserts, 1.5 in savannas, 0 in humid land); below it, unfed arid/semi-arid basins stay dry, while a
+        // watertight basin receiving a live perennial river forms a terminal endorheic lake (Group.POND, iter52).
         double arid = Math.max(cp.arid(), g.aridShare), semi = Math.max(cp.semiArid(), g.semiShare);
         double need = 3.0 * arid + 1.5 * semi;
         int state;
@@ -1201,10 +1480,19 @@ public final class HydroModel {
         // without one the basin is dry (no lake without water that still feeds a river).
         if (g.flood.beyond == NONE || g.preLevel == NO_WATER) state = Group.DRY;
         else if (flow >= need) state = Group.LAKE;
-        // Below that inflow an arid or semi-arid basin dries up between the rains (a pan); a humid one keeps a pond.
-        else state = arid >= 0.5 || semi >= 0.5 ? Group.DRY : Group.POND;
+        // Below through-flow need in arid/semi-arid climates: keep unfed hollows dry (no savanna lake explosion),
+        // but turn basins fed by a perennial wet river into terminal endorheic ponds so rivers never dead-end on dry ground.
+        else if (arid >= 0.5 || semi >= 0.5) {
+            state = g.kind == Group.BASIN && !g.sink && !g.ponor && area >= HydroClimate.MIN_CHANNEL_AREA && hasWetInflow(g)
+                    ? Group.POND : Group.DRY;
+        } else {
+            state = Group.POND;
+        }
+        Tile dt = tile(g.deepest); int dk = idx(g.deepest);
+        boolean aboveSea = dt.h[dk] >= SEA_LEVEL || inputs.seaFree(dt.x[dk], dt.z[dk]);
         g.pan = state == Group.DRY && g.kind == Group.BASIN && g.preLevel != NO_WATER && g.flood.beyond != NONE
-                && (arid >= 0.5 || semi >= 0.5);
+                && aboveSea
+                && dev.freshgenerator.core.LandBiomeRules.playaClimate(arid, semi, dt.t[dk], dt.m[dk], Math.max(dt.h[dk], g.preLevel));
         g.area = area;
         g.state = state;
         g.flow = flow; // published last: computed() reads flow
@@ -1226,10 +1514,7 @@ public final class HydroModel {
         // The rim may drain elsewhere; compute the basin directly through its own donors.
         double area = 0, flow = 0;
         for (long u : g.interior) { area += CELL_KM2; flow += CELL_KM2 * runoff(u); }
-        for (Object d : donors(g)) {
-            if (d instanceof Group dg) { decided(dg); if (dg.state == Group.LAKE) { area += dg.area; flow += dg.flow; } }
-            else { long k = (Long) d; area += area(k); flow += flow(k); }
-        }
+        for (long k : groupDonors(g)) { area += area(k); flow += flow(k); }
         if (Double.isNaN(g.flow)) decide(g, area, flow);
     }
 
@@ -1260,10 +1545,9 @@ public final class HydroModel {
     /** A spring: a wet channel node fed by no wet channel and no lake (its water starts here by the flow threshold). */
     public boolean springHead(long key) {
         if (channel(key) != 2) return false;
-        for (Object d : donors(key)) {
-            if (d instanceof Group g) { if (decided(g).state == Group.LAKE) return false; }
-            else if (channel((Long) d) == 2) return false;
-        }
+        short mask = donorMask(key);
+        for (int d = 0; d < 8; d++) if ((mask & (1 << d)) != 0 && channel(nb(key, d)) == 2) return false;
+        for (Group g : rimDonorLakes(key, mask)) if (decided(g).state == Group.LAKE) return false;
         return true;
     }
 
@@ -1284,51 +1568,65 @@ public final class HydroModel {
         if (dn == NONE || dn == OCEAN_ID || dn == BASIN_FLAG || ocean(dn) || area(dn) < HydroClimate.MIN_CHANNEL_AREA) return false;
         // Cheapest tests first (most nodes are not the largest donor of anything): the lake decision of a basin donor
         // builds the lake's block-level fill (audit bench 28.11: 15% of a lowland chunk when it came first).
-        Object[] ds = donors(dn);
+        short mask = donorMask(dn);
         long best = NONE; double ba = -1;
-        for (Object d : ds) if (d instanceof Long dk) {
+        for (int d = 0; d < 8; d++) if ((mask & (1 << d)) != 0) {
+            long dk = nb(dn, d);
             double a = area(dk);
             if (a > ba || (a == ba && dk < best)) { ba = a; best = dk; }
         }
         if (best != key || baseChannel(dn) != 2) return false;
-        for (Object d : ds) {
-            if (d instanceof Long dk) { if (baseChannel(dk) > 0) return false; }
-            else if (d instanceof Group g && decided(g).state == Group.LAKE) return false;
-        }
+        for (int d = 0; d < 8; d++) if ((mask & (1 << d)) != 0 && baseChannel(nb(dn, d)) > 0) return false;
+        for (Group g : rimDonorLakes(dn, mask)) if (decided(g).state == Group.LAKE) return false;
         return true;
     }
     private int channelOnce(long key) {
         Tile t = tile(key); int k = idx(key);
         byte c = t.chan[k];
         if (c != UNKNOWN) return c;
-        ArrayDeque<Long> stack = new ArrayDeque<>();
-        HashSet<Long> onStack = new HashSet<>();
-        stack.push(key); onStack.add(key);
-        while (!stack.isEmpty()) {
-            long n = stack.peek();
+        long[] stack = new long[32];
+        int sp = 0;
+        LongSet onStack = null;
+        stack[0] = key;
+        while (sp >= 0) {
+            long n = stack[sp];
             Tile tn = tile(n); int kn = idx(n);
-            if (tn.chan[kn] != UNKNOWN) { onStack.remove(stack.pop()); continue; }
+            if (tn.chan[kn] != UNKNOWN) { if (onStack != null) onStack.remove(n); sp--; continue; }
             double a = area(n);
-            if (a < HydroClimate.MIN_CHANNEL_AREA) { tn.chan[kn] = 0; onStack.remove(stack.pop()); continue; }
-            Object[] ds = donors(n);
+            if (a < HydroClimate.MIN_CHANNEL_AREA) { tn.chan[kn] = 0; if (onStack != null) onStack.remove(n); sp--; continue; }
+            short mask = donorMask(n);
             boolean pending = false;
-            for (Object d : ds) if (d instanceof Long dk && tile(dk).chan[idx(dk)] == UNKNOWN && !onStack.contains(dk)
-                    && area(dk) >= HydroClimate.MIN_CHANNEL_AREA) {
-                stack.push(dk); onStack.add(dk); pending = true; break;
+            for (int d = 0; d < 8; d++) {
+                if ((mask & (1 << d)) == 0) continue;
+                long dk = nb(n, d);
+                if (tile(dk).chan[idx(dk)] != UNKNOWN) continue;
+                boolean on;
+                if (onStack != null) on = onStack.contains(dk);
+                else { on = false; for (int i = 0; i <= sp; i++) if (stack[i] == dk) { on = true; break; } }
+                if (!on && area(dk) >= HydroClimate.MIN_CHANNEL_AREA) {
+                    if (++sp == stack.length) stack = Arrays.copyOf(stack, stack.length << 1);
+                    stack[sp] = dk;
+                    if (onStack != null) onStack.add(dk);
+                    else if (sp >= 24) { onStack = new LongSet(64); for (int i = 0; i <= sp; i++) onStack.add(stack[i]); }
+                    pending = true; break;
+                }
             }
             if (pending) continue;
-            onStack.remove(stack.pop());
+            if (onStack != null) onStack.remove(n);
+            sp--;
             boolean channel = a >= HydroClimate.channelArea(tn.chanArea[kn], slope(n), h(n)), wetDonor = false;
-            for (Object d : ds) {
-                if (d instanceof Long dk) {
-                    byte dc = tile(dk).chan[idx(dk)];
-                    if (dc > 0) channel = true;
-                    if (dc == 2) wetDonor = true;
-                } else if (d instanceof Group g) {
-                    // State only: the lake's block-level fill needs channel geometry (no recursion).
-                    decided(g);
-                    if (g.state == Group.LAKE) { channel = true; wetDonor = true; }
-                }
+            for (int d = 0; d < 8; d++) {
+                if ((mask & (1 << d)) == 0) continue;
+                long dk = nb(n, d);
+                byte dc = tile(dk).chan[idx(dk)];
+                if (dc > 0) channel = true;
+                if (dc == 2) wetDonor = true;
+            }
+            for (Group g : rimDonorLakes(n, mask)) {
+                // State only: the lake's block-level fill needs channel geometry (no recursion).
+                if (isDeciding(g)) continue;
+                decided(g);
+                if (g.state == Group.LAKE) { channel = true; wetDonor = true; }
             }
             byte r = 0;
             // Permanent water: from WET_FLOW scaled by the climate (savannas need far more catchment than forests,
@@ -1342,9 +1640,13 @@ public final class HydroModel {
     /** Main (largest) channel donor of a node, or NONE. */
     long mainDonor(long key) {
         long best = NONE; double ba = -1;
-        for (Object d : donors(key)) if (d instanceof Long dk && channel(dk) > 0) {
-            double a = area(dk);
-            if (a > ba || (a == ba && dk < best)) { ba = a; best = dk; }
+        short mask = donorMask(key);
+        for (int d = 0; d < 8; d++) if ((mask & (1 << d)) != 0) {
+            long dk = nb(key, d);
+            if (channel(dk) > 0) {
+                double a = area(dk);
+                if (a > ba || (a == ba && dk < best)) { ba = a; best = dk; }
+            }
         }
         return best;
     }
@@ -1391,8 +1693,14 @@ public final class HydroModel {
 
     /** Wet channel donors of a node other than the given one (siblings at a confluence). */
     long[] wetSiblings(long key, long except) {
-        return Arrays.stream(donors(key)).filter(d -> d instanceof Long dk && dk != except && channel(dk) == 2)
-                .mapToLong(d -> (Long) d).toArray();
+        short mask = donorMask(key);
+        long[] tmp = new long[8];
+        int n = 0;
+        for (int d = 0; d < 8; d++) if ((mask & (1 << d)) != 0) {
+            long dk = nb(key, d);
+            if (dk != except && channel(dk) == 2) tmp[n++] = dk;
+        }
+        return n == 0 ? NO_LONGS : Arrays.copyOf(tmp, n);
     }
 
     // ---------------------------------------------------------------- big waterfalls
@@ -1537,14 +1845,27 @@ public final class HydroModel {
     double receivingLevel(long key) {
         Tile t = tile(key); int k = idx(key);
         if (!Float.isNaN(t.recvLevel[k])) return t.recvLevel[k];
-        ArrayList<Long> path = new ArrayList<>();
-        HashSet<Long> seen = new HashSet<>();
+        long[] path = new long[32];
+        int pathLen = 0;
+        LongSet seen = null;
         long cur = key; double result;
         while (true) {
             Tile tc = tile(cur); int kc = idx(cur);
             if (!Float.isNaN(tc.recvLevel[kc])) { result = tc.recvLevel[kc]; break; }
-            if (!seen.add(cur)) { result = Double.NEGATIVE_INFINITY; break; } // defensive: cyclic routing
-            path.add(cur);
+            boolean dup;
+            if (seen != null) dup = !seen.add(cur);
+            else {
+                dup = false;
+                for (int i = 0; i < pathLen; i++) if (path[i] == cur) { dup = true; break; }
+                if (!dup && pathLen == 24) {
+                    seen = new LongSet(64);
+                    for (int i = 0; i < pathLen; i++) seen.add(path[i]);
+                    seen.add(cur);
+                }
+            }
+            if (dup) { result = Double.NEGATIVE_INFINITY; break; } // defensive: cyclic routing
+            if (pathLen == path.length) path = Arrays.copyOf(path, path.length << 1);
+            path[pathLen++] = cur;
             long d = down(cur);
             if (d == OCEAN_ID) { result = SEA_WATER; break; }
             if (d == NONE) { result = Double.NEGATIVE_INFINITY; break; }
@@ -1555,28 +1876,33 @@ public final class HydroModel {
                 break;
             }
             cur = d;
-            if (path.size() > 200_000) {
+            if (pathLen > 200_000) {
                 dev.freshgenerator.core.Diagnostics.broken("hydro-flowpath", "FreshGenerator drainage: flow path from node " + ni(key) + "," + nj(key) + " does not terminate");
                 result = Double.NEGATIVE_INFINITY; break;
             }
         }
-        for (long p : path) tile(p).recvLevel[idx(p)] = (float) result;
+        float fr = (float) result;
+        for (int i = 0; i < pathLen; i++) { long p = path[i]; tile(p).recvLevel[idx(p)] = fr; }
         return result;
     }
+
+    private final ConcurrentHashMap<Group, java.util.concurrent.CompletableFuture<Integer>> buildingWater = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Group, java.util.concurrent.CompletableFuture<HydroOutlet>> buildingOutlet = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Group, java.util.concurrent.CompletableFuture<HydroLakes.Mask>> buildingPlaya = new ConcurrentHashMap<>();
 
     /** Integer top water block of a lake or pond, or NO_WATER (dry basins, sea groups, breaches). */
     public int water(Group g) {
         int w = g.water;
         if (w != NO_WATER - 1) return w;
         decided(g);
-        // One fill per lake (audit 01.12 B-3): every query tile within reach of a lake asks for it, each from its own
-        // worker thread, and the fill of a big lake (up to millions of cells, ~80 MB of queues) ran once per thread. A
-        // monitor, not a future: a thread blocked on it takes no other task (a join of a ForkJoinPool worker does, and that
-        // closed a ring of waits through the query tiles). The fill waits for nothing but its own helpers (HydroParallel:
-        // plain wait) and for upstream lakes only (the outlet of a lake whose rim lies in this one), so no cycle of monitors.
-        synchronized (g) {
+        // Deduplicate per lake via ManagedBlocker (core.Waits) instead of synchronized(g): lets ForkJoinPool compensate
+        // waiting workers without helping unrelated chunk tasks (eliminates 1.54 s monitor stalls on massif).
+        var mine = new java.util.concurrent.CompletableFuture<Integer>();
+        var other = buildingWater.putIfAbsent(g, mine);
+        if (other != null) return dev.freshgenerator.core.Waits.await(other);
+        try {
             w = g.water;
-            if (w != NO_WATER - 1) return w;
+            if (w != NO_WATER - 1) { mine.complete(w); return w; }
             int result = NO_WATER;
             HydroLakes.Mask mask = null;
             if (g.kind == Group.BASIN && (g.state == Group.LAKE || g.state == Group.POND)) {
@@ -1589,7 +1915,13 @@ public final class HydroModel {
             }
             g.mask = mask;
             g.water = result;
+            mine.complete(result);
             return result;
+        } catch (RuntimeException | Error e) {
+            mine.completeExceptionally(e);
+            throw e;
+        } finally {
+            buildingWater.remove(g, mine);
         }
     }
 
@@ -1598,11 +1930,23 @@ public final class HydroModel {
         HydroOutlet o = g.outlet;
         if (o == null) {
             int w = water(g);
-            synchronized (g) { // once per lake, as its water
-                o = g.outlet;
-                if (o == null) {
-                    o = w == NO_WATER || g.state != Group.LAKE ? null : HydroOutlet.build(this, g);
-                    g.outlet = o = o == null ? HydroOutlet.NONE : o;
+            var mine = new java.util.concurrent.CompletableFuture<HydroOutlet>();
+            var other = buildingOutlet.putIfAbsent(g, mine);
+            if (other != null) {
+                o = dev.freshgenerator.core.Waits.await(other);
+            } else {
+                try {
+                    o = g.outlet;
+                    if (o == null) {
+                        o = w == NO_WATER || g.state != Group.LAKE ? null : HydroOutlet.build(this, g);
+                        g.outlet = o = o == null ? HydroOutlet.NONE : o;
+                    }
+                    mine.complete(o);
+                } catch (RuntimeException | Error e) {
+                    mine.completeExceptionally(e);
+                    throw e;
+                } finally {
+                    buildingOutlet.remove(g, mine);
                 }
             }
         }
@@ -1611,7 +1955,8 @@ public final class HydroModel {
 
     /** Outlet channel of a lake whose rim is this node (the lake that overflows into the river starting here). */
     HydroOutlet outletInto(long key) {
-        for (Object d : donors(key)) if (d instanceof Group g && decided(g).state == Group.LAKE) { HydroOutlet o = outlet(g); if (o != null) return o; }
+        short mask = donorMask(key);
+        for (Group g : rimDonorLakes(key, mask)) if (decided(g).state == Group.LAKE) { HydroOutlet o = outlet(g); if (o != null) return o; }
         return null;
     }
 
@@ -1627,35 +1972,50 @@ public final class HydroModel {
     private double waterOnce(long key) {
         Tile t = tile(key); int k = idx(key);
         if (!Float.isNaN(t.water[k])) return t.water[k];
-        ArrayDeque<Long> stack = new ArrayDeque<>();
-        HashSet<Long> onStack = new HashSet<>();
-        stack.push(key); onStack.add(key);
-        while (!stack.isEmpty()) {
-            long n = stack.peek();
+        long[] stack = new long[32];
+        int sp = 0;
+        LongSet onStack = null;
+        stack[0] = key;
+        while (sp >= 0) {
+            long n = stack[sp];
             Tile tn = tile(n); int kn = idx(n);
-            if (!Float.isNaN(tn.water[kn])) { onStack.remove(stack.pop()); continue; }
-            Object[] ds = donors(n);
+            if (!Float.isNaN(tn.water[kn])) { if (onStack != null) onStack.remove(n); sp--; continue; }
+            short mask = donorMask(n);
             boolean pending = false;
-            for (Object d : ds) if (d instanceof Long dk && channel(dk) == 2 && Float.isNaN(tile(dk).water[idx(dk)]) && !onStack.contains(dk)) {
-                stack.push(dk); onStack.add(dk); pending = true; break;
+            for (int d = 0; d < 8; d++) {
+                if ((mask & (1 << d)) == 0) continue;
+                long dk = nb(n, d);
+                if (channel(dk) != 2 || !Float.isNaN(tile(dk).water[idx(dk)])) continue;
+                boolean on;
+                if (onStack != null) on = onStack.contains(dk);
+                else { on = false; for (int i = 0; i <= sp; i++) if (stack[i] == dk) { on = true; break; } }
+                if (!on) {
+                    if (++sp == stack.length) stack = Arrays.copyOf(stack, stack.length << 1);
+                    stack[sp] = dk;
+                    if (onStack != null) onStack.add(dk);
+                    else if (sp >= 24) { onStack = new LongSet(64); for (int i = 0; i <= sp; i++) onStack.add(stack[i]); }
+                    pending = true; break;
+                }
             }
             if (pending) continue;
-            onStack.remove(stack.pop());
+            if (onStack != null) onStack.remove(n);
+            sp--;
             double w = h(n) - 1;
-            for (Object d : ds) {
-                if (d instanceof Long dk) {
-                    if (channel(dk) != 2 || Float.isNaN(tile(dk).water[idx(dk)])) continue;
-                    HydroReach rr = reach(dk);
-                    double dw = tile(dk).water[idx(dk)];
-                    w = Math.min(w, Math.min(dw, rr == null ? Double.POSITIVE_INFINITY : rr.bankCeiling()));
-                    // Below a big waterfall on the main stem the river runs in its gorge, the fall's height lower, until
-                    // the valley floor comes down to it (bigFall): the minimum carries it on downstream.
-                    int big = bigFall(dk);
-                    if (big > 0) w = Math.min(w, gorgeLevel(dk, dw, big));
-                } else if (d instanceof Group g) {
-                    int lw = water(g);
-                    if (g.state == Group.LAKE && lw != NO_WATER) w = Math.min(w, lw);
-                }
+            for (int d = 0; d < 8; d++) {
+                if ((mask & (1 << d)) == 0) continue;
+                long dk = nb(n, d);
+                if (channel(dk) != 2 || Float.isNaN(tile(dk).water[idx(dk)])) continue;
+                HydroReach rr = reach(dk);
+                double dw = tile(dk).water[idx(dk)];
+                w = Math.min(w, Math.min(dw, rr == null ? Double.POSITIVE_INFINITY : rr.bankCeiling()));
+                // Below a big waterfall on the main stem the river runs in its gorge, the fall's height lower, until
+                // the valley floor comes down to it (bigFall): the minimum carries it on downstream.
+                int big = bigFall(dk);
+                if (big > 0) w = Math.min(w, gorgeLevel(dk, dw, big));
+            }
+            for (Group g : rimDonorLakes(n, mask)) {
+                int lw = water(g);
+                if (g.state == Group.LAKE && lw != NO_WATER) w = Math.min(w, lw);
             }
             // The outgoing reach starts at this level: its own first bank is a ceiling too, so the reaches above
             // end exactly where it begins (no unplanned step at the node).
@@ -1678,22 +2038,39 @@ public final class HydroModel {
     private double dryBedOnce(long key) {
         Tile t = tile(key); int k = idx(key);
         if (!Float.isNaN(t.bed[k])) return t.bed[k];
-        ArrayDeque<Long> stack = new ArrayDeque<>();
-        HashSet<Long> onStack = new HashSet<>();
-        stack.push(key); onStack.add(key);
-        while (!stack.isEmpty()) {
-            long n = stack.peek();
+        long[] stack = new long[32];
+        int sp = 0;
+        LongSet onStack = null;
+        stack[0] = key;
+        while (sp >= 0) {
+            long n = stack[sp];
             Tile tn = tile(n); int kn = idx(n);
-            if (!Float.isNaN(tn.bed[kn])) { onStack.remove(stack.pop()); continue; }
-            Object[] ds = donors(n);
+            if (!Float.isNaN(tn.bed[kn])) { if (onStack != null) onStack.remove(n); sp--; continue; }
+            short mask = donorMask(n);
             boolean pending = false;
-            for (Object d : ds) if (d instanceof Long dk && channel(dk) == 1 && Float.isNaN(tile(dk).bed[idx(dk)]) && !onStack.contains(dk)) {
-                stack.push(dk); onStack.add(dk); pending = true; break;
+            for (int d = 0; d < 8; d++) {
+                if ((mask & (1 << d)) == 0) continue;
+                long dk = nb(n, d);
+                if (channel(dk) != 1 || !Float.isNaN(tile(dk).bed[idx(dk)])) continue;
+                boolean on;
+                if (onStack != null) on = onStack.contains(dk);
+                else { on = false; for (int i = 0; i <= sp; i++) if (stack[i] == dk) { on = true; break; } }
+                if (!on) {
+                    if (++sp == stack.length) stack = Arrays.copyOf(stack, stack.length << 1);
+                    stack[sp] = dk;
+                    if (onStack != null) onStack.add(dk);
+                    else if (sp >= 24) { onStack = new LongSet(64); for (int i = 0; i <= sp; i++) onStack.add(stack[i]); }
+                    pending = true; break;
+                }
             }
             if (pending) continue;
-            onStack.remove(stack.pop());
+            if (onStack != null) onStack.remove(n);
+            sp--;
             double b = h(n) - HydroClimate.dryDepth(area(n));
-            for (Object d : ds) if (d instanceof Long dk && channel(dk) == 1 && !Float.isNaN(tile(dk).bed[idx(dk)])) b = Math.min(b, tile(dk).bed[idx(dk)]);
+            for (int d = 0; d < 8; d++) if ((mask & (1 << d)) != 0) {
+                long dk = nb(n, d);
+                if (channel(dk) == 1 && !Float.isNaN(tile(dk).bed[idx(dk)])) b = Math.min(b, tile(dk).bed[idx(dk)]);
+            }
             tn.bed[kn] = (float) b;
         }
         return tile(key).bed[idx(key)];
@@ -1715,12 +2092,15 @@ public final class HydroModel {
     /** The salt flat of a dry basin, or null (the basin is no pan, or its floor is too small or not watertight): the lowest
      * flat of the basin, the cells under PLAYA_DEPTH blocks of a flood over its deepest point - where the water of a rain
      * spreads and dries to a crust (Badwater, Uyuni: a playa is flat to a metre over its whole floor). At least PLAYA_MIN
-     * cells. Once per basin, under its monitor as the lake fills. */
+     * cells. Once per basin via ManagedBlocker. */
     public HydroLakes.Mask playa(Group g) {
         if (g.playaDone) return g.playa;
         decided(g);
-        synchronized (g) {
-            if (g.playaDone) return g.playa;
+        var mine = new java.util.concurrent.CompletableFuture<HydroLakes.Mask>();
+        var other = buildingPlaya.putIfAbsent(g, mine);
+        if (other != null) return dev.freshgenerator.core.Waits.await(other);
+        try {
+            if (g.playaDone) { mine.complete(g.playa); return g.playa; }
             HydroLakes.Mask mask = null;
             if (g.pan && !g.sink && !g.ponor) {
                 int target = Math.min((int) Math.floor(h(g.deepest)) + PLAYA_DEPTH, g.preLevel);
@@ -1729,14 +2109,20 @@ public final class HydroModel {
             }
             g.playa = mask;
             g.playaDone = true;
+            mine.complete(mask);
             return mask;
+        } catch (RuntimeException | Error e) {
+            mine.completeExceptionally(e);
+            throw e;
+        } finally {
+            buildingPlaya.remove(g, mine);
         }
     }
     /** Flood depth over the deepest point of a dry basin that makes its salt flat, and the least flat (cells). */
     static final int PLAYA_DEPTH = 2, PLAYA_MIN = 400;
 
-    /** Dry basins with a salt flat among the basins of a node rectangle (as lakesNear). */
-    List<Group> pansNear(int i0, int j0, int i1, int j1) {
+    /** All BASIN groups touching a node rectangle, scanned once (shared by pansNear and lakesNear in HydroField.build). */
+    LinkedHashSet<Group> basinsNear(int i0, int j0, int i1, int j1) {
         LinkedHashSet<Group> out = new LinkedHashSet<>();
         for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
             long n = node(i, j);
@@ -1747,24 +2133,19 @@ public final class HydroModel {
             if (g.kind != Group.BASIN || !g.flood.contains(n)) continue;
             out.add(g);
         }
+        return out;
+    }
+
+    /** Dry basins with a salt flat among the basins of a node rectangle (as lakesNear). */
+    List<Group> pansNear(int i0, int j0, int i1, int j1) {
         ArrayList<Group> pans = new ArrayList<>();
-        for (Group g : out) { decided(g); if (g.pan && playa(g) != null) pans.add(g); }
+        for (Group g : basinsNear(i0, j0, i1, j1)) { decided(g); if (g.pan && playa(g) != null) pans.add(g); }
         return pans;
     }
 
     List<Group> lakesNear(int i0, int j0, int i1, int j1) {
-        LinkedHashSet<Group> out = new LinkedHashSet<>();
-        for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
-            long n = node(i, j);
-            if (ocean(n)) continue;
-            long t = terminal(n);
-            if (t == OCEAN_ID) continue;
-            Group g = group(t);
-            if (g.kind != Group.BASIN || !g.flood.contains(n)) continue;
-            out.add(g);
-        }
         ArrayList<Group> withWater = new ArrayList<>();
-        for (Group g : out) if (water(g) != NO_WATER) withWater.add(g);
+        for (Group g : basinsNear(i0, j0, i1, j1)) if (water(g) != NO_WATER) withWater.add(g);
         return withWater;
     }
 

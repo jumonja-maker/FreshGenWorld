@@ -73,6 +73,7 @@ class CaveWaterLakesTest {
                 switch (method.getName()) {
                     case "getBlockState": return get((BlockPos) args[0]);
                     case "setBlock": changed.put(((BlockPos) args[0]).immutable(), (BlockState) args[1]); return true;
+                    case "getBiome":
                     case "getNoiseBiome": return plain;
                     case "getMinY": return MIN_Y;
                     case "getHeight": return HEIGHT;
@@ -109,7 +110,7 @@ class CaveWaterLakesTest {
     }
 
     /** Water (the tags are not bound in a unit test: by the fluid itself). */
-    private static boolean water(BlockState s) { return s.getFluidState().getType().isSame(net.minecraft.world.level.material.Fluids.WATER); }
+    private static boolean water(BlockState s) { return s.getFluidState().is(net.minecraft.world.level.material.Fluids.WATER); }
 
     @Test void theSameLakeWhicheverChunkComesFirst() {
         World a = new World(), b = new World();

@@ -1,0 +1,361 @@
+"""Protect the 0.9.1 audit-repair update against the published 0.9.0 release JAR.
+
+Package and emitted-graph contract only; native measurements are separate
+(FreshGenerator-Workspace/caves-0.9.0-2026-11-18, labels v091-*).
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parent.parent
+VERSION = '0.9.8-beta.1'
+CANDIDATE = ROOT / f'build/libs/FreshGenerator-Fabric-26.4-{VERSION}.jar'
+BASELINE = ROOT.parent / 'FreshGenerator-Workspace/release-0.9.1/baseline-0.9.0-alpha.1.jar'
+BASELINE_SHA = 'ac9423cca905034f83af66564168b52ec428a65f1ece8c0984709fc184e6981c'
+P = 'freshgenerator:highlands_v2/'
+DATA = 'data/freshgenerator/worldgen/density_function/highlands_v2/'
+CLASS = 'dev/freshgenerator/'
+MANIFEST = 'freshgenerator-worldgen-manifest.json'
+OCEAN = 'data/freshgenerator/worldgen/noise/highlands_v2/ocean/'
+KARST_ADDED = ('pothole_depth', 'pothole_shift_cross', 'pothole_shift_plan', 'pothole_noise', 'doline_noise', 'junction_sin',
+               'plan_a_distance', 'plan_b_distance', 'plan_a_grad2', 'plan_b_grad2', 'plan_a_gx', 'plan_a_gz', 'plan_b_gx', 'plan_b_gz',
+               'plan_a_inverse_gradient', 'plan_b_inverse_gradient', 'plan_a_nx', 'plan_a_nz', 'plan_b_nx', 'plan_b_nz',
+               'pothole_phase', 'junction_det', 'junction_inverse_det', 'junction_dx', 'junction_dz', 'pothole_junction_noise', 'doline_junction_noise',
+               'junction_sin_at') + tuple(f + s for f in ('plan_a', 'plan_b') for s in ('_jgx', '_jgz', '_jgrad2', '_inverse_gradient_at'))
+OCEAN_NODES = ('basin_mask', 'deep', 'mount_noise', 'province', 'province_neg', 'raw', 'relief', 'ridge_line', 'ridge_mask', 'size',
+               'size_noise', 'trench_line')
+ADDED = frozenset({DATA + 'karst/' + n + '.json' for n in KARST_ADDED}
+                  | {DATA + 'ocean/' + n + '.json' for n in OCEAN_NODES}
+                  | {OCEAN + n + '.json' for n in ('mount', 'province', 'ridge', 'size', 'swell', 'trench')}
+                  | {DATA + 'landscape/' + n + '.json' for n in ('coast_cap', 'coast_profile', 'ocean_relief', 'dry_weight', 'dry_floor')}
+                  # altitude belts (user request 01.12, audit of 9d73e920): one belt index for the lookup erosion, weirdness and humidity
+                  | {DATA + 'landscape/massif/' + n + '.json' for n in ('interior', 'form', 'peaks', 'peaks_noise', 'size', 'size_noise', 'massif',
+                                                                     'belt_offset', 'belt_height', 'belt_rough', 'belt_zone', 'belt_abs_w', 'belt_erosion_floor', 'belt_middle',
+                                                                     'belt_temperature', 'belt_erosion', 'belt_ridges', 'belt_moisture_in', 'belt_depth', 'routed_erosion', 'routed_ridges')}
+                  | {'data/freshgenerator/worldgen/noise/highlands_v2/landscape/' + n + '.json' for n in ('massif_peaks', 'massif_size', 'massif_treeline')}
+                  | {DATA + 'landscape/climate/' + n + '.json' for n in ('highland_band', 'highland_moisture_floor', 'highland_moisture_cap', 'highland_moisture', 'boreal_moisture_floor', 'boreal_fringe_floor', 'boreal_moisture',
+                                                                         'cold_coast_floor', 'coast_erosion', 'frozen_moisture_cap', 'frozen_moisture', 'frozen_erosion', 'frozen_windswept', 'forest_moisture')}
+                  | {'data/freshgenerator/worldgen/structure_set/' + n + '.json' for n in ('ocean_monuments', 'ocean_ruins', 'shipwrecks')}
+                  | {CLASS + n for n in ('core/TerrainRepair.class', 'core/OceanFloor.class', 'core/OceanEcology.class',
+                                         'core/OceanEcology$Community.class', 'core/OceanEcology$Ground.class', 'ocean/OceanEnvironment.class', 'cave/NativeCarverSwitch.class', 'cave/DebugFields.class', 'forest/ForestEnvironment$MixKey.class')})
+CHANGED = frozenset({'data/freshgenerator/worldgen/noise/highlands_v2/karst/doline.json', DATA + 'karst/pothole.json', DATA + 'karst/doline.json', DATA + 'karst/pothole_allow.json', DATA + 'landscape/coast_height.json',
+                     DATA + 'landscape/giant.json', DATA + 'landscape/uplift.json', DATA + 'landscape/height_unguarded.json', DATA + 'regions/biome_vegetation.json', DATA + 'regions/biome_temperature.json', DATA + 'coherent/height.json', 'data/freshgenerator/worldgen/material_rule/highlands_v2/biome_surface.json', 'data/freshgenerator/worldgen/material_rule/highlands_v2/under_biome_surface.json', CLASS + 'core/ForestComposition.class', CLASS + 'core/ForestEcology.class', CLASS + 'forest/NativeTreeGrowth.class', CLASS + 'forest/NativeForestPalette.class', DATA + 'landscape/climate/biome_continents.json', 'data/freshgenerator/worldgen/noise_settings/highlands_v2.json', 'data/freshgenerator/worldgen/material_rule/highlands_v2/surface.json', CLASS + 'core/KarstModel.class', CLASS + 'core/GlacialIce.class', CLASS + 'ice/GlacialSurface$Environment.class', CLASS + 'ice/GlacialSurface.class', CLASS + 'forest/ForestEnvironment.class', CLASS + 'core/LandscapeMaterials$Cover.class',
+                     CLASS + 'mixin/ForestPlacementMixin.class',
+                     CLASS + 'core/LandscapeMaterials.class', CLASS + 'mixin/CaveCarverMixin.class', CLASS + 'surface/EcotonePolicy.class',
+                     CLASS + 'surface/EcotoneSurfaceRule$1.class', CLASS + 'surface/EcotoneSurfaceRule$2.class',
+                     CLASS + 'surface/EcotoneSurfaceRule.class', CLASS + 'village/VillageTerrainModel.class', CLASS + 'core/ForestEcotone.class',
+                     CLASS + 'core/ForestEcotone$Pool.class', CLASS + 'core/ForestEcotone$Share.class', 'fabric.mod.json', MANIFEST})
+
+
+# 0.10 water on land (docs/hydrology-1.0.md): drainage network terrain, river slice and trench removal.
+HYDRO_ADDED = frozenset({DATA + n + '.json' for n in ('coherent/terrain', 'hydrology/biome_ridges', 'hydrology/dry_banks', 'hydrology/ridges_folded_terrain')}
+                        | {CLASS + 'mixin/ChunkGeneratorHydrologyMixin.class', CLASS + 'mixin/NoiseChunkHydrologyMixin.class'}
+                        # audit 23.11: lake ice per water body, river biomes in /locate, no village on the water
+                        | {CLASS + 'mixin/' + n + '.class' for n in ('SnowAndFreezeMixin', 'BiomeSourceRiverMixin', 'VillageWaterMixin',
+                                                                     'StructureStateMixin', 'StructureSetsMixin')}
+                        # creeks 23.11: water disks stay on the bed and edge of their water
+                        | {CLASS + 'mixin/DiskFeatureMixin.class'}
+                        # audit 24.11: cached fallback biomes (explorer maps), lake decision in play
+                        | {CLASS + 'mixin/ServerLevelBiomeMixin.class'}
+                        # speed-up 23.11: per-world memo of the forest adapter's biome and height reads
+                        | {CLASS + 'forest/ForestWorldMemo.class', CLASS + 'surface/EcotoneSurfaceRule$Column.class'}
+                        | {'data/freshgenerator/worldgen/feature/hydro_decor.json', 'data/freshgenerator/worldgen/placed_feature/hydro_decor.json'})
+# code audit 24.11: broken generation invariants reported once instead of a crash; licence texts in the JAR
+CODE_AUDIT_ADDED = frozenset({CLASS + 'core/Diagnostics.class', CLASS + 'forest/NativeForestPalette$Ops.class', 'LICENSE_freshgenerator', 'NOTICE_freshgenerator.md',
+                              # audit 01.12: waits for another thread's tile or plan without running other chunks' tasks
+                              CLASS + 'core/Waits.class', CLASS + 'core/Waits$1.class'})
+HYDRO_PACKAGES = (CLASS + 'core/hydro/', CLASS + 'hydrology/')
+# 0.10 villages and roads (user request 24.11): adapted village and outpost sets, the road feature and its classes.
+ROAD_PACKAGES = (CLASS + 'road/', CLASS + 'core/road/')
+ROAD_ADDED = frozenset({'data/freshgenerator/worldgen/structure_set/' + n + '.json' for n in ('villages', 'pillager_outposts')}
+                       | {'data/freshgenerator/worldgen/' + r + '/village_roads.json' for r in ('feature', 'placed_feature')}
+                       # code audits 25.11: no native lava lake on a road
+                       | {CLASS + 'mixin/RoadLakeMixin.class'}
+                       # audit 28.11 places: retaining walls of hillside village plots (VillageTerrainPlan.wall)
+                       | {CLASS + 'mixin/VillageWallMixin.class'}
+                       # user request 28.11: taller ice spikes in the current world
+                       | {CLASS + 'mixin/TallIceSpikeMixin.class', CLASS + 'ice/TallIceSpikes.class'}
+                       # user request 30.11: underground aquifer pools keep a rim instead of spilling into the cave
+                       | {CLASS + 'mixin/CavePoolMixin.class'}
+                       # audit 30.11: template palettes fill their block lists safely when villages are planned side by side
+                       | {CLASS + 'mixin/TemplatePaletteMixin.class'}
+                       # audit 01.12: no village on steep ground, no house over a drop (VillageSite); roads planned ahead
+                       | {CLASS + 'village/VillageSite.class', CLASS + 'mixin/RoadAheadMixin.class'}
+                       # iter52: keep hillside/edge village farm & trough water watertight without moving crops
+                       | {CLASS + 'village/VillageWaterContain.class', CLASS + 'mixin/VillageWaterContainMixin.class'}
+                       # user 30.11: the voids of each chunk after its noise, for the cave lakes across chunk borders
+                       | {CLASS + 'mixin/CaveVoidsMixin.class'}
+                       # user request 26.11: volcanic vents instead of the native surface lava lakes
+                       | {'data/freshgenerator/worldgen/' + r + '/volcanic_vent.json' for r in ('feature', 'placed_feature')}
+                       | {CLASS + n + '.class' for n in ('volcano/VolcanicVents', 'core/volcano/VolcanicVent', 'core/volcano/VolcanicVent$Kind')})
+# World 1.0 (user request 26.11, docs/world-1.0.md): mountain ranges, desert relief, escarpments, volcanoes and craters,
+# ecotone borders, the deeper world and its caves. New resources live under their own prefixes; the classes are the
+# landform package, their core models and two mixins.
+WORLD_PREFIXES = tuple(DATA + p for p in ('landscape/range/', 'landscape/desert/', 'landscape/escarpment/', 'karst/speleo/')) \
+    + tuple('data/freshgenerator/worldgen/noise/highlands_v2/' + p for p in ('landscape/range/', 'landscape/desert/', 'landscape/escarpment/', 'karst/speleo/'))
+WORLD_ADDED = frozenset({'data/freshgenerator/dimension_type/overworld.json', DATA + 'landscape/pre_landform.json',
+                         DATA + 'landscape/relief_shape.json', DATA + 'landscape/climate/frozen_moisture_base.json',
+                         DATA + 'landscape/climate/zone_temperature_unstretched.json', DATA + 'landscape/climate/surface_temperature_base.json',
+                         DATA + 'landscape/climate/ecotone_noise.json', DATA + 'landscape/climate/local_relief.json',
+                         'data/freshgenerator/worldgen/noise/highlands_v2/landscape/climate/ecotone_noise.json'}
+                        # user request 29.11: the deep ocean (abyss target floor, read-once root, cut) and monuments on the floor
+                        | {DATA + 'ocean/' + n + '.json' for n in ('abyss', 'base', 'cut')}
+                        | {CLASS + n + '.class' for n in ('mixin/MonumentFloorMixin', 'mixin/MonumentRoomsMixin', 'ocean/MonumentFloor')}
+                        # audit 29.11: mountain ranges keep their raw height above the remap (backbone weight on range uplift)
+                        | {DATA + 'landscape/' + n + '.json' for n in ('relief_shape_base', 'relief_shape_range_t')})
+WORLD_PACKAGES = (CLASS + 'landform/', CLASS + 'core/Landforms', CLASS + 'core/LandformMaterials', CLASS + 'core/CaveRooms', CLASS + 'core/CaveHalls',
+                  CLASS + 'core/DuneField', CLASS + 'core/GradientNoise', CLASS + 'core/MountainRanges',
+                  CLASS + 'mixin/DeepWorldMixin', CLASS + 'mixin/DeepLavaMixin', CLASS + 'mixin/DeepStructureMixin',
+                  CLASS + 'mixin/BadlandsPillarMixin',
+                  # user request 28.11: height distribution of the land (monotonic remap of the raw height)
+                  CLASS + 'core/ReliefShape',
+                  # user request 08.12: rock strata of steep faces by geological province
+                  CLASS + 'core/Strata',
+                  # iter49 cleanup (09.12): shared lock-free cell cache for coast-form models
+                  CLASS + 'core/CellMemo')
+WORLD_CHANGED = frozenset({DATA + 'karst/' + n + '.json' for n in ('floor_guard', 'level_deep_tube', 'level_main_tube', 'network')}
+                           | {DATA + 'landscape/' + n + '.json' for n in ('height_excess', 'height_limited')}
+                           # user's world 28.11: inclined cave entrances open to the sky where their roof would be thin
+                           | {DATA + 'karst/ramp.json'}
+                           # user request 29.11: the sea part of the coastal floor follows the deep ocean (land part unchanged)
+                           | {DATA + 'landscape/coastal_floor.json'}
+                           | {CLASS + 'mixin/GlacialSurfaceMixin.class'}
+                           | {DATA + 'landscape/climate/surface_temperature.json', 'data/minecraft/worldgen/world_preset/normal.json'}
+                           | {'data/freshgenerator/worldgen/world_preset/' + n + '.json' for n in ('highlands_v2', 'world')}
+                           # user request 02.12: the floors and walls of the cracks of the rifts, at every depth (first rule)
+                           | {'data/freshgenerator/worldgen/material_rule/highlands_v2/material_root.json'})
+# The underground and the ocean 1.0 (user request 30.11, docs/underworld-ocean-1.0.md): ores by geology, cave biomes,
+# depth tiers, underground water and the ocean. New resources under their own names; the classes are the underground
+# package, its pure core models and their mixins.
+UNDERGROUND_ADDED = frozenset({'data/freshgenerator/worldgen/' + r + '/' + n + '.json'
+                               for r in ('feature', 'placed_feature') for n in ('geology_ores', 'cave_decor', 'surface_debris')}
+                              | {'data/minecraft/tags/worldgen/biome/is_overworld.json',
+                                 'data/minecraft/tags/worldgen/biome/spawns_cold_variants_underground.json'})
+UNDERGROUND_PREFIXES = ('data/freshgenerator/worldgen/biome/',)
+# Transitional land biomes from vanilla blocks (user request 03.12, core/LandBiomeRules, LandBiomeCompiler): the biomes share
+# the prefix above; the gameplay tags they join and their rules are listed here.
+LAND_BIOME_ADDED = frozenset({'data/minecraft/tags/worldgen/biome/' + t + '.json'
+                              for t in ('is_forest', 'is_mountain', 'spawns_cold_variant_farm_animals', 'spawns_gold_rabbits',
+                                        'spawns_warm_variant_farm_animals', 'spawns_warm_variant_frogs')}
+                             | {CLASS + 'core/LandBiomeRules.class'}
+                             # fjords (user request 04.12): the drowned troughs of cold high coasts, a pure core model
+                             | {CLASS + 'core/Fjords' + s + '.class' for s in ('', '$Fjord', '$Inputs')}
+                             # coast forms (user request 04.12): skerries, karst towers, coral reefs and atolls, pure core models
+                             | {CLASS + 'core/' + c + '.class' for c in ('CoastForms', 'CoastForms$Inputs', 'CoastForms$OpenSea', 'CoastForms$OpenSea$Ground',
+                                                                    'Skerries', 'Skerries$Islet', 'Skerries$Site',
+                                                                    'TowerKarst', 'TowerKarst$Province', 'TowerKarst$Tower',
+                                                                    'CoralReefs', 'CoralReefs$Atoll', 'CoralReefs$Reef')}
+                             # cliffed coasts (user request 08.12): wave-cut benches and sea stacks, a pure core model
+                             | {CLASS + 'core/' + c + '.class' for c in ('SeaCliffs', 'SeaCliffs$Site', 'SeaCliffs$Stack')}
+                             # the snow line (user request 05.12): snow and ice by zone climate and height, not by biome; the
+                             # client draws the server's snow line (corners of each chunk sent with it)
+                             | {CLASS + n + '.class' for n in ('core/SnowLine', 'mixin/LevelSnowMixin', 'mixin/PlayerChunkSenderMixin',
+                                                               'mixin/client/ClientLevelSnowMixin', 'client/ClientSnow', 'client/FreshGeneratorClient')}
+                             # Distant Horizons 3.4.0 compatibility (09.12): compile frozen long-range nodes through the world's compiler
+                             | {CLASS + 'mixin/DensityFunctionCompilerMixin.class'}
+                             # iter48-50 speed & C2ME safety (09.12): bit-exact SplineFunction, sky-clipped doFill, banded getBaseHeight, material-rule pruning, own-chunk CaveVoids release, 2D Perlin slice, flat 2D DAG compiler, uniform aquifer slab
+                             | {CLASS + 'mixin/' + m + '.class' for m in (
+                                 'SplineFunctionMixin', 'NoiseBasedAquiferAccessor', 'NoiseBasedChunkGeneratorMixin',
+                                 'MaterialRuleContextExtAccessor', 'BiomeConditionMixin', 'NotConditionMixin',
+                                 'ConditionRuleMixin', 'SequenceRuleMixin', 'OreVeinRuleMixin', 'CaveVoidsReleaseMixin',
+                                 'GradientNoiseAccessor', 'NoiseStackLayerAccessor', 'NoiseStackPerlinMixin',
+                                 'NoiseBasedAquiferMixin', 'RangeChoiceSamplerAccessor', 'RangeChoiceConstSamplerAccessor',
+                                 'RoundSamplerAccessor', 'RoundIntSamplerAccessor', 'ShiftBSamplerAccessor',
+                                 'GradientClampedAccessor')})
+LAND_BIOME_CHANGED = frozenset({'assets/freshgenerator/lang/' + l + '.json' for l in ('en_us', 'ru_ru')}
+                               # the dryness of a hot zone holds on its cool domes too (inverted biomes, 03.12)
+                               | {DATA + 'landscape/climate/lookup_moisture.json'}
+                               # iter51: four transitional land biomes + cloud_forest join ForestHabitat / ForestEcotone
+                               | {CLASS + 'core/ForestHabitat.class'})
+UNDERGROUND_PACKAGES = (CLASS + 'underground/', CLASS + 'core/Kimberlite', CLASS + 'core/CoalSeams', CLASS + 'core/Craton',
+                        CLASS + 'core/Dolines', CLASS + 'core/LavaTubes',
+                        CLASS + 'mixin/GeologyOreMixin', CLASS + 'mixin/CaveBiomeListMixin',
+                        CLASS + 'mixin/StructureCaveBiomeMixin')
+HYDRO_CHANGED = frozenset({DATA + n + '.json' for n in ('base_offset', 'cave_access/land', 'coherent/surface_density', 'preliminary_surface_level',
+                                                         'karst/entrance_allow', 'karst/entrance_deep', 'karst/entrance_depth', 'karst/entrance_flare',
+                                                         'karst/ramp_centre', 'karst/roof_guard')}
+                          | {CLASS + 'FreshGenerator.class', 'freshgenerator.mixins.json'}
+                          # audit 23.11: village grading reads the water level of rivers and lakes
+                          | {CLASS + 'village/VillageTerrainPlan.class'})
+
+
+# 0.10 climate shape (user request 23.11): underground climate follows the surface, meandering climate borders
+# (domain-warp layers), island climate over zone temperature and biome moisture.
+CLIMATE_WARPS = ('warp_large', 'warp_mid', 'warp_fine', 'warp_detail')
+CLIMATE_ADDED = frozenset({DATA + 'landscape/climate/' + w + '_' + a + '.json' for w in CLIMATE_WARPS for a in 'xz'}
+                          | {'data/freshgenerator/worldgen/noise/highlands_v2/landscape/climate/' + w + '_' + a + '.json' for w in CLIMATE_WARPS for a in 'xz'}
+                          # user 05.12: the altitude cooling reads a height jittered by a local climate noise (no ruled belts)
+                          | {DATA + 'landscape/climate/cooling_height.json', 'data/freshgenerator/worldgen/noise/highlands_v2/landscape/climate/cooling_jitter.json'}
+                          | {DATA + 'landscape/climate/zone_temperature_local.json', DATA + 'landscape/climate/biome_moisture_local.json',
+                             # audit 02.12: the raw coastal biome continentalness, before the ranges raise it
+                             DATA + 'landscape/climate/surface_continents_point.json'}
+                          # code audit 01.12 (06 2.3): the forest temperature with the island offset
+                          | {DATA + 'landscape/climate/forest_temperature.json'}
+                          | {DATA + 'landscape/climate/warp_field_' + a + '.json' for a in 'xz'}
+                          | {DATA + 'landscape/climate/dither_' + f + '.json' for f in ('temperature', 'moisture')}
+                          | {'data/freshgenerator/worldgen/noise/highlands_v2/landscape/climate/' + d + '_' + f + '.json'
+                             for d in ('dither_coarse', 'dither_fine', 'dither_detail') for f in 'tm'})
+CLIMATE_PACKAGES = (CLASS + 'climate/', CLASS + 'core/IslandClimate', CLASS + 'core/NodeTable')
+CLIMATE_CHANGED = frozenset({DATA + 'landscape/climate/' + n + '.json' for n in ('regional_temperature', 'regional_vegetation', 'zone_temperature', 'biome_moisture',
+                                                                                    'altitude_cooling', 'surface_continents')})
+MC264_PRESETS = ('balanced_v1', 'balanced_v2', 'highlands_v1', 'highlands_v2')
+MC264_ADDED = frozenset(
+    {CLASS + 'mixin/CompileSeedAccessor.class', CLASS + 'mixin/RandomStateFrostMixin.class'}
+    | {f'data/freshgenerator/worldgen/material_rule/{p}/{f}'
+     for p in MC264_PRESETS for f in ('biome_surface/ice_caves.json', 'ice_cave_bands.json')}
+)
+MC264_CHANGED = frozenset(
+    {'META-INF/MANIFEST.MF',
+     CLASS + 'mixin/GlacialMaterialMixin.class',
+     CLASS + 'mixin/NoiseChunkVillageMixin.class',
+     CLASS + 'mixin/VillageTerrainMixin.class',
+     DATA + 'coherent/native_cave_body.json',
+     DATA + 'karst/body.json',
+     'data/freshgenerator/worldgen/material_rule/highlands_v2/underground.json'}
+    | {f'data/freshgenerator/worldgen/density_function/{p}/{f}'
+       for p in MC264_PRESETS for f in ('caves/noodle.json', 'chunk_surface_level.json', 'ore_vein/mask.json', 'ore_vein/toggle.json')}
+    | {f'data/freshgenerator/worldgen/density_function/{p}/final_density.json' for p in ('balanced_v1', 'balanced_v2', 'highlands_v1')}
+    | {f'data/freshgenerator/worldgen/material_rule/{p}/{f}'
+       for p in ('balanced_v1', 'balanced_v2', 'highlands_v1') for f in ('biome_surface.json', 'material_root.json', 'under_biome_surface.json', 'underground.json')}
+    | {f'data/freshgenerator/worldgen/noise_settings/{p}.json' for p in ('balanced_v1', 'balanced_v2', 'highlands_v1')}
+)
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def validate(candidate=CANDIDATE, baseline=BASELINE):
+    baseline, candidate = Path(baseline), Path(candidate)
+    require(hashlib.sha256(baseline.read_bytes()).hexdigest() == BASELINE_SHA, 'Wrong 0.9.0 baseline JAR')
+    with ZipFile(baseline) as z:
+        old = {n: hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if not n.endswith('/')}
+        old_meta = json.loads(z.read('fabric.mod.json'))
+        old_coast = json.loads(z.read(DATA + 'landscape/coast_height.json'))
+        old_depth = json.loads(z.read(DATA + 'ecotone/biome_depth.json'))
+    with ZipFile(candidate) as z:
+        names = [n for n in z.namelist() if not n.endswith('/')]
+        require(len(names) == len(set(names)), 'Duplicate ZIP entries')
+        new = {n: hashlib.sha256(z.read(n)).hexdigest() for n in names}
+        require(not set(old) - set(new), f'Unexpected removals: {sorted(set(old) - set(new))}')
+        added = set(new) - set(old)
+        hydro_classes = {n for n in added if n.startswith(HYDRO_PACKAGES + CLIMATE_PACKAGES + ROAD_PACKAGES) and n.endswith('.class')}
+        require(any(n.endswith('core/road/RoadRouter.class') for n in hydro_classes) and any(n.endswith('road/VillageRoads.class') for n in hydro_classes),
+                'Village roads missing')
+        require(any(n.endswith('core/hydro/HydroModel.class') for n in hydro_classes), 'Drainage model missing')
+        require(any(n.endswith('core/IslandClimate.class') for n in hydro_classes), 'Island climate model missing')
+        expected_added = ADDED | HYDRO_ADDED | CLIMATE_ADDED | CODE_AUDIT_ADDED | ROAD_ADDED | WORLD_ADDED
+        world = {n for n in added if n.startswith(WORLD_PREFIXES) or (n.startswith(WORLD_PACKAGES) and n.endswith('.class'))}
+        underground = {n for n in added if n.startswith(UNDERGROUND_PREFIXES) or (n.startswith(UNDERGROUND_PACKAGES) and n.endswith('.class'))}
+        require(any(n.endswith('underground/GeologyOres.class') for n in underground), 'Underground layers missing')
+        require(any(n.endswith('landform/LandformDensity.class') for n in world) and any(n.endswith('karst/speleo/network.json') for n in world),
+                'World 1.0 layers missing')
+        expected_added = expected_added | UNDERGROUND_ADDED | LAND_BIOME_ADDED | MC264_ADDED
+        require(added - hydro_classes - world - underground == expected_added, f'Unreviewed additions: {sorted((added - hydro_classes - world - underground) ^ expected_added)}')
+        changed = {n for n in set(old) & set(new) if old[n] != new[n]}
+        expected_changed = CHANGED | HYDRO_CHANGED | CLIMATE_CHANGED | WORLD_CHANGED | LAND_BIOME_CHANGED | MC264_CHANGED
+        require(changed == expected_changed, f'Unreviewed or missing changes: {sorted(changed ^ expected_changed)}')
+        decode = lambda n: json.loads(z.read(n))
+        for entry in ('IceLavaCraters', 'IceCraterDecor', 'IceDecor', 'IceSprings', 'UnderLayers$IceBand'):
+            require(CLASS + 'underground/' + entry + '.class' in new, 'Missing ice cave runtime: ' + entry)
+        require('data/minecraft/worldgen/biome/ice_caves.json' not in new, 'The deep ice cave must use the game biome')
+        require(decode('data/minecraft/tags/worldgen/biome/spawns_cold_variants_underground.json') ==
+                {'replace': False, 'values': ['freshgenerator:ice_caves']},
+                'Enable cold variants underground in the upper ice cave while retaining the native biome tag')
+        upper = decode('data/freshgenerator/worldgen/biome/ice_caves.json')
+        monster = upper['attributes']['minecraft:gameplay/natural_mob_spawns']['argument']['spawns_by_category']['monster']
+        weights = {entry['type']: (entry['weight'], entry['count']) for entry in monster}
+        require(weights.get('minecraft:frostbite') == (15, 2) and weights.get('minecraft:stray') == (75, 4)
+                and 'minecraft:slime' not in weights, 'Invalid upper ice cave spawns')
+        require(decode(DATA + 'landscape/coast_profile.json') == old_coast, 'Original coastal profile must be kept verbatim')
+        coast = decode(DATA + 'landscape/coast_height.json')['input']
+        require(coast == {'type': 'minecraft:min', 'left': P + 'landscape/coast_profile', 'right': P + 'landscape/coast_cap'},
+                'Coastal height must read the profile once, limited by the ceiling only')
+        cap = json.dumps(decode(DATA + 'landscape/coast_cap.json'))
+        require('65.0' in cap and P + 'landscape/coast_rock' in cap and P + 'continents' in cap, 'Coastal ceiling inputs')
+        giant = json.dumps(decode(DATA + 'landscape/giant.json'))
+        require(all(s in giant for s in (P + 'ridges_folded', P + 'landscape/land', P + 'landscape/province', P + 'landscape/giant_noise', '-0.65', '-0.95', '0.3')),
+                'Giant uplift: regional base, wide valley clearance and broad ridge window')
+        require(decode(DATA + 'ecotone/biome_depth.json') == old_depth, 'A11 deferred: biome depth stays exactly 0.9.0')
+        pothole = json.dumps(decode(DATA + 'karst/pothole.json'))
+        require(P + 'karst/pothole_shift_cross' in pothole and P + 'karst/pothole_shift_plan' in pothole, 'Pothole pitches not wired')
+        choice = decode(DATA + 'karst/pothole.json')['left']['left']['left']
+        require(choice['type'] == 'minecraft:range_choice' and choice['input'] == P + 'karst/pothole_noise'
+                and 'pothole_shift' not in json.dumps(choice['when_in_range']), 'Pitch geometry must be evaluated only near pothole sites')
+        shift = decode(DATA + 'karst/pothole_shift_cross.json')
+        # Update 19.11 (C1): the helix phase follows absolute height (320 - Y), shared by all columns of a shaft.
+        require(shift['type'] == 'minecraft:spline' and shift['spline']['coordinate'] == P + 'karst/pothole_phase', 'Pitches follow one phase')
+        require(decode(DATA + 'karst/pothole_phase.json') == {'type': 'minecraft:sub', 'left': 320.0, 'right': 'minecraft:y'}, 'Absolute helix phase')
+        points = shift['spline']['points']
+        require(points[0] == {'location': 0.0, 'value': 0.0, 'derivative': 0.0} and points[1]['location'] >= 8, 'Helix starts above the build height')
+        require(P + 'karst/junction_sin_at' in pothole and P + 'karst/junction_dx' in pothole, 'Shaft judged and placed at the junction point')
+        require(points[-1]['location'] >= 330 and max(abs(p['value']) for p in points) <= 4.5 * 1.25 + 1e-6, 'Winding covers the shaft, bounded swing')
+        require(decode(DATA + 'karst/pothole_depth.json') == {'type': 'minecraft:sub', 'left': P + 'coherent/terrain', 'right': 'minecraft:y'}, 'Depth below the carved surface')
+        terrain = decode(DATA + 'coherent/terrain.json')
+        require(terrain['type'] == 'freshgenerator:hydrology' and terrain['base'] == P + 'landscape/dry_floor', 'Drainage terrain over the ground')
+        require(decode(DATA + 'hydrology/dry_banks.json').get('output') == 'dry_banks', 'Dry-bank mask')
+        offset = json.dumps(decode(DATA + 'base_offset.json'))
+        require(P + 'hydrology/ridges_folded_terrain' in offset and '"' + P + 'ridges_folded"' not in offset, 'Native river trench removed from the terrain spline')
+        settings = decode('data/freshgenerator/worldgen/noise_settings/highlands_v2.json')
+        require(settings['noise_router']['ridges'] == P + 'hydrology/biome_ridges', 'Native river slice removed from the biome table')
+        require(any(d['label'] == 'FreshGenerator hydrology' for d in settings['debug_functions']), 'Hydrology binding label')
+        villages = decode('data/freshgenerator/worldgen/structure_set/villages.json')['placement']
+        # audit 01.12: about half the native villages (34 chunks with a chance of 0.6 per cell), at least 272 blocks apart
+        require(villages['spacing'] >= 34 and villages['separation'] >= 16 and villages.get('frequency', 1) <= 0.6
+                and villages['salt'] == 10387312, 'Fewer villages without clusters, native salt')
+        outposts = decode('data/freshgenerator/worldgen/structure_set/pillager_outposts.json')['placement']
+        require(outposts['exclusion_zone']['other_set'] == 'freshgenerator:villages', 'Outposts keep clear of the adapted villages')
+        for name in ('coherent/surface_density', 'preliminary_surface_level', 'karst/roof_guard'):
+            text = json.dumps(decode(DATA + name + '.json'))
+            require(P + 'coherent/terrain' in text and P + 'coherent/height"' not in text, f'{name} follows the carved terrain')
+        for name in ('karst/entrance_allow', 'karst/pothole_allow'):
+            require(P + 'hydrology/dry_banks' in json.dumps(decode(DATA + name + '.json')), f'{name} keeps clear of water')
+        for axis, name in (('temperature', 'surface_temperature'), ('vegetation', 'frozen_moisture')):
+            require(decode(DATA + 'regions/biome_' + axis + '.json') == {'type': 'minecraft:cache', 'input': P + 'landscape/climate/' + name},
+                    f'Underground biome {axis} follows the surface')
+        for name, output in (('zone_temperature', 'temperature'), ('biome_moisture', 'moisture')):
+            island = decode(DATA + 'landscape/climate/' + name + '.json')['input']
+            require(island['type'] == 'freshgenerator:island_climate' and island['output'] == output and island['height'] == P + 'landscape/native_height',
+                    f'Island climate over {name} (climate-independent land)')
+        for axis in 'xz':
+            lattice = decode(DATA + 'landscape/climate/warp_field_' + axis + '.json')['input']
+            text = json.dumps(lattice)
+            require(lattice['type'] == 'freshgenerator:lattice' and 8 <= lattice['spacing'] <= 32
+                    and all(P + 'landscape/climate/' + w + '_' + axis in text for w in CLIMATE_WARPS), f'Warp field {axis}: layers on a fine lattice')
+        for name, local in (('temperature', 'zone_temperature_local'), ('moisture', 'biome_moisture_local')):
+            dither = decode(DATA + 'landscape/climate/dither_' + name + '.json')['input']
+            require(dither['type'] == 'freshgenerator:lattice' and 8 <= dither['spacing'] <= 32, f'Ecotone dither of {name} on a fine lattice')
+            # World 1.0: the desert stretch wraps the zone temperature; the dithered field is its unstretched input.
+            carrier = 'zone_temperature_unstretched' if local == 'zone_temperature_local' else local
+            require(P + 'landscape/climate/dither_' + name in json.dumps(decode(DATA + 'landscape/climate/' + carrier + '.json')),
+                    f'Zone {name} carries the ecotone dither')
+        for name in ('regional_temperature', 'regional_vegetation'):
+            text = json.dumps(decode(DATA + 'landscape/climate/' + name + '.json'))
+            require(all(P + 'landscape/climate/warp_field_' + a in text for a in 'xz') and P + 'landscape/climate/warp_x' in text, f'{name} warp layers')
+        meta = decode('fabric.mod.json'); old_meta['version'] = VERSION
+        # 0.9.1 release: only the player-facing description changes besides the version.
+        require(meta.get('description', '').startswith('Natural world generation for Minecraft 26.4: great snow massifs'), 'Release description')
+        old_meta['description'] = meta.get('description')
+        # The snow line (user request 05.12): a client entry point receives the server's snow line for the weather.
+        old_meta['entrypoints'] = dict(old_meta['entrypoints'], client=['dev.freshgenerator.client.FreshGeneratorClient'])
+        # MC 26.4 requires Fabric API 0.169+.
+        old_meta['depends'] = dict(old_meta['depends'], **{'minecraft': '26.4', 'fabric-api': '>=0.169.0'})
+        require(meta == old_meta, 'Unexpected mod metadata changes')
+        manifest = decode(MANIFEST); data = {n: h for n, h in new.items() if n.startswith('data/')}
+        require(manifest['generated_sha256'] == data and manifest['generated_entries'] == len(data), 'Manifest inventory differs')
+        require(manifest['default_world_preset'] == 'minecraft:normal', 'Default world selection changed')
+        return dict(version=VERSION, sha256=hashlib.sha256(candidate.read_bytes()).hexdigest(), generated_resources=len(data),
+                    added=sorted(expected_added), hydrology_classes=sorted(hydro_classes), changed=sorted(expected_changed),
+                    scope='Package and emitted graph contract; native measurements are separate')
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--candidate', type=Path, default=CANDIDATE); p.add_argument('--baseline', type=Path, default=BASELINE)
+    p.add_argument('--output', type=Path)
+    a = p.parse_args(); r = validate(a.candidate, a.baseline)
+    if a.output: a.output.parent.mkdir(parents=True, exist_ok=True); a.output.write_text(json.dumps(r, indent=2) + '\n')
+    print(json.dumps(r, indent=2))

@@ -39,7 +39,7 @@ public final class WorldgenCompiler {
     }
     private void verifyNativeContract() throws IOException {
         JsonObject version = vanilla.read("version.json").getAsJsonObject();
-        if (!"26.3".equals(version.get("id").getAsString())) throw new IllegalStateException("This adapter is for 26.3 only");
+        if (!"26.4".equals(version.get("id").getAsString())) throw new IllegalStateException("This adapter is for 26.4 only");
         JsonObject depth = vanilla.read("data/minecraft/worldgen/density_function/overworld/depth.json").getAsJsonObject();
         JsonObject gradient = depth.getAsJsonObject("left");
         if (!"minecraft:gradient".equals(gradient.get("type").getAsString())

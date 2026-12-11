@@ -29,7 +29,7 @@ public final class LegacyBlockAudit implements ModInitializer {
     private static void write(MinecraftServer server) throws Exception {
         var level=server.overworld();
         var generator=(NoiseBasedChunkGenerator)level.getChunkSource().getGenerator();
-        var state=RandomState.create(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),generator.generatorSettings().value());
+        var state=RandomState.createForTesting(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),generator.generatorSettings().value());
         int[][] chunks={{0,0},{1,0},{-1,0},{0,1},{0,-1}};
         // Complete the same neighboring feature work before observing either build.
         // Do not compare one target while the next target's decorations are still being generated.
@@ -48,7 +48,7 @@ public final class LegacyBlockAudit implements ModInitializer {
                 var chunk=level.getChunk(pair[0],pair[1]);
                 for(int x=0;x<16;x++)for(int z=0;z<16;z++) {
                     int wx=pair[0]*16+x,wz=pair[1]*16+z;
-                    int h=generator.getBaseHeight(wx,wz,Heightmap.Types.WORLD_SURFACE_WG,level,state);
+                    int h=generator.getFirstFreeHeight(wx,wz,Heightmap.Types.WORLD_SURFACE_WG,level,state);
                     bytes.clear();bytes.putInt(h);heightDigest.update(bytes.array());
                     for(int y=-64;y<320;y++) {
                         pos.set(wx,y,wz);String text=chunk.getBlockState(pos).toString()+"\n";

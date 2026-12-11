@@ -125,7 +125,10 @@ class LandscapeTerrainTest {
         before.forEach((k,v)->{if(!v.equals(after.get(k)))changed.add(k);});
         assertEquals(LandscapeTerrainCompiler.REPLACED,changed);
         var height=after.get(LandscapeTerrainCompiler.path(P+"coherent/height")).getAsJsonObject().getAsJsonObject("input");
-        assertEquals(4,height.get("cell_size_xz").getAsInt());
+        assertEquals("minecraft:upscale",height.get("type").getAsString());
+        assertEquals(4,height.getAsJsonObject("x").get("cell_size").getAsInt());
+        assertEquals(1,height.getAsJsonObject("y").get("cell_size").getAsInt());
+        assertEquals(4,height.getAsJsonObject("z").get("cell_size").getAsInt());
         assertEquals(before.get(SurfaceOnlyCompiler.FINAL_DENSITY),after.get(SurfaceOnlyCompiler.FINAL_DENSITY));
         assertEquals(before.get(SurfaceOnlyCompiler.PRELIMINARY),after.get(SurfaceOnlyCompiler.PRELIMINARY));
         assertEquals(before.get(SurfaceOnlyCompiler.CAVE_WEIGHT),after.get(SurfaceOnlyCompiler.CAVE_WEIGHT));

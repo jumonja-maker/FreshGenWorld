@@ -64,16 +64,17 @@ public record IslandClimateDensity(DensityFunction height, DensityFunction tempe
     @Override public int domainAxes() { return AXIS_X | AXIS_Z | ((MOISTURE.equals(output) ? moisture : temperature).domainAxes() & AXIS_Y); }
     @Override public MapCodec<IslandClimateDensity> codec() { return CODEC; }
 
-    /** Seed-bound samplers of one world with their own per-thread caching contexts. A static context was shared by
-     * every world of the JVM, while 26.3 numbers cache slots anew for each RandomState and does not check which node
-     * filled a slot: a second world could read the first world's value at the same position (audit 24.11 T-4). */
+    /** Seed-bound samplers of one world compiled to flat 2D bytecode evaluators. */
     private static final class Inputs implements IslandClimate.Inputs {
-        private final DensitySampler height, temperature, moisture;
-        private final ThreadLocal<SamplerContext> context = ThreadLocal.withInitial(() -> SamplerContext.builder().enableCaches().build());
-        Inputs(DensitySampler height, DensitySampler temperature, DensitySampler moisture) { this.height = height; this.temperature = temperature; this.moisture = moisture; }
-        public double height(int x, int z) { return height.sampleValue(context.get(), x, 0, z); }
-        public double temperature(int x, int z) { return temperature.sampleValue(context.get(), x, 0, z); }
-        public double moisture(int x, int z) { return moisture.sampleValue(context.get(), x, 0, z); }
+        private final dev.freshgenerator.hydrology.Flat2DSamplerCompiler.Float2D height, temperature, moisture;
+        Inputs(DensitySampler height, DensitySampler temperature, DensitySampler moisture) {
+            this.height = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(height);
+            this.temperature = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(temperature);
+            this.moisture = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(moisture);
+        }
+        public double height(int x, int z) { return height.sample(x, z); }
+        public double temperature(int x, int z) { return temperature.sample(x, z); }
+        public double moisture(int x, int z) { return moisture.sample(x, z); }
     }
 
     public static final class Sampler implements DensitySampler {
@@ -88,6 +89,9 @@ public record IslandClimateDensity(DensityFunction height, DensityFunction tempe
         }
         public IslandClimate model() { return model; }
         public DensitySampler input() { return local; }
+        public float min() { return min; }
+        public float max() { return max; }
+        public boolean moisture() { return moisture; }
         private float island(float value, int x, int z) { return (float) IslandClimate.apply(value, model.offset(x, z, !moisture), min, max); }
         @Override public float sampleValue(SamplerContext context, int x, int y, int z) { return island(local.sampleValue(context, x, y, z), x, z); }
         @Override public void sampleVolume(SamplerContext context, DensityBuffer output, DensityVolume volume) {

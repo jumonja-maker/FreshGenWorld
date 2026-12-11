@@ -16,8 +16,8 @@ class ForestContractTest {
    for(var e:Collections.list(z.entries())) {
     if(!e.getName().startsWith("data/")||!e.getName().endsWith(".json"))continue;
     if(!CaveAccessCompiler.REPLACED.contains(e.getName()))try(var in=z.getInputStream(e)) {
-     var before=JsonParser.parseString(new String(in.readAllBytes(),StandardCharsets.UTF_8));
-     assertEquals(before,JsonParser.parseString(ResourceJson.encode(p.get(e.getName()))),e.getName());
+     var before=Vanilla264Compatibility.normalizePublished263(e.getName(),JsonParser.parseString(new String(in.readAllBytes(),StandardCharsets.UTF_8)));
+     assertEquals(before,Vanilla264Compatibility.normalizeCurrent264(e.getName(),JsonParser.parseString(ResourceJson.encode(p.get(e.getName())))),e.getName());
     }
     n++;
    }

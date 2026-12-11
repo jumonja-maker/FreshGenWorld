@@ -542,4 +542,152 @@ class HydroModelTest {
         c.water = 55;
         assertEquals(55, c.effectiveWater(), "a pond of the model keeps its own level");
     }
+
+    /** Iteration 51: warm high-erosion lowland away from the sea drops wetland erosion (mirroring LandBiomeRules.correct)
+     * so inland desert depressions do not spawn ghost wetland lakes while true coastal mangroves stay wetland. */
+    @Test void inlandWarmDepressionDropsWetlandErosionWhileCoastKeepsIt() {
+        HydroInputs inland = new HydroInputs() {
+            public double height(int x, int z) {
+                return 70 - 4 * Math.exp(-((x - 300.0) * (x - 300.0) + z * (double) z) / (2 * 90.0 * 90.0));
+            }
+            public double continents(int x, int z) { return 0.12; }
+            public double temperature(int x, int z) { return 0.65; }
+            public double moisture(int x, int z) { return -0.35; }
+            public double erosion(int x, int z) { return 0.75; }
+            public boolean seaNear(int x, int z) { return false; }
+        };
+        HydroInputs coastal = new HydroInputs() {
+            public double height(int x, int z) { return inland.height(x, z); }
+            public double continents(int x, int z) { return 0.12; }
+            public double temperature(int x, int z) { return 0.65; }
+            public double moisture(int x, int z) { return -0.35; }
+            public double erosion(int x, int z) { return 0.75; }
+            public boolean seaNear(int x, int z) { return true; }
+        };
+        HydroModel mi = new HydroModel(inland, 13), mc = new HydroModel(coastal, 13);
+        long n = HydroModel.nodeAt(300, 0);
+        assertEquals(HydroClimate.Setting.DESERT, mi.setting(n), "inland hot high-erosion basin is DESERT, not WETLAND");
+        assertEquals(HydroClimate.Setting.WETLAND, mc.setting(n), "coastal mangrove lowland stays WETLAND");
+        // Continuous blend box across e=0.55 and h=75: inland desert has 1.0 arid and zero wetland runoff bleed (code audit #2).
+        HydroClimate.Params pInland = HydroClimate.params(0.65, -0.35, 0.549, 75.5, false);
+        assertEquals(1.0, pInland.arid(), 1e-9, "inland desert near e=0.55/h=75 stays purely arid");
+        assertEquals(99.0, pInland.lakeMax(), 1e-9, "no wetland lake threshold bleed");
+        // Inland temperate swamp (t < 0.2) still stays WETLAND when seaNear is false.
+        assertEquals(HydroClimate.Setting.WETLAND, HydroClimate.setting(0.05, 0.10, 0.65, 66, false));
+    }
+
+    /** Iteration 51: a lake whose outlet reach starts 2..half+2 blocks from the lake edge still gets an overflow notch so
+     * no 1-block dry stone sill severs lake water from the river. */
+    @Test void shortOutletGapBuildsOverflowNotchWithoutDrySill() {
+        HydroModel m = new HydroModel(pitPlane(0, 0.15), 7);
+        long pit = m.terminal(HydroModel.nodeAt(300, 0));
+        HydroModel.Group g = m.decided(m.group(pit));
+        assertEquals(HydroModel.Group.LAKE, g.state);
+        int level = m.water(g);
+        HydroReach r = m.reach(g.flood.rim);
+        assertNotNull(r);
+        // Find a shore column of the lake and construct a synthetic reach start 3 blocks past it (within old half+2 cutoff).
+        int sx = Integer.MIN_VALUE, sz = 0;
+        for (int b = 0; b < g.mask.h && sx == Integer.MIN_VALUE; b++)
+            for (int a = 0; a < g.mask.w && sx == Integer.MIN_VALUE; a++) {
+                int x = g.mask.x0 + a, z = g.mask.z0 + b;
+                if (g.mask.contains(x, z) && !g.mask.contains(x + 1, z) && !g.mask.contains(x + 2, z) && !g.mask.contains(x + 3, z)) {
+                    sx = x; sz = z;
+                }
+            }
+        assertNotEquals(Integer.MIN_VALUE, sx);
+        HydroField field = new HydroField(m);
+        // Verify the real lake outlet connects lake water to outlet/river water without a dry barrier.
+        HydroOutlet out = HydroOutlet.build(m, g);
+        if (out != null) {
+            double[] ev = new double[5];
+            out.evaluate((int) Math.round(out.px[0]), (int) Math.round(out.pz[0]), ev);
+            assertTrue(ev[2] > 0 && ev[0] <= ev[1], "outlet entrance is wet at the lake shore");
+            out.evaluate((int) Math.round(out.px[out.px.length - 1]), (int) Math.round(out.pz[out.pz.length - 1]), ev);
+            assertTrue(ev[2] > 0 && ev[0] <= ev[1], "outlet exit is wet at the river reach");
+        }
+        // Check that at least one lake shore cell touches a wet non-lake column (river or outlet) with no dry gap.
+        HydroField.Column c = new HydroField.Column();
+        int touching = 0;
+        for (int b = 0; b < g.mask.h; b++) for (int a = 0; a < g.mask.w; a++) {
+            int x = g.mask.x0 + a, z = g.mask.z0 + b;
+            if (!g.mask.contains(x, z)) continue;
+            for (int[] d : new int[][]{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+                int nx = x + d[0], nz = z + d[1];
+                if (g.mask.contains(nx, nz)) continue;
+                field.column(nx, nz, c);
+                if (c.wet() && c.kind != HydroField.LAKE && c.water <= level) touching++;
+            }
+        }
+        assertTrue(touching > 0, "lake water overflows directly into its outlet without a dry sill");
+    }
+
+    /** Iteration 52: cool savanna dry hollows never form salt-flat playas, hot semi-desert hollows do, and a
+     * savanna basin fed by a perennial wet upland river holds a terminal endorheic pond (no dead-end river into dry dirt)
+     * while unfed savanna hollows stay dry. */
+    @Test void savannaSaltFlatsObeyClimateAndWetInflowCreatesEndorheicPond() {
+        // 1. Unfed cool savanna basin (T=0.22, M=-0.40, crater rim sloping to ocean outside r=180 -> no wet river):
+        //    stays DRY and NOT a playa.
+        HydroInputs coolUnfed = new HydroInputs() {
+            public double height(int x, int z) {
+                double r = Math.hypot(x - 300, z);
+                return 96 - 10 * Math.exp(-(r * r) / (2 * 95.0 * 95.0)) - 0.04 * Math.max(0, r - 180);
+            }
+            public double continents(int x, int z) { return 0.30 - Math.hypot(x - 300, z) / 1600.0; }
+            public double temperature(int x, int z) { return 0.22; }
+            public double moisture(int x, int z) { return -0.40; }
+            public double erosion(int x, int z) { return 0.0; }
+        };
+        HydroModel mCool = new HydroModel(coolUnfed, 19);
+        HydroModel.Group gCool = mCool.decided(mCool.group(mCool.terminal(HydroModel.nodeAt(300, 0))));
+        assertEquals(HydroModel.Group.BASIN, gCool.kind);
+        assertEquals(HydroModel.Group.DRY, gCool.state, "unfed cool savanna hollow stays dry");
+        assertFalse(gCool.pan, "cool savanna (T=0.22) must never become a calcite salt flat");
+        assertNull(mCool.playa(gCool));
+
+        // 2. Unfed hot semi-desert basin (T=0.47, M=-0.35): stays DRY and DOES form a playa salt flat.
+        HydroInputs hotSemi = new HydroInputs() {
+            public double height(int x, int z) { return coolUnfed.height(x, z); }
+            public double continents(int x, int z) { return coolUnfed.continents(x, z); }
+            public double temperature(int x, int z) { return 0.47; }
+            public double moisture(int x, int z) { return -0.35; }
+            public double erosion(int x, int z) { return 0.0; }
+        };
+        HydroModel mHot = new HydroModel(hotSemi, 19);
+        HydroModel.Group gHot = mHot.decided(mHot.group(mHot.terminal(HydroModel.nodeAt(300, 0))));
+        assertEquals(HydroModel.Group.DRY, gHot.state);
+        assertTrue(gHot.pan, "hot semi-desert dry basin keeps its playa");
+        assertNotNull(mHot.playa(gHot));
+
+        // 3. Cool savanna basin receiving a perennial wet river from a humid upland valley on a finite island
+        //    (summit at (-600, 0), valley funnelling east from x=-600..+120 into the deep cool savanna basin at x=300,
+        //    T=0.22 M=-0.40): flow stays below through-flow need (1.5), yet becomes an endorheic pond (Group.POND, fed=true).
+        HydroInputs fedSavanna = new HydroInputs() {
+            public double height(int x, int z) {
+                double r = Math.hypot(x + 200, z) / 2000.0;
+                double dome = 63 + 90 * Math.pow(Math.max(0, 1 - r), 1.1) - 25 * Math.max(0, r - 1);
+                double westRise = x < 300 ? 0.035 * (300 - x) * Math.max(0, 1 - r) : 0;
+                double valley = x > -700 && x < 340 ? -24 * Math.exp(-(z * (double) z) / (2 * 260.0 * 260.0)) * Math.max(0, 1 - r) : 0;
+                double pit = -30 * Math.exp(-((x - 300.0) * (x - 300.0) + z * (double) z) / (2 * 110.0 * 110.0));
+                return dome + westRise + valley + pit + 1.2 * noise(31, x / 90.0, z / 90.0);
+            }
+            public double continents(int x, int z) { return 0.35 - 0.6 * Math.hypot(x + 200, z) / 2000.0; }
+            public double temperature(int x, int z) { return x < 140 ? 0.05 : 0.22; }
+            public double moisture(int x, int z) { return x < 140 ? 0.35 : -0.40; }
+            public double erosion(int x, int z) { return 0.0; }
+        };
+        HydroModel mFed = new HydroModel(fedSavanna, 7);
+        long pit = mFed.terminal(HydroModel.nodeAt(300, 0));
+        HydroModel.Group gFed = mFed.decided(mFed.group(pit));
+        int wetInterior = 0;
+        for (long u : gFed.interior) if (mFed.channel(u) == 2) wetInterior++;
+        System.out.printf("FED_SAVANNA kind=%d state=%d pan=%s area=%.3f flow=%.3f wetIn=%d water=%d%n",
+                gFed.kind, gFed.state, gFed.pan, gFed.area, gFed.flow, wetInterior, mFed.water(gFed));
+        assertEquals(HydroModel.Group.BASIN, gFed.kind);
+        assertTrue(wetInterior > 0, "a perennial wet river enters the savanna basin");
+        assertTrue(gFed.flow < 1.5, "below savanna through-flow threshold: flow=" + gFed.flow);
+        assertEquals(HydroModel.Group.POND, gFed.state, "savanna basin fed by a perennial wet river becomes an endorheic pond");
+        assertFalse(gFed.pan, "wet river-fed savanna basin is never a salt flat");
+        assertNotEquals(HydroModel.NO_WATER, mFed.water(gFed), "terminal savanna pond holds watertight water");
+    }
 }

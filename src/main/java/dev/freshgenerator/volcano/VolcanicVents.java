@@ -58,7 +58,7 @@ public record VolcanicVents() implements Feature {
         // The decision reads the ground the noise builds, not the blocks: the neighbours of the chunk may be decorated or
         // not yet (cacti, trees, structures in the height map), and the vent depended on the order of generation (audit
         // 01.12 M-8).
-        int ground = noise.getBaseHeight(x0, z0, Heightmap.Types.OCEAN_FLOOR_WG, level, state) - 1;
+        int ground = noise.getFirstFreeHeight(x0, z0, Heightmap.Types.OCEAN_FLOOR_WG, level, state) - 1;
         var biome = level.getBiome(new BlockPos(x0, ground + 1, z0));
         VolcanicVent.Kind kind;
         long cell;
@@ -84,7 +84,7 @@ public record VolcanicVents() implements Feature {
         int[] gs = new int[(2 * r + 1) * (2 * r + 1)];
         for (int dz = -r; dz <= r; dz += 2) for (int dx = -r; dx <= r; dx += 2) {
             if (vent.distance(dx, dz) >= 1.05) continue;
-            int g = noise.getBaseHeight(x0 + dx, z0 + dz, Heightmap.Types.OCEAN_FLOOR_WG, level, state) - 1;
+            int g = noise.getFirstFreeHeight(x0 + dx, z0 + dz, Heightmap.Types.OCEAN_FLOOR_WG, level, state) - 1;
             at.set(x0 + dx, g + 1, z0 + dz);
             if (!level.getBlockState(at).getFluidState().isEmpty()) return false;
             gs[(dz + r) * (2 * r + 1) + dx + r] = g;
@@ -240,7 +240,7 @@ public record VolcanicVents() implements Feature {
         return false;
     }
     private static boolean touches(StructureStart start, int x0, int z0, int reach, int ground) {
-        if (!start.isValid()) return false;
+        if (start.getPieces().isEmpty()) return false;
         for (var piece : start.getPieces()) {
             var b = piece.getBoundingBox();
             if (b.maxX() >= x0 - reach && b.minX() <= x0 + reach && b.maxZ() >= z0 - reach && b.minZ() <= z0 + reach

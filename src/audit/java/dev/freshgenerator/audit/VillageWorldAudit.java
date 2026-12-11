@@ -80,7 +80,7 @@ public final class VillageWorldAudit implements ModInitializer {
         for(Location location:locations){
             var definition=server.registryAccess().lookupOrThrow(Registries.STRUCTURE).getOrThrow(ResourceKey.create(Registries.STRUCTURE,Identifier.parse(location.id))).value();
             var start=level.getChunk(location.chunkX,location.chunkZ,ChunkStatus.STRUCTURE_STARTS).getStartForStructure(definition);
-            if(start==null||!start.isValid())throw new AssertionError("Missing real village "+location);
+            if(start==null||start.getPieces().isEmpty())throw new AssertionError("Missing real village "+location);
             var sites=new ArrayList<VillageTerrainModel.Site>();
             for(var piece:start.getPieces())if(piece instanceof PoolElementStructurePiece pool){
                 var b=piece.getBoundingBox();int ground=b.minY()+pool.getGroundLevelDelta();

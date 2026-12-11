@@ -27,7 +27,7 @@ public final class GlobalGeographyAudit implements ModInitializer {
     private static final List<String> FIELDS=List.of("coherent/height","temperature","landscape/climate/surface_temperature","vegetation","continents","erosion","ridges","landscape/climate/regional_vegetation","regions/original_vegetation","landscape/climate/local_vegetation","landscape/climate/terrain_moisture","landscape/climate/continental_drying","landscape/mountain","landscape/valley_floor");
     private final Map<String,DensitySampler> fields=new LinkedHashMap<>();
     private final SamplerContext context=SamplerContext.builder().enableCaches().build();
-    private Climate.ParameterList<Holder<Biome>> parameters;private BiomeResolver resolver;private Climate.Sampler climate;private ServerLevel level;private int shutdown=-1;
+    private Climate.ParameterList<Holder<Biome>> parameters;private net.minecraft.world.level.biome.NoiseBiomeResolver resolver;private Climate.Sampler climate;private ServerLevel level;private int shutdown=-1;
     private final Map<String,List<Map<String,Object>>> sites=new TreeMap<>();
     private record Cell(int x,int z,float[] fields,String biome,Climate.TargetPoint target) { }
     @Override public void onInitialize(){if(!"true".equals(System.getenv("FG_GLOBAL_GEOGRAPHY_AUDIT")))return;
@@ -114,7 +114,7 @@ public final class GlobalGeographyAudit implements ModInitializer {
     /** Point probe: zoomed (block-level, BiomeManager) biome at the surface, fields, and
      * optional vertical profile of the active cave body. No chunks are generated. */
     private void probePoints(NoiseBasedChunkGenerator gen,net.minecraft.world.level.levelgen.RandomState state,Path input)throws Exception{
-        var manager=level.getBiomeManager().withDifferentSource(gen.getBiomeSource().createCachingResolver(state));
+        var manager=new BiomeManager(gen.getBiomeSource().createCachingResolver(state), BiomeManager.obfuscateSeed(level.getSeed()));
         var registry=level.registryAccess().lookupOrThrow(Registries.DENSITY_FUNCTION);
         DensitySampler body=state.getSampler(registry.getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse(P+(registry.get(ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse(P+"karst/final_body"))).isPresent()?"karst/final_body":"cave_network/final_body")))).value());
         var points=com.google.gson.JsonParser.parseString(Files.readString(input)).getAsJsonArray();var out=new ArrayList<Object>();

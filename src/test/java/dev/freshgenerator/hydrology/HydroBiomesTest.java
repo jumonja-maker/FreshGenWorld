@@ -15,7 +15,7 @@ class HydroBiomesTest {
     /** The chunk resolver of 26.3: a climate buffer of 4 x 96 x 4 quart cells read without a bounds check
      * (DensityVolume.indexUnchecked = y + (x + 4z) * 96). A cell above the top reads the bottom of the next column; past
      * the last column it throws inside the biome step of the chunk. */
-    record ChunkBuffer(int qx0, int qy0, int qz0, List<Holder<Biome>> columns) implements BiomeResolver {
+    record ChunkBuffer(int qx0, int qy0, int qz0, List<Holder<Biome>> columns) implements net.minecraft.world.level.biome.NoiseBiomeResolver {
         @Override public Holder<Biome> getNoiseBiome(int qx, int qy, int qz) {
             int index = (qy - qy0) + ((qx - qx0) + 4 * (qz - qz0)) * 96;
             if (index < 0 || index >= 1536) throw new ArrayIndexOutOfBoundsException("Index " + index + " out of bounds for length 1536");
@@ -33,7 +33,7 @@ class HydroBiomesTest {
         List<Holder<Biome>> columns = new ArrayList<>();
         for (int i = 0; i < 16; i++) columns.add(holder("column " + i));
         int qx0 = -906, qz0 = -1076, qy0 = -16, maxQy = qy0 + 95;
-        BiomeResolver chunk = new ChunkBuffer(qx0, qy0, qz0, columns);
+        net.minecraft.world.level.biome.NoiseBiomeResolver chunk = new ChunkBuffer(qx0, qy0, qz0, columns);
         HydroField.Column c = new HydroField.Column();
         c.base = 283;
         c.terrain = 205;

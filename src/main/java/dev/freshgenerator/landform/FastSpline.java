@@ -60,7 +60,7 @@ public final class FastSpline {
         return true;
     }
 
-    private static int findInterval(float[] locations, float value) {
+    public static int findInterval(float[] locations, float value) {
         int lo = 0, hi = locations.length;
         while (lo < hi) {
             int mid = (lo + hi) >>> 1;
@@ -70,9 +70,10 @@ public final class FastSpline {
         return lo - 1;
     }
 
-    private static final class ConstSampler implements DensitySampler {
+    public static final class ConstSampler implements DensitySampler {
         private final float value;
         ConstSampler(float value) { this.value = value; }
+        public float value() { return value; }
         @Override public float sampleValue(SamplerContext context, int x, int y, int z) { return value; }
         @Override public void sampleVolume(SamplerContext context, DensityBuffer output, DensityVolume volume) {
             output.fill(value);
@@ -80,7 +81,7 @@ public final class FastSpline {
     }
 
     /** 2-point 1-D spline (the dominant smoothstep / ramp shape): zero loops, zero arrays, in-place volume transform. */
-    private static final class Ramp1D implements DensitySampler {
+    public static final class Ramp1D implements DensitySampler {
         private final DensitySampler coord;
         private final float loc0, loc1, val0, val1, d0, d1, span, a, b;
         Ramp1D(DensitySampler coord, float loc0, float loc1, float val0, float val1, float d0, float d1) {
@@ -93,7 +94,17 @@ public final class FastSpline {
             this.a = d0 * span - dv;
             this.b = -d1 * span + dv;
         }
-        private float eval(float c) {
+        public DensitySampler coord() { return coord; }
+        public float loc0() { return loc0; }
+        public float loc1() { return loc1; }
+        public float val0() { return val0; }
+        public float val1() { return val1; }
+        public float d0() { return d0; }
+        public float d1() { return d1; }
+        public float span() { return span; }
+        public float a() { return a; }
+        public float b() { return b; }
+        public float eval(float c) {
             if (c < loc0) return d0 == 0.0f ? val0 : val0 + d0 * (c - loc0);
             if (!(c < loc1)) return d1 == 0.0f ? val1 : val1 + d1 * (c - loc1);
             float t = (c - loc0) / span;
@@ -109,7 +120,7 @@ public final class FastSpline {
     }
 
     /** General N-point 1-D spline: primitive arrays, precomputed Hermite coefficients, in-place volume transform. */
-    private static final class Curve1D implements DensitySampler {
+    public static final class Curve1D implements DensitySampler {
         private final DensitySampler coord;
         private final float[] locs, vals, derivs, spans, as, bs;
         private final int last;
@@ -129,7 +140,8 @@ public final class FastSpline {
                 bs[i] = -derivs[i + 1] * span + dv;
             }
         }
-        private float eval(float c) {
+        public DensitySampler coord() { return coord; }
+        public float eval(float c) {
             int i = findInterval(locs, c);
             if (i < 0) {
                 float d = derivs[0];
@@ -151,9 +163,39 @@ public final class FastSpline {
         }
     }
 
-    private sealed interface Node permits ConstNode, BranchNode { }
-    private record ConstNode(float value) implements Node { }
-    private record BranchNode(int coordIndex, float[] locs, float[] derivs, Node[] children) implements Node { }
+    public sealed interface Node permits ConstNode, LeafBranchNode, BranchNode { }
+    public record ConstNode(float value) implements Node { }
+    public static final class LeafBranchNode implements Node {
+        public final int coordIndex, last;
+        final float[] locs, vals, derivs, spans, as, bs;
+        LeafBranchNode(int coordIndex, float[] locs, float[] vals, float[] derivs) {
+            this.coordIndex = coordIndex;
+            this.locs = locs; this.vals = vals; this.derivs = derivs;
+            this.last = locs.length - 1;
+            this.spans = new float[last]; this.as = new float[last]; this.bs = new float[last];
+            for (int i = 0; i < last; i++) {
+                float span = locs[i + 1] - locs[i];
+                float dv = vals[i + 1] - vals[i];
+                spans[i] = span;
+                as[i] = derivs[i] * span - dv;
+                bs[i] = -derivs[i + 1] * span + dv;
+            }
+        }
+        public float eval(float c) {
+            int i = findInterval(locs, c);
+            if (i < 0) {
+                float d = derivs[0];
+                return d == 0.0f ? vals[0] : vals[0] + d * (c - locs[0]);
+            }
+            if (i == last) {
+                float d = derivs[last];
+                return d == 0.0f ? vals[last] : vals[last] + d * (c - locs[last]);
+            }
+            float t = (c - locs[i]) / spans[i];
+            return Mth.lerp(t, vals[i], vals[i + 1]) + t * (1.0f - t) * Mth.lerp(t, as[i], bs[i]);
+        }
+    }
+    public record BranchNode(int coordIndex, float[] locs, float[] derivs, Node[] children) implements Node { }
 
     private static Node buildNode(CubicSpline<SplineFunction.Coordinate> spline, DensityFunction.CompileContext context,
                                   Map<DensityFunction, Integer> ids, List<DensitySampler> samplers) {
@@ -169,26 +211,46 @@ public final class FastSpline {
         }
         List<CubicSpline<SplineFunction.Coordinate>> values = mp.values();
         Node[] kids = new Node[values.size()];
+        boolean allConst = true;
         for (int i = 0; i < kids.length; i++) {
             Node child = buildNode(values.get(i), context, ids, samplers);
             if (child == null) return null;
             kids[i] = child;
+            if (!(child instanceof ConstNode)) allConst = false;
+        }
+        if (allConst) {
+            float[] vals = new float[kids.length];
+            for (int i = 0; i < kids.length; i++) vals[i] = ((ConstNode) kids[i]).value;
+            return new LeafBranchNode(idx, mp.locations().clone(), vals, mp.derivatives().clone());
         }
         return new BranchNode(idx, mp.locations().clone(), mp.derivatives().clone(), kids);
     }
 
-    /** Multi-dimensional spline (2-4 coordinates): scalar-field lazy cache (no float[] / Arrays.fill). */
-    private static final class MultiSampler implements DensitySampler {
+    /** Multi-dimensional spline (2-4 coordinates): pooled per-thread scalar-field lazy cache (zero PointState/float[] churn). */
+    public static final class MultiSampler implements DensitySampler {
+        private static final int POOL_SIZE = 64, POOL_MASK = POOL_SIZE - 1;
         private final DensitySampler[] coords;
         private final Node root;
+        private final java.util.concurrent.atomic.AtomicReferenceArray<PointState> pool =
+                new java.util.concurrent.atomic.AtomicReferenceArray<>(POOL_SIZE);
         MultiSampler(DensitySampler[] coords, Node root) { this.coords = coords; this.root = root; }
+        public DensitySampler[] coords() { return coords; }
+        public Node root() { return root; }
 
         private static final class PointState {
-            final SamplerContext context;
-            final int x, y, z;
-            float v0 = Float.NaN, v1 = Float.NaN, v2 = Float.NaN, v3 = Float.NaN;
-            PointState(SamplerContext context, int x, int y, int z) {
+            final long tid;
+            final java.lang.ref.WeakReference<Thread> thread;
+            SamplerContext context;
+            int x, y, z;
+            float v0, v1, v2, v3;
+            boolean busy;
+            PointState(long tid, Thread thread) {
+                this.tid = tid;
+                this.thread = thread == null ? null : new java.lang.ref.WeakReference<>(thread);
+            }
+            void reset(SamplerContext context, int x, int y, int z) {
                 this.context = context; this.x = x; this.y = y; this.z = z;
+                this.v0 = Float.NaN; this.v1 = Float.NaN; this.v2 = Float.NaN; this.v3 = Float.NaN;
             }
             float coord(DensitySampler[] coords, int idx) {
                 return switch (idx) {
@@ -200,8 +262,24 @@ public final class FastSpline {
             }
         }
 
+        private PointState acquireState() {
+            Thread cur = Thread.currentThread();
+            long tid = cur.threadId();
+            int idx = (int) tid & POOL_MASK;
+            PointState st = pool.getAcquire(idx);
+            if (st != null && st.tid == tid) return st.busy ? null : st;
+            if (st == null || st.thread == null || st.thread.get() == null || !st.thread.get().isAlive()) {
+                PointState next = new PointState(tid, cur);
+                if (pool.compareAndSet(idx, st, next)) return next;
+                PointState now = pool.getAcquire(idx);
+                if (now != null && now.tid == tid) return now.busy ? null : now;
+            }
+            return null;
+        }
+
         private float evalPoint(Node node, PointState st) {
             if (node instanceof ConstNode c) return c.value;
+            if (node instanceof LeafBranchNode lb) return lb.eval(st.coord(coords, lb.coordIndex));
             BranchNode br = (BranchNode) node;
             float c = st.coord(coords, br.coordIndex);
             float[] locs = br.locs, derivs = br.derivs;
@@ -228,11 +306,34 @@ public final class FastSpline {
         }
 
         @Override public float sampleValue(SamplerContext context, int x, int y, int z) {
-            return evalPoint(root, new PointState(context, x, y, z));
+            PointState st = acquireState();
+            if (st != null) {
+                st.busy = true;
+                st.reset(context, x, y, z);
+                try {
+                    return evalPoint(root, st);
+                } finally {
+                    st.context = null;
+                    st.busy = false;
+                }
+            }
+            PointState tmp = new PointState(0, null);
+            tmp.reset(context, x, y, z);
+            return evalPoint(root, tmp);
         }
 
         private float evalVol(Node node, SamplerContext context, DensityVolume volume, ScopedDensityBuffer[] bufs, int idx) {
             if (node instanceof ConstNode c) return c.value;
+            if (node instanceof LeafBranchNode lb) {
+                int ci = lb.coordIndex;
+                ScopedDensityBuffer buf = bufs[ci];
+                if (buf == null) {
+                    buf = context.acquireBuffer(volume);
+                    coords[ci].sampleVolume(context, buf, volume);
+                    bufs[ci] = buf;
+                }
+                return lb.eval(buf.get(idx));
+            }
             BranchNode br = (BranchNode) node;
             int ci = br.coordIndex;
             ScopedDensityBuffer buf = bufs[ci];

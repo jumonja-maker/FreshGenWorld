@@ -89,7 +89,7 @@ public final class CoherentEnvelopeVerifier implements ModInitializer {
     private static void verify(MinecraftServer server) throws Exception {
         var level=server.overworld();
         var generator=(NoiseBasedChunkGenerator)level.getChunkSource().getGenerator();
-        var state=RandomState.create(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),generator.generatorSettings().value());
+        var state=RandomState.createForTesting(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),generator.generatorSettings().value());
         boolean surfaceOnly=generator.generatorSettings().value().debugFunctions().functions().stream()
             .anyMatch(entry->entry.label().equals(dev.freshgenerator.core.KarstModel.NATIVE_CARVERS_OFF));
         var height=function(server,"height");var density=function(server,"surface_density");var weight=function(server,"cave_weight");

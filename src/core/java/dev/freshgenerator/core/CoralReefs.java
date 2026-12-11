@@ -2,8 +2,6 @@ package dev.freshgenerator.core;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /** Coral reefs and atolls of the warm seas (user request 04.12). Corals grow in the warm, clear, shallow water of the
  * tropics up to the low-tide level and no higher; their limestone builds:
@@ -54,12 +52,8 @@ public final class CoralReefs {
 
     private final long seed;
     private final GradientNoise rough, groove;
-    private final ConcurrentHashMap<Long, Object> reefCells = new ConcurrentHashMap<>(), atollCells = new ConcurrentHashMap<>();
-    private static final Object NONE = new Object();
-    private record Slot(int ci, int cj, Object v) { }
-    private static final int SLOT_BITS = 6, SLOT_MASK = (1 << SLOT_BITS) - 1;
-    private final AtomicReferenceArray<Slot> reefTable = new AtomicReferenceArray<>(1 << (2 * SLOT_BITS)),
-            atollTable = new AtomicReferenceArray<>(1 << (2 * SLOT_BITS));
+    private final CellMemo<Reef> reefMemo = new CellMemo<>();
+    private final CellMemo<Atoll> atollMemo = new CellMemo<>();
 
     public CoralReefs(long seed) {
         this.seed = seed ^ 0x636f72616cL;
@@ -69,36 +63,10 @@ public final class CoralReefs {
     private double unit(long a, long b) { return GradientNoise.unit(seed, a, b); }
 
     public Reef reef(int ci, int cj, Fjords.Inputs in) {
-        int idx = (ci & SLOT_MASK) << SLOT_BITS | (cj & SLOT_MASK);
-        Slot s = reefTable.getAcquire(idx);
-        if (s != null && s.ci == ci && s.cj == cj) return (Reef) s.v;
-        long key = (long) ci << 32 ^ (cj & 0xffffffffL);
-        Object o = reefCells.get(key);
-        if (o == null) {
-            Reef f = buildReef(ci, cj, in);
-            o = f == null ? NONE : f;
-            reefCells.putIfAbsent(key, o);
-            if (reefCells.size() > 4096) reefCells.clear();
-        }
-        Reef v = o == NONE ? null : (Reef) o;
-        reefTable.setRelease(idx, new Slot(ci, cj, v));
-        return v;
+        return reefMemo.get(ci, cj, (i, j) -> buildReef(i, j, in));
     }
     public Atoll atoll(int ci, int cj, Fjords.Inputs in) {
-        int idx = (ci & SLOT_MASK) << SLOT_BITS | (cj & SLOT_MASK);
-        Slot s = atollTable.getAcquire(idx);
-        if (s != null && s.ci == ci && s.cj == cj) return (Atoll) s.v;
-        long key = (long) ci << 32 ^ (cj & 0xffffffffL);
-        Object o = atollCells.get(key);
-        if (o == null) {
-            Atoll f = buildAtoll(ci, cj, in);
-            o = f == null ? NONE : f;
-            atollCells.putIfAbsent(key, o);
-            if (atollCells.size() > 4096) atollCells.clear();
-        }
-        Atoll v = o == NONE ? null : (Atoll) o;
-        atollTable.setRelease(idx, new Slot(ci, cj, v));
-        return v;
+        return atollMemo.get(ci, cj, (i, j) -> buildAtoll(i, j, in));
     }
 
     // ---- reefs ---------------------------------------------------------------------------------------------------------
@@ -138,6 +106,8 @@ public final class CoralReefs {
             List<double[]> best = null;
             for (List<double[]> r : runs) if (best == null || r.size() > best.size()) best = r;
             if (best == null || best.size() < 10) continue;
+            double[] mid = best.get(best.size() / 2);
+            if (!in.openSea((int) Math.round(mid[0]), (int) Math.round(mid[1]))) continue;
             int m = best.size();
             double[] xs = new double[m], zs = new double[m], nxs = new double[m], nzs = new double[m];
             double ax = Double.MAX_VALUE, az = Double.MAX_VALUE, bx = -Double.MAX_VALUE, bz = -Double.MAX_VALUE;
@@ -247,6 +217,7 @@ public final class CoralReefs {
                 if (g > ATOLL_FLOOR_MAX) return null;
             }
         }
+        if (!in.openSea(ix, iz)) return null;
         int np = 1 + (int) (unit(h, 6) * 3);
         double[] passes = new double[np];
         for (int k = 0; k < np; k++) passes[k] = unit(h, 20 + k) * 2 * Math.PI;

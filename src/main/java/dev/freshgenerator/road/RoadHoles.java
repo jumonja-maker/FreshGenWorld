@@ -1,6 +1,5 @@
 package dev.freshgenerator.road;
 
-import dev.freshgenerator.core.CaveHalls;
 import dev.freshgenerator.core.CaveRooms;
 import dev.freshgenerator.core.Dolines;
 import dev.freshgenerator.core.LavaTubes;
@@ -37,7 +36,7 @@ final class RoadHoles implements RoadRouter.Blocked {
     }
 
     @Override public boolean test(int x, int z) {
-        if (halls != null && halls.skyCandidateNear(x, z, CaveHalls.SKY_REACH + 8 + MARGIN)) return true;
+        if (halls != null && halls.skyCandidateNear(x, z, 8 + MARGIN)) return true;
         if (rooms != null && terrain != null) {
             CaveRooms.Room room = rooms.near(x, z);
             if (room != null) {

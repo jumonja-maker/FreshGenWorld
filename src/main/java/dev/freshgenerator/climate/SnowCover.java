@@ -60,24 +60,61 @@ public final class SnowCover {
     }
 
     private static final Map<RandomState, Optional<ServerField>> FIELDS = new WeakHashMap<>();
+    private record LastField(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<ServerField> field, boolean none) { }
+    private static volatile LastField lastField;
+    public static void clearLast() { lastField = null; }
+
     /** The field of a world's climate (null without the zone temperature label: not a FreshGenerator world). */
     public static ServerField of(RandomState state, NoiseGeneratorSettings settings) {
+        if (state == null) return null;
+        LastField l = lastField;
+        if (l != null && l.state.get() == state) {
+            if (l.none) return null;
+            ServerField sf = l.field.get();
+            if (sf != null) return sf;
+        }
         synchronized (FIELDS) {
             Optional<ServerField> f = FIELDS.get(state);
-            if (f != null) return f.orElse(null);
+            if (f != null) {
+                ServerField sf = f.orElse(null);
+                lastField = new LastField(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(sf), sf == null);
+                return sf;
+            }
         }
-        return of(state, settings == null ? null : dev.freshgenerator.cave.DebugFields.find(settings, dev.freshgenerator.landform.IslandBiomes.ZONE_TEMPERATURE));
+        // Do not poison FIELDS with Optional.empty() when settings is null (a later caller with real settings may resolve it).
+        if (settings == null) return null;
+        return of(state, dev.freshgenerator.cave.DebugFields.find(settings, dev.freshgenerator.landform.IslandBiomes.ZONE_TEMPERATURE));
     }
     /** The same for the zone temperature function of the world's settings (null: none). */
     public static ServerField of(RandomState state, DensityFunction zoneT) {
+        if (state == null) return null;
+        LastField l = lastField;
+        if (l != null && l.state.get() == state) {
+            if (l.none) return null;
+            ServerField sf = l.field.get();
+            if (sf != null) return sf;
+        }
+        synchronized (FIELDS) {
+            Optional<ServerField> f = FIELDS.get(state);
+            if (f != null) {
+                ServerField sf = f.orElse(null);
+                lastField = new LastField(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(sf), sf == null);
+                return sf;
+            }
+        }
+        // Compile sampler outside the global FIELDS monitor to avoid cross-lock contention with RandomState under C2ME.
+        ServerField built = zoneT == null ? null : new ServerField(state.getSampler(zoneT));
+        ServerField result;
         synchronized (FIELDS) {
             Optional<ServerField> f = FIELDS.get(state);
             if (f == null) {
-                f = Optional.ofNullable(zoneT == null ? null : new ServerField(state.getSampler(zoneT)));
+                f = Optional.ofNullable(built);
                 FIELDS.put(state, f);
             }
-            return f.orElse(null);
+            result = f.orElse(null);
         }
+        lastField = new LastField(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(result), result == null);
+        return result;
     }
 
     /** The zone temperature of the world at the corners of SnowLine.CELL cells (each read once; a direct-mapped table),
@@ -85,17 +122,16 @@ public final class SnowCover {
     public static final class ServerField implements Field {
         private record Corner(int i, int j, float t) { }
         private static final int BITS = 12, MASK = (1 << BITS) - 1;
-        private final DensitySampler zoneT;
-        private final ThreadLocal<SamplerContext> context = ThreadLocal.withInitial(() -> SamplerContext.builder().enableCaches().build());
+        private final dev.freshgenerator.hydrology.Flat2DSamplerCompiler.Float2D zoneT;
         private final AtomicReferenceArray<Corner> table = new AtomicReferenceArray<>(1 << BITS);
-        ServerField(DensitySampler zoneT) { this.zoneT = zoneT; }
+        ServerField(DensitySampler zoneT) { this.zoneT = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(zoneT); }
 
         /** The zone temperature at the corner (i * CELL, j * CELL). */
         public float corner(int i, int j) {
             int slot = (i * 0x9E3779B1 + j * 0x85EBCA77) >>> (32 - BITS) & MASK;
             Corner c = table.getAcquire(slot);
             if (c != null && c.i == i && c.j == j) return c.t;
-            float t = zoneT.sampleValue(context.get(), i * SnowLine.CELL, 0, j * SnowLine.CELL);
+            float t = zoneT.sample(i * SnowLine.CELL, j * SnowLine.CELL);
             table.setRelease(slot, new Corner(i, j, t));
             return t;
         }

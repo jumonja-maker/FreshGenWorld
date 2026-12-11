@@ -50,6 +50,7 @@ class NativeForestPaletteTest {
         PlacementModifier moving=new PlacementModifier(){
             public void modify(PlacementContext context,net.minecraft.util.RandomSource random,net.minecraft.core.BlockPos at,
                                java.util.function.Consumer<net.minecraft.core.BlockPos> consumer){consumer.accept(at.above());}
+            public net.minecraft.util.InclusiveRange<Integer> modifyXzDomain(net.minecraft.util.InclusiveRange<Integer> domain){return domain;}
             public com.mojang.serialization.MapCodec<? extends PlacementModifier> codec(){return com.mojang.serialization.MapCodec.unit(this);}
         };
         var filters=new ArrayList<>(nativeModifiers("cherry_bees_005"));filters.add(moving);

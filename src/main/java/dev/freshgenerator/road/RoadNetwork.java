@@ -18,7 +18,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeResolver;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
@@ -44,7 +44,17 @@ import java.util.function.Supplier;
 public final class RoadNetwork {
     public static final Identifier VILLAGES = Identifier.parse("freshgenerator:villages");
     private static final Map<RandomState, RoadNetwork> NETWORKS = new WeakHashMap<>();
+    private record LastNetwork(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<RoadNetwork> network, boolean absent) { }
+    private static volatile LastNetwork lastNetwork;
     private static final RoadNetwork ABSENT = new RoadNetwork();
+    /** True while the calling thread is inside RoadNetwork.plan()'s Structure.generate(), so VillageWaterMixin does not
+     * re-entrantly offer the same village plan back into plans.offer() on the same thread. */
+    private static final ThreadLocal<Boolean> PLANNING = new ThreadLocal<>();
+    public static boolean isPlanning() { return PLANNING.get() != null; }
+    public static void clearOnStop() {
+        lastNetwork = null;
+        AHEAD.getQueue().clear();
+    }
 
     /** A road and the two villages it joins, with the materials of its bridges. */
     public record Road(RoadLine line, VillagePlan a, VillagePlan b, RoadPainter.Materials[] materials) {
@@ -191,14 +201,23 @@ public final class RoadNetwork {
 
     /** The network of a world with the adapted village set, or null. */
     public static RoadNetwork of(ServerLevel level, NoiseBasedChunkGenerator generator, RandomState state) {
+        LastNetwork l = lastNetwork;
+        if (l != null && l.state.get() == state) {
+            if (l.absent) return null;
+            RoadNetwork n = l.network.get();
+            if (n != null) return n;
+        }
+        RoadNetwork n;
         synchronized (NETWORKS) {
-            RoadNetwork n = NETWORKS.get(state);
+            n = NETWORKS.get(state);
             if (n == null) {
                 n = create(level, generator);
                 NETWORKS.put(state, n);
             }
-            return n == ABSENT ? null : n;
         }
+        boolean absent = n == ABSENT;
+        lastNetwork = new LastNetwork(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(absent ? null : n), absent);
+        return absent ? null : n;
     }
     private static RoadNetwork create(ServerLevel level, NoiseBasedChunkGenerator generator) {
         var set = level.registryAccess().lookupOrThrow(Registries.STRUCTURE_SET).get(ResourceKey.create(Registries.STRUCTURE_SET, VILLAGES));
@@ -211,6 +230,12 @@ public final class RoadNetwork {
 
     /** The network of a world, if one was created (no creation: structure generation calls this). */
     public static RoadNetwork existing(RandomState state) {
+        LastNetwork l = lastNetwork;
+        if (l != null && l.state.get() == state) {
+            if (l.absent) return null;
+            RoadNetwork n = l.network.get();
+            if (n != null) return n;
+        }
         synchronized (NETWORKS) {
             RoadNetwork n = NETWORKS.get(state);
             return n == ABSENT ? null : n;
@@ -232,7 +257,7 @@ public final class RoadNetwork {
     }
     /** A village start the world built: the planner reads it instead of building it again. */
     public void record(Holder<net.minecraft.world.level.levelgen.structure.Structure> structure, ChunkPos pos, StructureStart start) {
-        if (!start.isValid() || !placement.getPotentialStructureChunk(seed, pos.x(), pos.z()).equals(pos)) return;
+        if (start.getPieces().isEmpty() || !placement.getPotentialStructureChunk(seed, pos.x(), pos.z()).equals(pos)) return;
         Cell key = new Cell(cell(Math.floorDiv(pos.x(), spacing), Math.floorDiv(pos.z(), spacing)));
         if (plans.holds(key)) return;
         String id = structure.unwrapKey().map(k -> k.identifier().getPath()).orElse("village_plains");
@@ -341,7 +366,7 @@ public final class RoadNetwork {
             var structures = structureState.get();
             if (structures == null || !placement.isStructureChunk(structures, pos.x(), pos.z())) return null;
             int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
-            BiomeResolver biomes = generator.getBiomeSource().createCachingResolver(state);
+            NoiseBiomeResolver biomes = generator.getBiomeSource().createCachingResolver(state);
             for (int[] p : SITE_PROBES) {
                 int x = x0 + p[0], z = z0 + p[1];
                 double y = field.model().groundAt(x, z);
@@ -390,9 +415,16 @@ public final class RoadNetwork {
                 }
                 var structure = chosen.structure();
                 HolderSet<Biome> biomes = structure.value().biomes();
-                StructureStart start = structure.value().generate(structure, dimension, registries, generator, generator.getBiomeSource(), climate,
-                        state, templates, seed, pos, 0, height, biomes::contains);
-                if (start.isValid()) {
+                StructureStart start;
+                boolean alreadyPlanning = PLANNING.get() != null;
+                if (!alreadyPlanning) PLANNING.set(Boolean.TRUE);
+                try {
+                    start = structure.value().generate(structure, dimension, registries, generator, generator.getBiomeSource(), climate,
+                            state, templates, seed, pos, height, biomes::contains);
+                } finally {
+                    if (!alreadyPlanning) PLANNING.remove();
+                }
+                if (start != null && !start.getPieces().isEmpty()) {
                     synchronized (pendingOrder) {
                         if (pending.put(pos.pack(), new Object[]{structure.value(), start}) == null) pendingOrder.add(pos.pack());
                         while (pending.size() > PENDING_LIMIT) {
@@ -451,7 +483,7 @@ public final class RoadNetwork {
             long id = dev.freshgenerator.core.road.RoadHash.of(seed, a.cell(), b.cell());
             RoadLine line = router.plan(id, seed, pa.exits(), pb.exits(), a.x(), a.z(), b.x(), b.z(), RoadGraph.corridor(a, b));
             if (line == null) { unbuilt(pa, pb, router.outcome); return null; }
-            BiomeResolver biomes = generator.getBiomeSource().createCachingResolver(state);
+            NoiseBiomeResolver biomes = generator.getBiomeSource().createCachingResolver(state);
             RoadPainter.Materials[] materials = new RoadPainter.Materials[line.bridges.size()];
             HydroField.Column column = new HydroField.Column();
             for (int k = 0; k < materials.length; k++) {
@@ -564,9 +596,16 @@ public final class RoadNetwork {
             Diagnostics.sink.accept("FreshGenerator: a " + what + " for village roads failed (" + n + (n == 1 ? " failure" : " failures")
                     + " in this world so far; computed again up to " + RETRIES + " times): " + e + at);
         }
-        /** Removes a computation's own entry unless an offered value completed it (atomic with offer). */
+        /** Removes a computation's own entry unless an offered value completed it (atomic with offer). If an offered
+         * value kept mine in the map, record key in order so it stays evictable by trim(). */
         private void dropUnlessOffered(K key, CompletableFuture<V> mine) {
-            map.compute(key, (k, f) -> f == mine && !mine.isDone() ? null : f);
+            boolean[] kept = {false};
+            map.compute(key, (k, f) -> {
+                if (f == mine && !mine.isDone()) return null;
+                if (f == mine && mine.isDone()) kept[0] = true;
+                return f;
+            });
+            if (kept[0]) order.add(key);
         }
         /** A value known from elsewhere (a village the world built): it replaces an absent or failed entry, never a
          * value. The limit holds here as well (code audit 26.11 OpenAI FG094-03: 10 000 offers past a limit of 4). */

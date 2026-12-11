@@ -45,36 +45,9 @@ public record LatticeDensity(DensityFunction input, int spacing, String interpol
     public LatticeDensity(DensityFunction input, int spacing) { this(input, spacing, BILINEAR, 0, NO_LEVEL); }
 
     private static final Map<CompileContext, Map<LatticeDensity, Nodes>> NODES = new WeakHashMap<>();
-    /** One per-thread sampling context pool shared by every lattice of a world (compile context): uses a lock-free
-     * thread-id direct-mapped table (eliminating ThreadLocalMap hash collisions / getEntryAfterMiss) with a ThreadLocal
-     * fallback on slot collisions, and is collected with the CompileContext when the world closes. */
-    private static final Map<CompileContext, ContextPool> CONTEXTS = new WeakHashMap<>();
-
-    private static final class ContextPool {
-        private record Slot(long tid, SamplerContext ctx) { }
-        private final java.util.concurrent.atomic.AtomicReferenceArray<Slot> slots =
-                new java.util.concurrent.atomic.AtomicReferenceArray<>(64);
-        private final ThreadLocal<SamplerContext> fallback =
-                ThreadLocal.withInitial(() -> SamplerContext.builder().enableCaches().build());
-
-        SamplerContext get() {
-            long tid = Thread.currentThread().threadId();
-            int idx = (int) tid & 63;
-            Slot s = slots.getAcquire(idx);
-            if (s != null && s.tid == tid) return s.ctx;
-            return slowGet(tid, idx, s);
-        }
-
-        private SamplerContext slowGet(long tid, int idx, Slot s) {
-            if (s == null) {
-                SamplerContext ctx = SamplerContext.builder().enableCaches().build();
-                if (slots.compareAndSet(idx, null, new Slot(tid, ctx))) return ctx;
-                Slot cur = slots.getAcquire(idx);
-                if (cur != null && cur.tid == tid) return cur.ctx;
-            }
-            return fallback.get();
-        }
-    }
+    /** One per-thread sampling context pool shared by every lattice of a world (compile context): instance-owned lock-free
+     * pool with dead-thread reclamation and zero ThreadLocal retention. */
+    private static final Map<CompileContext, SamplerContextPool> CONTEXTS = new WeakHashMap<>();
 
     @Override public DensitySampler compileSampler(CompileContext context) {
         Nodes nodes;
@@ -82,7 +55,7 @@ public record LatticeDensity(DensityFunction input, int spacing, String interpol
             Map<LatticeDensity, Nodes> byLattice = NODES.computeIfAbsent(context, c -> new HashMap<>());
             nodes = byLattice.get(this);
             if (nodes == null) {
-                ContextPool pool = CONTEXTS.computeIfAbsent(context, c -> new ContextPool());
+                SamplerContextPool pool = CONTEXTS.computeIfAbsent(context, c -> new SamplerContextPool());
                 nodes = new Nodes(input.compileSampler(context), spacing, CUBIC.equals(interpolation), blur, level, pool);
                 byLattice.put(this, nodes);
             }
@@ -110,17 +83,16 @@ public record LatticeDensity(DensityFunction input, int spacing, String interpol
 
     /** Node values of one lattice, shared by every sampler of the same compile context. Lookups go through a
      * lock-free direct-mapped table (no ThreadLocal, no map: the climate is read by every height sample). */
-    static final class Nodes {
-        private final ContextPool context;
-        private final DensitySampler input;
+    public static final class Nodes {
+        private final dev.freshgenerator.hydrology.Flat2DSamplerCompiler.Float2D inputFn;
         private final int spacing, blur, shift, mask;
         private final double invSpacing;
         private final boolean cubic;
         private final double level;
         private final NodeTable table = new NodeTable(), blurred;
-        Nodes(DensitySampler input, int spacing, boolean cubic, int blur, double level, ContextPool context) {
-            this.input = input; this.spacing = spacing; this.cubic = cubic; this.blur = blur; this.level = level;
-            this.context = context;
+        Nodes(DensitySampler input, int spacing, boolean cubic, int blur, double level, SamplerContextPool context) {
+            this.inputFn = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(input);
+            this.spacing = spacing; this.cubic = cubic; this.blur = blur; this.level = level;
             if ((spacing & (spacing - 1)) == 0) {
                 this.shift = Integer.numberOfTrailingZeros(spacing);
                 this.mask = spacing - 1;
@@ -133,12 +105,12 @@ public record LatticeDensity(DensityFunction input, int spacing, String interpol
 
         private float raw(int i, int j) {
             float v = table.get(i, j);
-            return v == v ? v : computeRaw(i, j, null);
+            return v == v ? v : computeRaw(i, j);
         }
-        private float computeRaw(int i, int j, SamplerContext ctx) {
+        private float computeRaw(int i, int j) {
             int px = shift >= 0 ? i << shift : i * spacing;
             int pz = shift >= 0 ? j << shift : j * spacing;
-            float v = input.sampleValue(ctx != null ? ctx : context.get(), px, 0, pz);
+            float v = inputFn.sample(px, pz);
             table.put(i, j, v);
             return v;
         }
@@ -148,14 +120,10 @@ public record LatticeDensity(DensityFunction input, int spacing, String interpol
             if (blur == 0) return raw(i, j);
             float v = blurred.get(i, j);
             if (v == v) return v;
-            SamplerContext ctx = null;
             double sum = 0;
             for (int b = -blur; b <= blur; b++) for (int a = -blur; a <= blur; a++) {
                 float r = table.get(i + a, j + b);
-                if (r != r) {
-                    if (ctx == null) ctx = context.get();
-                    r = computeRaw(i + a, j + b, ctx);
-                }
+                if (r != r) r = computeRaw(i + a, j + b);
                 sum += r;
             }
             v = (float) (sum / ((2 * blur + 1) * (2 * blur + 1)));
@@ -163,7 +131,7 @@ public record LatticeDensity(DensityFunction input, int spacing, String interpol
             return v;
         }
 
-        float value(int x, int z) {
+        public float value(int x, int z) {
             if (level == level) return distance(x, z);
             if (cubic) return cubicValue(x, z);
             int i, j; double tx, tz;
@@ -228,6 +196,7 @@ public record LatticeDensity(DensityFunction input, int spacing, String interpol
     public static final class Sampler implements DensitySampler {
         private final Nodes nodes;
         Sampler(Nodes nodes) { this.nodes = nodes; }
+        public Nodes nodes() { return nodes; }
         @Override public float sampleValue(SamplerContext context, int x, int y, int z) { return nodes.value(x, z); }
         @Override public void sampleVolume(SamplerContext context, DensityBuffer output, DensityVolume volume) {
             for (int a = 0; a < volume.sizeX(); a++) for (int b = 0; b < volume.sizeZ(); b++) {

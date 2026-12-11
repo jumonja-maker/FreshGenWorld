@@ -156,15 +156,14 @@ public final class MountainRanges {
             HUMID_IN = .25, HUMID_FULL = .45, COLD_IN = -.10, COLD_FULL = -.35, GLACIAL_IN = 225, GLACIAL_FULL = 290;
     public static final double[][] HUMID_DESERT = {{.50, 1, 0}, {.56, 0, 0}};
     /** Soft ceiling of a crest: the absolute crest (regional ground + crest height) bends over from CREST_KNEE; the
-     * spline gives the absolute crest kept. A range on a high native plateau (Y80-140) with the raised crest heights reached a
-     * raw height of Y335, and the world top cut it into a table of snow at Y319 (audit 27bd45ad U6: seed
-     * -8304407751542880972 X-1160 Z2822, 2056 columns at Y319). The older mountains still add up to ~25 blocks on top. */
-    public static final double[][] CREST_KNEE = {{200, 200, 1}, {255, 250, .65}, {320, 278, .25}, {420, 292, .05}};
+     * spline gives the absolute crest kept. Keeps a strictly positive tail slope so high crests remain pointed/rounded
+     * instead of flattening into horizontal tables (iter53 A-1). */
+    public static final double[][] CREST_KNEE = {{200, 200, 1}, {270, 258, .70}, {360, 308, .45}, {480, 348, .28}};
     /** Soft ceiling of the whole raised ground (native ground + older mountains + snow massif + range, before the valleys):
-     * unchanged up to Y265, then bent over to at most Y307, 12 blocks under the world top with the local detail on top. The
-     * crest knee alone left the native relief and the older mountains of a high plateau on top of the crest: the ground
-     * still reached Y317 at the place of U6 (lab 03.12). */
-    public static final double[][] TOP_KNEE = {{265, 265, 1}, {300, 290, .45}, {350, 302, .12}, {450, 307, 0}};
+     * single-stage smooth compression from Y190 with a strong positive slope across real summits (0.58..0.38) so that
+     * ReliefShapeCompiler's world ceiling (CEILING_KNEE = 298) stays completely inactive below Y298 and never double-flattens
+     * high ridges into flat tabletops (iter53 A-1, seeds 374819264051 X2784 Z-672 & X-1600 Z-11008, 825194037628 X1344 Z-7488). */
+    public static final double[][] TOP_KNEE = {{190, 190, 1}, {270, 248, .58}, {370, 295, .38}, {520, 340, .24}};
     /** Cross profile of an arid range: a steep mountain front to about 0.35 half-widths, a sharp piedmont angle, then a
      * pediment and bajada sloping a few blocks per hundred out to the same foot (1.65 half-widths). Monotonic. */
     public static final double[][] PROFILE_ARID = {{0, 1, -1.0}, {.2, .82, -1.1}, {.45, .32, -1.4}, {.52, .19, -.6},

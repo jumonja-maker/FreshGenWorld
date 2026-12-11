@@ -196,4 +196,63 @@ class CoastFormsTest {
             assertEquals(a.island(x, z), b.island(x, z));
         }
     }
+
+    /** Audit of a36794bd (seed 8392047162519 X-5357 Z-68 / X-5220 Z-479): marine coast forms (fjords, skerries,
+     * reefs, atolls, sea cliffs) must only form on open seas (>= ~1.1 km2), never on enclosed inland sea-level pockets
+     * whose biomes CoastBiomes converts back to land. */
+    @Test void openSeaRejectsEnclosedInlandPocketsAndAcceptsOceans() {
+        // Enclosed sea-level pocket 896x896 (~784 cells < OCEAN_CELLS = 1088) at x in [0, 896), z in [0, 896),
+        // surrounded by dry land (Y=70), plus open ocean for x < -2000.
+        CoastForms.OpenSea sea = new CoastForms.OpenSea((x, z) ->
+                x < -2000 || (x >= 0 && x < 896 && z >= 0 && z < 896) ? 45.0 : 70.0);
+        assertFalse(sea.open(450, 450), "enclosed < 1 km2 pocket is not open sea");
+        assertFalse(sea.open(16, 16), "pocket corner is not open sea");
+        assertTrue(sea.open(-2200, 0), "vast ocean is open sea");
+        assertTrue(sea.open(-2016, 128), "ocean near coast is open sea");
+        assertFalse(sea.open(1500, 1500), "dry land far from water is not open sea");
+        // Determinism: opposite query order gives identical verdicts.
+        CoastForms.OpenSea sea2 = new CoastForms.OpenSea((x, z) ->
+                x < -2000 || (x >= 0 && x < 896 && z >= 0 && z < 896) ? 45.0 : 70.0);
+        assertTrue(sea2.open(-2016, 128));
+        assertFalse(sea2.open(450, 450));
+    }
+
+    @Test void marineFormsSkipEnclosedPockets() {
+        CoastForms.Inputs closedCold = new CoastForms.Inputs() {
+            @Override public double shore(int x, int z) { return x - C0; }
+            @Override public double zone(int x, int z) { return -0.4; }
+            @Override public double ground(int x, int z) { return x < C0 ? 48 : Math.min(130, 64 + (x - C0) * 0.8); }
+            @Override public boolean openSea(int x, int z) { return false; }
+            @Override public double moisture(int x, int z) { return 0; }
+            @Override public double karst(int x, int z) { return -1; }
+        };
+        CoastForms.Inputs closedWarm = new CoastForms.Inputs() {
+            @Override public double shore(int x, int z) { return x - C0; }
+            @Override public double zone(int x, int z) { return 0.5; }
+            @Override public double ground(int x, int z) { return x < C0 ? 50 : Math.min(90, 64 + (x - C0) * 0.05); }
+            @Override public boolean openSea(int x, int z) { return false; }
+            @Override public double moisture(int x, int z) { return 0.1; }
+            @Override public double karst(int x, int z) { return -1; }
+        };
+        CoastForms.Inputs closedCliff = new CoastForms.Inputs() {
+            @Override public double shore(int x, int z) { return x - C0; }
+            @Override public double zone(int x, int z) { return 0.05; }
+            @Override public double ground(int x, int z) { return x < C0 ? 48 : Math.min(90, 64 + (x - C0) * 1.2); }
+            @Override public boolean openSea(int x, int z) { return false; }
+            @Override public double moisture(int x, int z) { return 0.1; }
+            @Override public double karst(int x, int z) { return -1; }
+        };
+        for (long seed = 1; seed < 12; seed++) {
+            Fjords f = new Fjords(seed);
+            Skerries s = new Skerries(seed);
+            CoralReefs r = new CoralReefs(seed);
+            SeaCliffs c = new SeaCliffs(seed);
+            for (int j = -6; j <= 6; j++) {
+                assertNull(f.fjord(0, j, closedCold), "no fjord on closed pocket");
+                assertNull(s.site(0, j, closedCold), "no skerries on closed pocket");
+                assertNull(r.reef(0, j, closedWarm), "no reef on closed pocket");
+                assertNull(c.site(Math.floorDiv(C0, SeaCliffs.CELL), j, closedCliff), "no sea cliff on closed pocket");
+            }
+        }
+    }
 }

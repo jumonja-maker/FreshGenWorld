@@ -5,7 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -24,8 +24,9 @@ import java.util.*;
 public final class GlacialSurface {
     private GlacialSurface() { }
     private static final ThreadLocal<Boolean> ACTIVE=ThreadLocal.withInitial(()->false);
-    /** Ice cap above the valley-fill limit (audit R8 OI-02): extra blocks at most, and the highest cap top. */
-    static final int CAP_ROOM=12,CAP_TOP=306;
+    /** Ice cap above the valley-fill limit (audit R8 OI-02; iter53 A-1): extra blocks at most, smoothly tapered between
+     * CAP_FADE_LOW and CAP_TOP so high summit caps keep a positive slope instead of flattening into a hard Y306 slab. */
+    static final int CAP_ROOM=12,CAP_FADE_LOW=284,CAP_TOP=314;
     private static final Set<String> OCEANS=Set.of("minecraft:frozen_ocean","minecraft:deep_frozen_ocean",
         "minecraft:cold_ocean","minecraft:deep_cold_ocean");
     public static boolean begin(){boolean previous=ACTIVE.get();ACTIVE.set(true);return previous;}
@@ -33,14 +34,15 @@ public final class GlacialSurface {
     public static boolean active(){return ACTIVE.get();}
 
     public static void apply(ChunkAccess chunk,RandomState state,MaterialSystem system,
-                             BiomeManager biomes,Set<Holder<Biome>> possibleBiomes,NoiseGeneratorSettings settings) {
+                             BiomeResolver biomes,Set<Holder<Biome>> possibleBiomes,NoiseGeneratorSettings settings) {
         // Settings without the shared terrain field (a data pack renamed its F3 label): no glaciers, no crash in the
         // surface stage (code audit 24.11 F-4).
-        if(dev.freshgenerator.cave.DebugFields.find(settings,dev.freshgenerator.core.CaveAccessModel.HEIGHT_LABEL)==null){
+        var heightField=dev.freshgenerator.cave.DebugFields.find(settings,dev.freshgenerator.core.CaveAccessModel.HEIGHT_LABEL);
+        if(heightField==null){
             dev.freshgenerator.core.Diagnostics.broken("glacier-field","FreshGenerator: world settings lack the field '"+dev.freshgenerator.core.CaveAccessModel.HEIGHT_LABEL+"'; glaciers are off");
             return;
         }
-        var environment=new Environment(state,system,biomes,settings);
+        var environment=new Environment(state,system,biomes,settings,heightField);
         // No glacier on the hot ground of an active volcano (its summit crater and fresh flows): the ice filled the
         // lava pit of seed 31337 X-2701 Z-7563 above its crust (blue ice, packed ice and snow up to 17 blocks).
         var landforms=dev.freshgenerator.landform.LandformDensity.world(state,settings);
@@ -105,33 +107,47 @@ public final class GlacialSurface {
     /** Read-only, per-chunk environment, also usable by the separate audit. */
     public static final class Environment {
         private final RandomState state;
+        private final NoiseGeneratorSettings settings;
         private final int sea;
         private final DensitySampler terrainHeight;
         private final SamplerContext context=SamplerContext.builder().enableCaches().build();
-        private final Climate.Sampler climate;
-        private final BiomeManager biomes;
+        private Climate.Sampler climate;
+        private final BiomeResolver biomes;
         // Primitive maps with a mixed hash: a HashMap<Long,Double> keyed by (x << 32) ^ z hashes to x ^ z, its bins
         // turned into trees, and its lookups were an eighth of the glacier pass (bench 29.11). Same values.
         private final it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap heights=new it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap();
-        private final it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap broadHeights=new it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap();
-        {heights.defaultReturnValue(Double.NaN);broadHeights.defaultReturnValue(Double.NaN);}
-        public Environment(RandomState state,MaterialSystem system,BiomeManager biomes,NoiseGeneratorSettings settings){
-            this.state=state;this.sea=system.getSeaLevel();this.biomes=biomes;
+        private it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap broadHeights;
+        {heights.defaultReturnValue(Double.NaN);}
+        public Environment(RandomState state,MaterialSystem system,BiomeResolver biomes,NoiseGeneratorSettings settings){
+            this(state,system,biomes,settings,dev.freshgenerator.cave.DebugFields.require(settings,dev.freshgenerator.core.CaveAccessModel.HEIGHT_LABEL));
+        }
+        Environment(RandomState state,MaterialSystem system,BiomeResolver biomes,NoiseGeneratorSettings settings,
+                    net.minecraft.world.level.levelgen.densityfunction.DensityFunction heightField){
+            this.state=state;this.settings=settings;this.sea=system.getSeaLevel();this.biomes=biomes;
             // Use the actual four-block terrain envelope. chunkSurfaceLevel is
             // a separate coarse sixteen-block oracle and is not the solid bed.
-            terrainHeight=state.getSampler(dev.freshgenerator.cave.DebugFields.require(settings,dev.freshgenerator.core.CaveAccessModel.HEIGHT_LABEL));
-            climate=state.createClimateSampler(context);
-            snow=dev.freshgenerator.climate.SnowCover.of(state,settings);
+            terrainHeight=state.getSampler(heightField);
         }
         /** The snow line of the world (null: not a FreshGenerator climate - the router climate alone decides). */
-        private final dev.freshgenerator.climate.SnowCover.ServerField snow;
+        private dev.freshgenerator.climate.SnowCover.ServerField snow;
+        private boolean snowLoaded;
+        private Climate.Sampler climate(){
+            Climate.Sampler c=climate;
+            if(c==null)climate=c=state.createClimateSampler(context);
+            return c;
+        }
+        private dev.freshgenerator.climate.SnowCover.ServerField snow(){
+            if(!snowLoaded){snow=dev.freshgenerator.climate.SnowCover.of(state,settings);snowLoaded=true;}
+            return snow;
+        }
         /** How far the ground of a column lies into the snow (the frost margin of the snow line at its height, with the same
          * edge and patch noises as SnowLine.cold; > 0: snow lies there). The glaciers follow the snow line: decided by the
          * router temperature alone they lay as snow and ice under rain on tundra and cold steppe below it (audits of
          * c3dd6c0b: -583920117 X-90 Z-880, white rings of cirques on brown tundra). */
         double snowMargin(int x,int z,double h){
-            if(snow==null)return 1;
-            double t=snow.temperature(x,z);
+            var s=snow();
+            if(s==null)return 1;
+            double t=s.temperature(x,z);
             if(Double.isNaN(t))return 1;
             double y=Math.floor(h)+1+dev.freshgenerator.core.SnowLine.EDGE*dev.freshgenerator.core.SnowLine.edge(x,z);
             return dev.freshgenerator.core.SnowLine.threshold(t,y)-(dev.freshgenerator.core.SnowLine.effective(t,y)
@@ -150,7 +166,7 @@ public final class GlacialSurface {
         private Holder<Biome> biome(int x,int z,double h){return biomes.getBiome(x,(int)Math.floor(Math.max(sea,h)),z);}
         /** Routed climate at the real ground envelope, shared with surface biome selection. */
         public double surfaceTemperature(int x,int z){
-            return climate.temperature().sampleValue(x,(int)Math.floor(height(x,z)),z);
+            return climate().temperature().sampleValue(x,(int)Math.floor(height(x,z)),z);
         }
         public GlacialIce.OceanColumn ocean(int x,int z){
             double h=height(x,z);String biome=id(biome(x,z,h));
@@ -159,7 +175,7 @@ public final class GlacialSurface {
                 // One continuous climate curve. A per-ID factor cut every iceberg
                 // straddling the frozen/cold border into a vertical step. The
                 // cold-ocean fringe still fades out well before temperate seas.
-                double temperature=climate.temperature().sampleValue(x,sea,z);
+                double temperature=climate().temperature().sampleValue(x,sea,z);
                 // Code audit 01.12 (06 2.15): a non-finite climate (a later graph change) gives no iceberg, reported once.
                 if(!Double.isFinite(temperature)){
                     dev.freshgenerator.core.Diagnostics.broken("glacier-climate","FreshGenerator ice: invalid climate at "+x+","+z);
@@ -202,7 +218,8 @@ public final class GlacialSurface {
             // the cap share of the profile keeps its own thickness.
             // The cap gets at most CAP_ROOM extra blocks and its top stays below CAP_TOP: uncapped, a
             // plateau at H296 carried a 28-block slab up to the build limit (Y314..319).
-            double capRoom=GlacialIce.capShare(site)*Math.min(profile.thickness(),CAP_ROOM);
+            double capFade=1-smooth(CAP_FADE_LOW,CAP_TOP,h);
+            double capRoom=GlacialIce.capShare(site)*Math.min(profile.thickness(),CAP_ROOM)*capFade;
             int valley=(int)Math.floor(surface+3*profile.coverage()-h);
             int limit=Math.max(valley,Math.min((int)Math.floor(valley+capRoom),CAP_TOP-(int)Math.floor(h)));
             int thickness=Math.min(profile.thickness(),Math.max(0,limit));
@@ -220,13 +237,15 @@ public final class GlacialSurface {
         }
         private double broadCorner(int cx,int cz){
             long key=((long)cx<<32)^(cz&0xffffffffL);
-            double v=broadHeights.get(key);
+            var map=broadHeights;
+            if(map==null){map=new it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap();map.defaultReturnValue(Double.NaN);broadHeights=map;}
+            double v=map.get(key);
             if(v==v)return v;
-            if(broadHeights.size()>256)broadHeights.clear();
+            if(map.size()>256)map.clear();
             int x=cx*32,z=cz*32;double sum=0;
             for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)sum+=height(x+dx*24,z+dz*24)*(dx==0?2:1)*(dz==0?2:1);
             v=sum/16;
-            broadHeights.put(key,v);
+            map.put(key,v);
             return v;
         }
     }

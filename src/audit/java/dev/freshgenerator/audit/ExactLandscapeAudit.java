@@ -52,7 +52,7 @@ public final class ExactLandscapeAudit implements ModInitializer {
         if(!settings.equals("freshgenerator:highlands_v2"))throw new AssertionError("Wrong generator "+settings);
         var state=level.getChunkSource().randomState();var registry=server.registryAccess().lookupOrThrow(Registries.DENSITY_FUNCTION);
         height=state.getSampler(registry.getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse("freshgenerator:highlands_v2/coherent/height"))).value());
-        biomes=level.getBiomeManager().withDifferentSource(generator.getBiomeSource().createCachingResolver(state));
+        biomes=new BiomeManager(generator.getBiomeSource().createCachingResolver(state), BiomeManager.obfuscateSeed(level.getSeed()));
         String probesFile=System.getenv("FG_EXACT_PROBES");
         if(probesFile!=null){
             var probes=G.fromJson(Files.readString(Path.of(probesFile)),Probe[].class);if(probes.length==0||probes.length>8)throw new AssertionError("Unbounded probe list");
@@ -114,7 +114,7 @@ public final class ExactLandscapeAudit implements ModInitializer {
                         }
                     }
                 }
-                int by=ground==-65?(int)Math.floor(H):ground;var surface=biomes.getBiome(x,by,z);String biome=biomeId(surface),stored=biomeId(level.getNoiseBiome(Math.floorDiv(x,4),Math.floorDiv(by,4),Math.floorDiv(z,4)));
+                int by=ground==-65?(int)Math.floor(H):ground;var surface=biomes.getBiome(x,by,z);String biome=biomeId(surface),stored=biomeId(level.getBiome(x,by,z));
                 biomeCounts.merge(biome,1,Integer::sum);materialCounts.merge(groundId,1,Integer::sum);
                 out.write(x+","+z+","+H+","+ground+","+groundId+","+top+","+topId+","+snowY+","+layers+","+groundId.equals("minecraft:snow_block")+","+biome+","+stored+","+surface.value().getGrassColor(x,z)+","+surface.value().getFoliageColor()+","+logs+","+leaves+","+maxLog+","+maxLeaf+","+rootY+","+rootSpecies+","+stem+"\n");
             }
@@ -138,7 +138,7 @@ public final class ExactLandscapeAudit implements ModInitializer {
                 if(id(block).equals("minecraft:water"))waterTop=y;
                 if(id(block).equals("minecraft:snow")){snowLayers++;var nativeBiome=level.getBiome(at);var precipitation=nativeBiome.value().getPrecipitationAt(at,level.getSeaLevel());if(precipitation!=net.minecraft.world.level.biome.Biome.Precipitation.SNOW){nativeRainSnowLayers++;if(snowExamples.size()<16)snowExamples.add(Map.of("x",x0+x,"y",y,"z",z0+z,"biome",biomeId(nativeBiome),"native_precipitation",precipitation.toString()));}}
             }
-            int xx=x0+x,zz=z0+z;float H=h(xx,zz);String actual=biomeId(level.getBiome(new BlockPos(xx,Math.max(-64,actualGround),zz))),stored=biomeId(level.getNoiseBiome(Math.floorDiv(xx,4),Math.floorDiv(Math.max(-64,actualGround),4),Math.floorDiv(zz,4))),atH=biomeId(biomes.getBiome(xx,(int)Math.ceil(H)-1,zz)),atSea=biomeId(biomes.getBiome(xx,level.getSeaLevel(),zz)),aboveSea=biomeId(biomes.getBiome(xx,level.getSeaLevel()+32,zz));
+            int xx=x0+x,zz=z0+z;float H=h(xx,zz);String actual=biomeId(level.getBiome(new BlockPos(xx,Math.max(-64,actualGround),zz))),stored=biomeId(level.getBiome(xx,Math.max(-64,actualGround),zz)),atH=biomeId(biomes.getBiome(xx,(int)Math.ceil(H)-1,zz)),atSea=biomeId(biomes.getBiome(xx,level.getSeaLevel(),zz)),aboveSea=biomeId(biomes.getBiome(xx,level.getSeaLevel()+32,zz));
             surfaceBiomes.merge(actual,1,Integer::sum);seaBiomes.merge(atSea,1,Integer::sum);
             columns.write(xx+","+zz+","+H+","+actualGround+","+ground+","+waterTop+","+actual+","+stored+","+atH+","+atSea+","+aboveSea+"\n");
         }

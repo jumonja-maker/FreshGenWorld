@@ -14,6 +14,17 @@ import java.util.Objects;
  * water of the waterfall right away (visible before any fluid tick and in distant views); only step lips and
  * curtains are scheduled for fluid updates, flat lake and river surfaces stay still. */
 public final class HydroAquifer implements Aquifer {
+    /** Scoped noise settings passed from NoiseBasedChunkGenerator.createNoiseChunk into NoiseChunk.<init> in MC 26.4. */
+    private static final ThreadLocal<net.minecraft.world.level.levelgen.NoiseGeneratorSettings> ACTIVE_SETTINGS = new ThreadLocal<>();
+    public static net.minecraft.world.level.levelgen.NoiseGeneratorSettings enterSettings(net.minecraft.world.level.levelgen.NoiseGeneratorSettings s) {
+        var prev = ACTIVE_SETTINGS.get();
+        ACTIVE_SETTINGS.set(s);
+        return prev;
+    }
+    public static void exitSettings(net.minecraft.world.level.levelgen.NoiseGeneratorSettings prev) {
+        if (prev == null) ACTIVE_SETTINGS.remove(); else ACTIVE_SETTINGS.set(prev);
+    }
+    public static net.minecraft.world.level.levelgen.NoiseGeneratorSettings activeSettings() { return ACTIVE_SETTINGS.get(); }
     private static final BlockState WATER = Blocks.WATER.defaultBlockState();
     private static final BlockState FLOWING = WATER.setValue(LiquidBlock.LEVEL, 1);
     private static final BlockState FALLING = WATER.setValue(LiquidBlock.LEVEL, 8);
@@ -45,9 +56,10 @@ public final class HydroAquifer implements Aquifer {
     private final boolean fastSolid;
     private final int nativeSkipAboveY;
     private final Aquifer.FluidPicker nativeFluidPicker;
-    private boolean cleanBeardAndBlender;
+    private boolean cleanBeardAndBlender, drySkipsNative, prelimMatches;
     private int seaLevel = (int) HydroModel.SEA_LEVEL;
-    private int skyAboveY = Integer.MAX_VALUE;
+    private int nativeSafeAirY = Integer.MAX_VALUE;
+    private int skyAboveY = Integer.MAX_VALUE, colSafeAirY = Integer.MAX_VALUE;
     private final HydroField field;
     /** Landforms of the world (active volcanoes hold a lava lake in their summit crater), or null. */
     private final dev.freshgenerator.landform.LandformDensity.World landforms;
@@ -96,9 +108,33 @@ public final class HydroAquifer implements Aquifer {
 
     /** Records chunk-wide context from NoiseChunk.<init> so doFill and iterateNoiseColumn can prove sky-air bounds. */
     public HydroAquifer chunkContext(boolean cleanBeardAndBlender, int seaLevel) {
+        return chunkContext(cleanBeardAndBlender, seaLevel, false, false);
+    }
+    public HydroAquifer chunkContext(boolean cleanBeardAndBlender, int seaLevel, boolean fluidDefault) {
+        return chunkContext(cleanBeardAndBlender, seaLevel, fluidDefault, false);
+    }
+    public HydroAquifer chunkContext(boolean cleanBeardAndBlender, int seaLevel, boolean fluidDefault, boolean prelimMatches) {
         this.cleanBeardAndBlender = cleanBeardAndBlender;
         this.seaLevel = seaLevel;
+        this.drySkipsNative = fastSolid && fluidDefault;
+        this.prelimMatches = prelimMatches;
+        // NoiseBasedAquifer sets skipSamplingAboveY = (floorDiv(maxSurface + 20, 12) + 1) * 12 + 10 >= maxSurface + 31.
+        // Every Voronoi cell has fluidLevel <= max(seaLevel, maxSurface), so for y >= max(seaLevel, maxSurface) + 5
+        // every cell's fluid.at(y) is AIR and calculatePressure gives r <= -5.5/2.5 = -2.2 < -2.0 (barrier = 0, pressure < 0).
+        this.nativeSafeAirY = (nativeFluidPicker != null && nativeSkipAboveY != Integer.MAX_VALUE)
+                ? Math.max(seaLevel, nativeSkipAboveY - 31) + 5 : Integer.MAX_VALUE;
         return this;
+    }
+
+    /** Whether solid blocks ({@code density > 0}) in column {@code (x, z)} are guaranteed to return {@code null}
+     * ({@code defaultBlock}) with no fluid update, letting {@code FastChunkFill.doFill} skip {@code computeSubstance}. */
+    public boolean isFastSolidColumn(int x, int z) {
+        if (!fastSolid) return false;
+        if (layers == null) return true;
+        Under u;
+        if (x == lastUnderX && z == lastUnderZ) u = lastUnder;
+        else { u = under(x, z); lastUnderX = x; lastUnderZ = z; lastUnder = u; }
+        return u == null || !u.carves;
     }
 
     /** Whether sky-air clipping in doFill is valid for this NoiseChunk (no beardifier, no blender, native NoiseBasedAquifer). */
@@ -113,7 +149,17 @@ public final class HydroAquifer implements Aquifer {
         if (!canSkyClip()) return fullTop;
         int minX = volume.minBlockX(), maxX = volume.maxBlockX();
         int minZ = volume.minBlockZ(), maxZ = volume.maxBlockZ();
-        int maxY = Math.max(seaLevel, nativeSkipAboveY);
+        int maxY;
+        if (nativeFluidPicker.computeFluid(minX, seaLevel, minZ).at(seaLevel) == AIR) {
+            int safeAquiferTop = Math.max(seaLevel, nativeSkipAboveY - 31) + 4;
+            if (prelimMatches) {
+                int localTop = Math.max(seaLevel, (int) Math.floor(field.maxTerrainBoundBox(minX - 8, minZ - 8, maxX + 8, maxZ + 8) - 8.0)) + 4;
+                if (localTop < safeAquiferTop) safeAquiferTop = localTop;
+            }
+            maxY = safeAquiferTop;
+        } else {
+            maxY = Math.max(seaLevel, nativeSkipAboveY);
+        }
         if (nativeFluidPicker.computeFluid(minX, maxY + 1, minZ).at(maxY + 1) != AIR) return fullTop;
         for (double[] sp : field.springsNearChunk(minX & ~15, minZ & ~15)) {
             int sy = (int) Math.ceil(sp[3]);
@@ -153,7 +199,17 @@ public final class HydroAquifer implements Aquifer {
     /** Strict upper bound (exclusive, aligned to 4 blocks) on every non-air block in a single column (x, z) for banded getBaseHeight. */
     public int maxNonAirYForColumn(int x, int z, int minY, int fullTop) {
         if (nativeFluidPicker == null || nativeSkipAboveY == Integer.MAX_VALUE) return fullTop;
-        int maxY = Math.max(seaLevel, nativeSkipAboveY);
+        int maxY;
+        if (nativeFluidPicker.computeFluid(x, seaLevel, z).at(seaLevel) == AIR) {
+            int safeAquiferTop = Math.max(seaLevel, nativeSkipAboveY - 31) + 4;
+            if (prelimMatches) {
+                int localTop = Math.max(seaLevel, (int) Math.floor(field.maxTerrainBound8(x, z) - 8.0)) + 4;
+                if (localTop < safeAquiferTop) safeAquiferTop = localTop;
+            }
+            maxY = safeAquiferTop;
+        } else {
+            maxY = Math.max(seaLevel, nativeSkipAboveY);
+        }
         if (nativeFluidPicker.computeFluid(x, maxY + 1, z).at(maxY + 1) != AIR) return fullTop;
         load(x, z);
         int g = (int) Math.ceil(Math.max(column.terrain, column.base));
@@ -226,6 +282,16 @@ public final class HydroAquifer implements Aquifer {
             }
         }
         skyAboveY = column.seaFree ? Integer.MAX_VALUE : Math.max(Math.max(ground - 1, lavaTop), Math.max(water, curtain));
+        int safe = Integer.MAX_VALUE;
+        if (nativeFluidPicker != null && nativeSafeAirY != Integer.MAX_VALUE
+                && nativeFluidPicker.computeFluid(x, seaLevel, z).at(seaLevel) == AIR) {
+            safe = nativeSafeAirY;
+            if (prelimMatches && skyAboveY + 1 < safe) {
+                int localSafe = Math.max(seaLevel, (int) Math.floor(field.maxTerrainBound8(x, z) - 8.0)) + 5;
+                if (localSafe < safe) safe = localSafe;
+            }
+        }
+        colSafeAirY = safe;
     }
 
     @Override
@@ -309,6 +375,10 @@ public final class HydroAquifer implements Aquifer {
         if (density <= 0) {
             load(x, z);
             if (y > skyAboveY && (u == null || !u.tight || y >= u.deepTop)) {
+                if (y >= colSafeAirY && nativeFluidPicker.computeFluid(x, y, z).at(y) == AIR) {
+                    ours = true; schedule = false;
+                    return AIR;
+                }
                 if (y > nativeSkipAboveY && nativeFluidPicker != null) {
                     ours = true; schedule = false;
                     return nativeFluidPicker.computeFluid(x, y, z).at(y);
@@ -383,6 +453,10 @@ public final class HydroAquifer implements Aquifer {
                 // From the deep lava level up: native water stood on the lava below it (audit 30.11, seed 2718281828 X277-280
                 // Y-102 Z-80..-76, water touching lava in a hot cave).
                 if (u.dry && y >= deepLava && y < ground - KARST_ROOF) {
+                    // When nativeAquifer is NoiseBasedAquifer (or disabled) with a real fluid default, its only possible
+                    // outputs for density <= 0 are null (barrier), a fluid (water/lava), or AIR - all of which yield AIR
+                    // here with no fluid update (skips ~14.8% of plains CPU spent in Voronoi aquifer evaluation).
+                    if (drySkipsNative) { ours = true; schedule = false; return AIR; }
                     BlockState n = nativeAquifer.computeSubstance(x, y, z, density);
                     // Fluid and the barriers between the native cells alike: a barrier only parts two fluid levels, and in the
                     // dry karst it stood as a wall across a dry passage (code review 30.11). A source of the native fill left
@@ -457,7 +531,8 @@ public final class HydroAquifer implements Aquifer {
         if (u != null && u.x == x && u.z == z) return u;
         u = new Under();
         u.x = x; u.z = z;
-        u.ground = field.model().terrain().at(x, z);
+        dev.freshgenerator.core.hydro.BaseTerrain terrain = field.model().terrain();
+        u.ground = terrain.at(x, z);
         u.tubeBottom = 0; u.tubeTop = -1;
         if (landforms != null) {
             // The tube as UnderLayers.tube cuts it: sealed under and beside water, a window only on dry ground.
@@ -465,12 +540,11 @@ public final class HydroAquifer implements Aquifer {
             if (tube != null) { u.tubeBottom = tube[0]; u.tubeTop = tube[1]; u.tubeMound = tube[3]; }
         }
         dev.freshgenerator.core.CaveRooms.Room r = rooms == null ? null : rooms.near(x, z);
-        dev.freshgenerator.core.hydro.BaseTerrain terrain = field.model().terrain();
         dev.freshgenerator.core.Dolines.Doline d = r == null ? null : dev.freshgenerator.core.Dolines.of(r, terrain::at);
         if (d != null) {
             long key = d.id();
             Boolean open = dolines.get(key);
-            if (open == null) { open = layers.dolineOpen(d, r, field.model().terrain(), field, landforms); dolines.put(key, open); }
+            if (open == null) { open = layers.dolineOpen(d, r, terrain, field, landforms); dolines.put(key, open); }
             if (open) {
                 u.doline = d;
                 u.dolineRoom = r;
@@ -517,7 +591,7 @@ public final class HydroAquifer implements Aquifer {
         u.sky = halls == null ? null : halls.skyNear(x, z);
         // Only the columns the shaft can reach (its widest bulge, funnel and lean: under 2.5 radii and 8 blocks from its
         // axis) test it block by block.
-        if (u.sky != null && u.sky.fromSky(x + 0.5, z + 0.5) > u.sky.skyR * 2.5 + 8) u.sky = null;
+        if (u.sky != null && u.sky.fromSky(x + 0.5, z + 0.5) > u.sky.skyHorizontalReach()) u.sky = null;
         u.carves = u.tubeTop >= u.tubeBottom || u.doline != null || u.ponor != null || u.springs != null || u.grottoes != null || u.sky != null;
         double geo = layers.geothermal(landforms, x, z);
         boolean marine = u.ground < 58;

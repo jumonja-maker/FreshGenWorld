@@ -43,7 +43,7 @@ public final class DryLandCompiler {
         for (String p : ADDED) if (staged.containsKey(p)) throw new IllegalStateException("Dry land layer already present");
         JsonObject coherent = Objects.requireNonNull(staged.get(path(P + "coherent/height")), "Missing coherent height").deepCopy().getAsJsonObject();
         JsonObject interpolated = coherent.getAsJsonObject("input");
-        if (!"minecraft:cache".equals(coherent.get("type").getAsString()) || !"minecraft:interpolated".equals(interpolated.get("type").getAsString())
+        if (!"minecraft:cache".equals(coherent.get("type").getAsString()) || !"minecraft:upscale".equals(interpolated.get("type").getAsString())
                 || !interpolated.get("input").getAsString().equals(L + "height_limited"))
             throw new IllegalStateException("Unexpected coherent height");
         String h = L + "height_limited";

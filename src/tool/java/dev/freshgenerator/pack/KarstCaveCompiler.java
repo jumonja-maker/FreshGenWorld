@@ -223,7 +223,11 @@ public final class KarstCaveCompiler {
                 mul(.3, clamp(mul(sub(sub(H, 20), Y), 1 / 60.0), 0, 1))), mul(.25, sub(sub(lU, 2), Y))), penaltyPot));
         String entrances = g.node("entrances", max(min(min(doline, ramp), pothole), floor));
 
-        String body = g.node("body", obj("type", "minecraft:interpolated", "cell_size_xz", 4, "cell_size_y", 4, "input", min(guarded, entrances)));
+        String body = g.node("body", obj("type", "minecraft:upscale",
+                "x", obj("cell_size", 4, "mode", "interpolate_linear"),
+                "y", obj("cell_size", 4, "mode", "interpolate_linear"),
+                "z", obj("cell_size", 4, "mode", "interpolate_linear"),
+                "input", min(guarded, entrances)));
         String finalBody = g.node("final_body", min(P + "coherent/surface_density", body));
         g.node("enabled", new JsonPrimitive(1));
         staged.put(SurfaceOnlyCompiler.FINAL_DENSITY, add(finalBody, old.get("right").deepCopy()));

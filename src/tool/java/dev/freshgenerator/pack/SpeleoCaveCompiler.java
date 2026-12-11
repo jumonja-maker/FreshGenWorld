@@ -31,7 +31,7 @@ public final class SpeleoCaveCompiler {
     /** Debug label of the halls of the cave biomes (CaveHallDensity.model finds the hall model through it). */
     public static final String HALL_LABEL = "FG cave halls";
     /** Height band of the halls: floors over the main (Y-29..-19) or the upper karst level (Y0-12), domes up to 56 blocks. */
-    public static final double HALL_LOW = -44, HALL_HIGH = 80;
+    public static final double HALL_LOW = -92, HALL_HIGH = 240;
 
     public static void apply(Map<String, JsonElement> output) {
         var staged = new TreeMap<>(Objects.requireNonNull(output));
@@ -93,7 +93,8 @@ public final class SpeleoCaveCompiler {
                 "upper_level", K + "level_upper", "main_level", K + "level_main", "landforms", CoherentSurfaceCompiler.PREFIX + "landscape/dry_floor",
                 "temperature", CoherentSurfaceCompiler.PREFIX + "landscape/climate/zone_temperature",
                 "moisture", CoherentSurfaceCompiler.PREFIX + "landscape/climate/biome_moisture", "erosion", CoherentSurfaceCompiler.PREFIX + "erosion",
-                "upper_tube", K + "level_upper_tube", "main_tube", K + "level_main_tube")));
+                "upper_tube", K + "level_upper_tube", "main_tube", K + "level_main_tube",
+                "deep_level", K + "level_deep", "lower_level", lL, "deep_tube", K + "level_deep_tube", "lower_tube", tL)));
 
         // Height bands: each part is evaluated only where it can open.
         JsonObject deep = range(Y, FLOOR_Y - 8, LOWER_C + LOWER_A + 14 + LOWER_HALF * 2 + 6,

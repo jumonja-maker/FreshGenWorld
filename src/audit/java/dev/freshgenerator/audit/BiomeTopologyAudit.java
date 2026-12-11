@@ -139,7 +139,7 @@ public final class BiomeTopologyAudit implements ModInitializer {
                         Identifier.parse(settings + "/coherent/height"))).value());
         var climate = state.createClimateSampler(context);
         var parameters = parameters(source);
-        BiomeResolver resolver = independent(parameters).createResolver(climate);
+        net.minecraft.world.level.biome.NoiseBiomeResolver resolver = independent(parameters).createResolver(climate);
         List<Site> scout = new ArrayList<>();
         Map<Long, String> coarse = new TreeMap<>();
         for (int x = -16384; x <= 16384; x += 256) for (int z = -16384; z <= 16384; z += 256) {
@@ -238,7 +238,7 @@ public final class BiomeTopologyAudit implements ModInitializer {
                 int x = x0 + dx, z = z0 + dz;
                 int y = (int) Math.ceil(height.sampleValue(context, x, 0, z)) - 1;
                 int qx = Math.floorDiv(x, 4), qy = Math.floorDiv(y, 4), qz = Math.floorDiv(z, 4);
-                String actual = id(level.getNoiseBiome(qx, qy, qz)), expected = id(control.getNoiseBiome(qx, qy, qz));
+                String actual = id(level.getBiome(qx << 2, qy << 2, qz << 2)), expected = id(control.getNoiseBiome(qx, qy, qz));
                 stored.merge(actual, 1, Integer::sum); checks++;
                 JsonObject cell = new JsonObject(); cell.addProperty("x", x); cell.addProperty("y", y); cell.addProperty("z", z);
                 var cellClimate = climate.sample(qx, qy, qz);

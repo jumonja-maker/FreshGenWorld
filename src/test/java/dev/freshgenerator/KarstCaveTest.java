@@ -222,8 +222,10 @@ class KarstCaveTest {
     }
     @Test void allShapesAreInterpolatedOnTheNativeFourBlockGrid() {
         var body = pack.get(path(K + "body")).getAsJsonObject();
-        assertEquals("minecraft:interpolated", body.get("type").getAsString());
-        assertEquals(4, body.get("cell_size_xz").getAsInt()); assertEquals(4, body.get("cell_size_y").getAsInt());
+        assertEquals("minecraft:upscale", body.get("type").getAsString());
+        assertEquals(4, body.getAsJsonObject("x").get("cell_size").getAsInt());
+        assertEquals(4, body.getAsJsonObject("y").get("cell_size").getAsInt());
+        assertEquals(4, body.getAsJsonObject("z").get("cell_size").getAsInt());
     }
 
     static String path(String id) { return VanillaAssets.path("density_function", id); }
@@ -256,7 +258,7 @@ class KarstCaveTest {
         }
         var o = n.getAsJsonObject(); String t = o.get("type").getAsString();
         switch (t) {
-            case "minecraft:cache", "minecraft:interpolated": return eval(o.get("input"), v);
+            case "minecraft:cache", "minecraft:interpolated", "minecraft:upscale": return eval(o.get("input"), v);
             case "freshgenerator:lattice": {
                 double value = eval(o.get("input"), v);
                 return o.has("level") ? value > o.get("level").getAsDouble() ? 4096 : -4096 : value;

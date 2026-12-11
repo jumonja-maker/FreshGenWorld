@@ -9,7 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeResolver;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.RandomState;
@@ -24,8 +24,8 @@ import org.spongepowered.asm.mixin.injection.At;
 @Mixin(ServerLevel.class)
 abstract class ServerLevelBiomeMixin {
     @WrapOperation(method = "<init>", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/world/level/biome/BiomeSource;createUncachedResolver(Lnet/minecraft/world/level/levelgen/RandomState;)Lnet/minecraft/world/level/biome/BiomeResolver;"), require = 1)
-    private BiomeResolver freshgenerator$cachedFallback(BiomeSource source, RandomState state, Operation<BiomeResolver> original,
+            target = "Lnet/minecraft/world/level/biome/BiomeSource;createUncachedResolver(Lnet/minecraft/world/level/levelgen/RandomState;)Lnet/minecraft/world/level/biome/NoiseBiomeResolver;"), require = 1)
+    private NoiseBiomeResolver freshgenerator$cachedFallback(BiomeSource source, RandomState state, Operation<NoiseBiomeResolver> original,
                                                        @Local(argsOnly = true) LevelStem stem) {
         return WorldBiomes.fallback(source, state, stem.generator(), original.call(source, state));
     }

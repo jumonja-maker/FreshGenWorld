@@ -8,5 +8,9 @@
   "biome.freshgenerator.salt_flat": "Солончак",
   "biome.freshgenerator.arid_highlands": "Сухое высокогорье",
   "biome.freshgenerator.paramo": "Парамо",
-  "biome.freshgenerator.cloud_forest": "Облачный лес"
+  "biome.freshgenerator.cloud_forest": "Облачный лес",
+  "biome.freshgenerator.alpine_heath": "Альпийская пустошь",
+  "biome.freshgenerator.dry_woodland": "Сухое редколесье",
+  "biome.freshgenerator.fen": "Низинная пойма",
+  "biome.freshgenerator.monsoon_forest": "Муссонный лес"
 }

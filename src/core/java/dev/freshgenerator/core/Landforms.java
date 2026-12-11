@@ -2277,8 +2277,13 @@ public final class Landforms {
             if (v.kind == Kind.CINDER) {
                 u = Double.POSITIVE_INFINITY;
                 for (int c = 0; c < v.coneX.length; c++) u = Math.min(u, Math.hypot(x - v.coneX[c], z - v.coneZ[c]) / v.coneR[c]);
-            } else u = Math.hypot(x - v.x, z - v.z) / Math.max(1, v.radius);
-            best = Math.max(best, 1 - smooth(0.95, 1.1, u));
+            } else {
+                double dx = x - v.x, dz = z - v.z;
+                u = Math.hypot(dx, dz) / Math.max(1, v.radius * v.outline(Math.atan2(dz, dx)));
+            }
+            // Fade smoothly to 0 strictly inside v.reach() (following the cone's lobed outline) so touching() never clips
+            // volcanicGround from 0.74 -> 0 along a compass circle and LandBiomeRules.ditherV shapes the border (iter53 R3-3).
+            best = Math.max(best, 1 - smooth(0.80, 1.00, u));
             if (best >= 1) return 1;
             if (v.lavaFlows.length > 0) {
                 best = Math.max(best, 1 - smooth(1.0, 1.6, v.flowQ(x, z, null)));
@@ -2481,7 +2486,10 @@ public final class Landforms {
             return o == NONE ? null : (Ponor) o;
         }
         @Override public double base(int x, int z, Ground g) {
-            return bases.computeIfAbsent(key(x, z), k -> g.at(x, z));
+            long k = key(x, z);
+            Double v = bases.get(k);
+            if (v == null) { v = g.at(x, z); trim(); Double prior = bases.putIfAbsent(k, v); if (prior != null) v = prior; }
+            return v;
         }
         private void trim() { if (sites.size() > 8192) sites.clear(); if (bases.size() > 8192) bases.clear(); }
         private static long key(int i, int j) { return GradientNoise.mix(((long) i << 32) ^ (j & 0xFFFFFFFFL)); }

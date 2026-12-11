@@ -39,12 +39,19 @@ final class HydroShore {
     private final int rx0, rz0, rw, rh;
     private final int[] rstart, ritems;
 
+    /** Precomputed per-segment deltas/lengths: dx, dz, ll, dDepth, dHw (bit-exact with lines()). */
+    private final double[] segPre;
+
     private HydroShore(int level, double[] seg, double[] outlets, HydroReach[] rivers) {
         this.level = level; this.seg = seg; this.outlets = outlets; this.rivers = rivers;
         int n = seg.length / SEG_FIELDS;
+        this.segPre = new double[n * 5];
         double ax = Double.POSITIVE_INFINITY, az = Double.POSITIVE_INFINITY, bx = Double.NEGATIVE_INFINITY, bz = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < n; i++) {
-            int o = i * SEG_FIELDS;
+            int o = i * SEG_FIELDS, p = i * 5;
+            double dx = seg[o + 2] - seg[o], dz = seg[o + 3] - seg[o + 1];
+            segPre[p] = dx; segPre[p + 1] = dz; segPre[p + 2] = dx * dx + dz * dz;
+            segPre[p + 3] = seg[o + 5] - seg[o + 4]; segPre[p + 4] = seg[o + 7] - seg[o + 6];
             double r = Math.max(seg[o + 6], seg[o + 7]);
             ax = Math.min(ax, Math.min(seg[o], seg[o + 2]) - r); bx = Math.max(bx, Math.max(seg[o], seg[o + 2]) + r);
             az = Math.min(az, Math.min(seg[o + 1], seg[o + 3]) - r); bz = Math.max(bz, Math.max(seg[o + 1], seg[o + 3]) + r);
@@ -103,7 +110,12 @@ final class HydroShore {
 
     /** Depth of the cut at a column whose natural ground is h0 (0 outside the shore). */
     double incision(int x, int z, double h0) {
-        if (x < x0 || x > x1 || z < z0 || z > z1 || h0 <= FLOOR) return 0;
+        return incision(x, z, h0, null);
+    }
+
+    /** Allocation-free incision using caller-provided 2-element scratch {@code pr} (may be null). */
+    double incision(int x, int z, double h0, double[] pr) {
+        if (x < x0 || x > x1 || z < z0 || z > z1 || h0 <= FLOOR || h0 >= level + BAND1) return 0;
         double band = 1 - HydroClimate.smooth(level + BAND0, level + BAND1, h0);
         if (band <= 0) return 0;
         double d = lines(x, z);
@@ -117,7 +129,7 @@ final class HydroShore {
         double rim = rim2 >= RIM1 * RIM1 ? RIM1 : Math.sqrt(rim2);
         d *= band * HydroClimate.smooth(RIM0, RIM1, rim);
         if (d <= 0) return 0;
-        d *= HydroClimate.smooth(RIVER0, RIVER1, riverEdge(x, z));
+        d *= HydroClimate.smooth(RIVER0, RIVER1, riverEdge(x, z, pr));
         // Never below Y64: the native sea fill would stand in a hollow cut lower.
         return Math.min(d, h0 - FLOOR);
     }
@@ -127,30 +139,35 @@ final class HydroShore {
         int cx = (x >> 4) - gx0, cz = (z >> 4) - gz0;
         if (cx < 0 || cz < 0 || cx >= gw || cz >= gh) return 0;
         int c = cx + gw * cz;
+        int k0 = start[c], k1 = start[c + 1];
+        if (k0 == k1) return 0;
+        double[] segArr = seg, preArr = segPre;
+        int[] itemArr = items;
         double best = 0;
-        for (int k = start[c]; k < start[c + 1]; k++) {
-            int o = items[k] * SEG_FIELDS;
-            double ax = seg[o], az = seg[o + 1], dx = seg[o + 2] - ax, dz = seg[o + 3] - az;
-            double ll = dx * dx + dz * dz, t = ll < 1e-12 ? 0 : ((x - ax) * dx + (z - az) * dz) / ll;
+        for (int k = k0; k < k1; k++) {
+            int idx = itemArr[k], o = idx * SEG_FIELDS, p = idx * 5;
+            double ax = segArr[o], az = segArr[o + 1], dx = preArr[p], dz = preArr[p + 1];
+            double ll = preArr[p + 2], t = ll < 1e-12 ? 0 : ((x - ax) * dx + (z - az) * dz) / ll;
             t = t < 0 ? 0 : t > 1 ? 1 : t;
-            double hw = seg[o + 6] + (seg[o + 7] - seg[o + 6]) * t;
+            double hw = segArr[o + 6] + preArr[p + 4] * t;
             double qx = ax + dx * t - x, qz = az + dz * t - z, d2 = qx * qx + qz * qz;
-            if (d2 >= hw * hw) continue;
-            double u = d2 / (hw * hw), depth = (seg[o + 4] + (seg[o + 5] - seg[o + 4]) * t) * (1 - u) * (1 - u);
+            double hw2 = hw * hw;
+            if (d2 >= hw2) continue;
+            double u = d2 / hw2, om = 1 - u, depth = (segArr[o + 4] + preArr[p + 3] * t) * om * om;
             if (depth > best) best = depth;
         }
         return best;
     }
 
     /** Distance from a column to the nearest wet channel edge of the rivers near the lake (RIVER1 + 1 when farther). */
-    private double riverEdge(int x, int z) {
+    private double riverEdge(int x, int z, double[] pr) {
         int cx = (x >> 5) - rx0, cz = (z >> 5) - rz0;
         double best = RIVER1 + 1;
         if (cx < 0 || cz < 0 || cx >= rw || cz >= rh) return best;
         int c = cx + rw * cz;
         int k0 = rstart[c], k1 = rstart[c + 1];
         if (k0 == k1) return best;
-        double[] pr = new double[2];
+        if (pr == null) pr = new double[2];
         for (int k = k0; k < k1; k++) {
             HydroReach r = rivers[ritems[k]];
             r.project(x, z, pr);

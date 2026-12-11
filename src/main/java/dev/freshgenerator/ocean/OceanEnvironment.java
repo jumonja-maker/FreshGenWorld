@@ -33,7 +33,6 @@ public final class OceanEnvironment {
         if (fs.isEmpty()) return false;
         var t = fs.getType();
         return t == net.minecraft.world.level.material.Fluids.WATER
-                || t == net.minecraft.world.level.material.Fluids.FLOWING_WATER
                 || fs.is(FluidTags.WATER);
     }
 

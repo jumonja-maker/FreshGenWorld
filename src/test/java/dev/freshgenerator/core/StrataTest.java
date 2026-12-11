@@ -18,6 +18,11 @@ class StrataTest {
         assertEquals(Strata.LIMESTONE, argmax(Strata.weights(0, 0, 0.4, 0.1, 90)));
         assertEquals(Strata.MASSIF, argmax(Strata.weights(0, 0.9, -1, 0.1, 90)));
         assertEquals(Strata.BACKGROUND, argmax(Strata.weights(0, 0, -1, 0.1, 80)));
+        // Arid red beds appear in deserts (zoneT >= 0.65) and warm dry climates, never humid tropical coasts (iter51).
+        assertEquals(Strata.ARID, argmax(Strata.weights(0, 0, -1, 0.7, 0.08, 90)));
+        assertEquals(Strata.ARID, argmax(Strata.weights(0, 0, -1, 0.5, -0.25, 90)));
+        assertEquals(Strata.BACKGROUND, argmax(Strata.weights(0, 0, -1, 0.48, 0.25, 90)));
+        assertEquals(Strata.LIMESTONE, argmax(Strata.weights(0, 0, 0.4, 0.48, 0.25, 90)));
         // The dither moves a contact, never a clear province.
         int same = 0;
         for (int i = 0; i < 400; i++) if (s.province(Strata.weights(0, 0, -1, 0, 220), i * 37, i * 53) == Strata.FOLDED) same++;

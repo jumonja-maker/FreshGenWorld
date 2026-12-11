@@ -121,8 +121,12 @@ public final class Bridge {
     }
 
     public int width() { return c1 - c0 + 1; }
+    public int minX() { return alongX ? start : across0; }
+    public int minZ() { return alongX ? across0 : start; }
+    public int maxX() { return alongX ? end : across1; }
+    public int maxZ() { return alongX ? across1 : end; }
     /** Block box of the footprint: {minX, minZ, maxX, maxZ}. */
-    public int[] box() { return alongX ? new int[]{start, across0, end, across1} : new int[]{across0, start, across1, end}; }
+    public int[] box() { return new int[]{minX(), minZ(), maxX(), maxZ()}; }
     public boolean contains(int x, int z) {
         int a = alongX ? x : z, c = alongX ? z : x;
         return a >= start && a <= end && c >= across0 && c <= across1;

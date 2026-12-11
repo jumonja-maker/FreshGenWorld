@@ -80,30 +80,27 @@ public final class ForestEnvironment {
         var raw=generator.getBiomeSource().createCachingResolver(state);
         // The warm edge of the temperate forests as the chunks store it (landform.WarmForestBand): the forest model reads the
         // same broadleaf forest and open jungle edge, not the source's jungle against birch.
-        net.minecraft.world.level.biome.BiomeResolver source=raw;
+        net.minecraft.world.level.biome.NoiseBiomeResolver source=raw;
         if(generator.getBiomeSource() instanceof net.minecraft.world.level.biome.MultiNoiseBiomeSource multi){
-            var band=dev.freshgenerator.landform.WarmForestBand.of(multi);
-            var climate=state.createClimateSampler(SamplerContext.builder().enableCaches().build());
-            // Mires and tundra (LandBiomeRules) too: on the taiga or plains of the source the model raised the trees of a bog
-            // to a dense taiga (lab 04.12, seed 8675309 X4544 Z2560).
+            // Mod land biomes (LandBiomeRules, WarmForestBand, SnowLine): the forest model reads the actual stored
+            // land biome (alpine_heath, dry_woodland, fen, monsoon_forest, cloud_forest, mire, tundra, cold_steppe...)
+            // so ecotones blend across them and bogs/steppes/tundra are not overgrown with source forest density.
             var islands=dev.freshgenerator.landform.IslandBiomes.of(state,generator.generatorSettings().value(),multi);
             var ground=hydrology==null?null:hydrology.model().terrain();
-            source=(qx,qy,qz)->{var b=raw.getNoiseBiome(qx,qy,qz);
-                String id=memo.biomeId(b);
-                if(dev.freshgenerator.landform.WarmForestBand.concerns(id))return band.apply(b,climate.sample(qx,qy,qz),(qx<<2)+2,(qz<<2)+2);
-                // A swamp of the source too: a cold one is a mire, one out of its climate is read again (LandBiomeRules.correct) -
-                // the model kept its taiga density over the mire of a cold swamp (audit of ef0fbd02, seed 2026120477 X70 Z3370).
-                boolean swamp=id.equals("minecraft:swamp");
-                if(islands!=null&&ground!=null&&(swamp||dev.freshgenerator.core.LandBiomeRules.boreal(id))){
-                    var l=islands.land(b,qx,qy,qz,ground.at((qx<<2)+2,(qz<<2)+2));
-                    if(swamp)return l;
-                    String lid=memo.biomeId(l);
-                    if(lid.equals(dev.freshgenerator.core.LandBiomeRules.MIRE)||lid.equals(dev.freshgenerator.core.LandBiomeRules.TUNDRA))return l;
-                }
-                return b;};
+            if(islands!=null&&ground!=null){
+                source=(qx,qy,qz)->{var b=raw.getNoiseBiome(qx,qy,qz);
+                    int bx=(qx<<2)+2,bz=(qz<<2)+2;
+                    return islands.mayReplace(b,bx,bz)?islands.land(b,qx,qy,qz,ground.at(bx,bz)):b;};
+            }else{
+                var band=dev.freshgenerator.landform.WarmForestBand.of(multi);
+                var climate=state.createClimateSampler(SamplerContext.builder().enableCaches().build());
+                source=(qx,qy,qz)->{var b=raw.getNoiseBiome(qx,qy,qz);
+                    return dev.freshgenerator.landform.WarmForestBand.concerns(memo.biomeId(b))
+                        ?band.apply(multi,b,climate.sample(qx,qy,qz),(qx<<2)+2,(qz<<2)+2):b;};
+            }
         }
         var resolver=source;
-        biomes=level.getBiomeManager().withDifferentSource((qx,qy,qz)->memo.biome(qx,qy,qz,resolver));
+        biomes=new BiomeManager((qx,qy,qz)->memo.biome(qx,qy,qz,resolver), BiomeManager.obfuscateSeed(level.getSeed()));
         seed=region.getSeed()^0x6F7265737445434FL;sea=region.getSeaLevel();
     }
     public static ForestEnvironment create(WorldGenLevel level,ChunkGenerator generator) {
@@ -205,7 +202,7 @@ public final class ForestEnvironment {
                 &&!id.equals("minecraft:old_growth_pine_taiga")&&!id.equals("minecraft:old_growth_spruce_taiga")){
             String variant=ForestComposition.select(seed,x,z,"minecraft:taiga",new String[0],ForestEcology.Family.CONIFER,site);
             donor=variants.get(variant==null?"spruce_checked":variant);
-        }else if((chosen.equals("minecraft:jungle")||chosen.equals("minecraft:bamboo_jungle"))
+        }else if(ForestHabitat.forBiome(chosen)==ForestHabitat.TROPICAL_CANOPY
                 &&ForestHabitat.forBiome(id)!=ForestHabitat.TROPICAL_CANOPY){
             String variant=ForestComposition.select(seed,x,z,"minecraft:sparse_jungle",new String[0],ForestEcology.Family.TROPICAL,site);
             donor=variants.get(variant==null?"jungle_tree":variant);
@@ -299,7 +296,7 @@ public final class ForestEnvironment {
         }
         return new ForestEcology.Site(h,water,Math.hypot(sx,sz),h-neighbour/4,t,m,shore,edge);
     }
-    private String biomeId(int x,float h,int z){return biomes.getBiome(x,(int)Math.ceil(h),z).unwrapKey().map(k->k.identifier().toString()).orElse("");}
+    private String biomeId(int x,float h,int z){return memo.biomeId(biomes.getBiome(x,(int)Math.ceil(h),z));}
     private double[] proximity(int x,int z){
         long key=packed(x,z);var cached=proximity.get(key);if(cached!=null)return cached;
         double shore=0,edge=0;
@@ -366,7 +363,9 @@ public final class ForestEnvironment {
     private static boolean wooded(String id) {
         var habitat=ForestHabitat.forBiome(id);
         return habitat!=null&&(!habitat.open()||habitat==ForestHabitat.OPEN_GROVE)&&!id.equals("minecraft:windswept_hills")
-            &&!id.equals("minecraft:windswept_gravelly_hills");
+            &&!id.equals("minecraft:windswept_gravelly_hills")
+            &&!id.equals(dev.freshgenerator.core.LandBiomeRules.ALPINE_HEATH)
+            &&!id.equals(dev.freshgenerator.core.LandBiomeRules.FEN);
     }
     private float height(int x,int z){long k=packed(x,z);Float h=heights.get(k);if(h!=null)return h;
         float value=memo.height(k);

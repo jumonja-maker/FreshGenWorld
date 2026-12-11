@@ -195,7 +195,7 @@ final class HydroLakes {
         Search s = new Search(m, x0, z0, w, h);
         int bottom = (int) Math.floor(m.h(g.deepest));
         Mask first = highest(s, g.interior, target, bottom, excluded);
-        if (first != FAILED) return shaped(m, g, first);
+        if (first != FAILED) return shaped(m, g, first, s);
         // The channels can cover every low interior seed (inflows end on the interior nodes). The basin was proven
         // watertight without channels (preCheck), so its water stands: fill without the channel exclusion, from the
         // target down, and finally at the proven level itself. A decided lake never ends up without water.
@@ -267,15 +267,37 @@ final class HydroLakes {
             m = base.m; x0 = base.x0; z0 = base.z0; w = base.w; h = base.h; terrain = base.terrain;
             ni0 = base.ni0; nj0 = base.nj0; nw = base.nw; ocean = base.ocean; this.shore = shore;
             this.bits = base.bits; this.seen = base.seen; this.qa = base.qa; this.qb = base.qb;
-            this.want = base.want; this.cellPrefetched = base.cellPrefetched;
+            this.want = base.want; this.wantU = base.wantU; this.wantV = base.wantV;
+            this.cellPrefetched = base.cellPrefetched;
+        }
+        /** Widened box for shaped(), reusing already-loaded terrain corners and ocean flags from the plain search. */
+        Search(HydroModel m, int x0, int z0, int w, int h, Search prior, HydroShore shore) {
+            this.m = m; this.x0 = x0; this.z0 = z0; this.w = w; this.h = h;
+            terrain = m.terrain.window(x0, z0, w, h);
+            if (prior != null) terrain.copyFrom(prior.terrain);
+            ni0 = x0 >> 5; nj0 = z0 >> 5;
+            nw = ((x0 + w - 1) >> 5) + 1 - ni0;
+            int nh = ((z0 + h - 1) >> 5) + 1 - nj0;
+            ocean = new byte[nw * nh];
+            if (prior != null) {
+                int i0 = Math.max(ni0, prior.ni0), i1 = Math.min(ni0 + nw, prior.ni0 + prior.nw);
+                int priorNh = prior.ocean.length / prior.nw;
+                int j0 = Math.max(nj0, prior.nj0), j1 = Math.min(nj0 + nh, prior.nj0 + priorNh);
+                int len = i1 - i0;
+                if (len > 0) for (int j = j0; j < j1; j++)
+                    System.arraycopy(prior.ocean, (i0 - prior.ni0) + prior.nw * (j - prior.nj0),
+                            ocean, (i0 - ni0) + nw * (j - nj0), len);
+            }
+            this.shore = shore;
         }
         void ensureFillBuffers() {
             int words = (w * h + 63) >>> 6;
             if (bits == null) {
                 bits = new long[words];
                 seen = new long[words];
-                qa = new int[256];
-                qb = new int[256];
+                int initQ = Math.min(16384, Math.max(256, (w * h) >>> 3));
+                qa = new int[initQ];
+                qb = new int[initQ];
             }
         }
         void clearTouched(int tail) {
@@ -300,8 +322,13 @@ final class HydroLakes {
             int i = (x0 + a) >> 5, j = (z0 + b) >> 5;
             int k = (i - ni0) + nw * (j - nj0);
             byte v = ocean[k];
-            if (v == 0) ocean[k] = v = m.ocean(HydroModel.node(i, j)) ? (byte) 2 : (byte) 1;
+            if (v == 0) v = loadOcean(i, j, k);
             return v == 2;
+        }
+        byte loadOcean(int i, int j, int k) {
+            byte v = m.ocean(HydroModel.node(i, j)) ? (byte) 2 : (byte) 1;
+            ocean[k] = v;
+            return v;
         }
     }
 
@@ -318,6 +345,7 @@ final class HydroLakes {
      * longer floods the whole box once per level. Same level, same fill, same mask. */
     static Mask highest(Search s, long[] interior, int top, int bottom, boolean[] excluded) {
         HydroModel m = s.m;
+        if (interior.length >= 16 && HydroParallel.active()) prefetchInterior(s, interior, excluded);
         double lowest = Double.POSITIVE_INFINITY;
         for (long k : interior) {
             int a = m.x(k) - s.x0, b = m.z(k) - s.z0;
@@ -503,8 +531,14 @@ final class HydroLakes {
     private static void stamp(HydroReach r, boolean[] excluded, boolean[] also, int x0, int z0, int w, int h) {
         double half = r.maxWidth() / 2 + 1;
         double[] scratch = new double[2];
-        int ax = (int) Math.floor(Arrays.stream(r.px).min().orElse(0) - half), bx = (int) Math.ceil(Arrays.stream(r.px).max().orElse(0) + half);
-        int az = (int) Math.floor(Arrays.stream(r.pz).min().orElse(0) - half), bz = (int) Math.ceil(Arrays.stream(r.pz).max().orElse(0) + half);
+        double minPx = r.px[0], maxPx = minPx, minPz = r.pz[0], maxPz = minPz;
+        for (int k = 1; k < r.px.length; k++) {
+            double px = r.px[k], pz = r.pz[k];
+            if (px < minPx) minPx = px; else if (px > maxPx) maxPx = px;
+            if (pz < minPz) minPz = pz; else if (pz > maxPz) maxPz = pz;
+        }
+        int ax = (int) Math.floor(minPx - half), bx = (int) Math.ceil(maxPx + half);
+        int az = (int) Math.floor(minPz - half), bz = (int) Math.ceil(maxPz + half);
         for (int z = Math.max(az, z0); z <= Math.min(bz, z0 + h - 1); z++)
             for (int x = Math.max(ax, x0); x <= Math.min(bx, x0 + w - 1); x++) {
                 int i = (x - x0) + w * (z - z0);
@@ -517,7 +551,7 @@ final class HydroLakes {
      * (HydroShore): the same level and seeds over the cut ground in a box COVE_PAD blocks larger (the coves reach out of
      * the plain lake's box), only the wet channels left out (a dry wash drowned in a cove is lake); the plain mask when
      * there is nothing to cut or the water would leave that box (a cove through a low divide). */
-    private static Mask shaped(HydroModel m, HydroModel.Group g, Mask plain) {
+    private static Mask shaped(HydroModel m, HydroModel.Group g, Mask plain, Search prior) {
         HydroShore shore = HydroShore.build(m, g, plain);
         if (shore == null) return plain;
         int x0 = plain.x0 - COVE_PAD, z0 = plain.z0 - COVE_PAD, w = plain.w + 2 * COVE_PAD, h = plain.h + 2 * COVE_PAD;
@@ -531,7 +565,7 @@ final class HydroLakes {
             HydroReach r = m.reach(n);
             if (r != null && r.wet) stamp(r, wetOnly, null, x0, z0, w, h);
         }
-        Mask mask = fill(new Search(new Search(m, x0, z0, w, h), shore), g.interior, plain.level, wetOnly);
+        Mask mask = fill(new Search(m, x0, z0, w, h, prior, shore), g.interior, plain.level, wetOnly);
         return mask == FAILED || mask.count < plain.count ? plain : mask;
     }
     /** Extra box round a lake for the fill over its cut shore (the coves reach at most about DEPTH_MAX / SLOPE_REF beyond
@@ -683,6 +717,10 @@ final class HydroLakes {
         int gx0 = terrain.gx0, gz0 = terrain.gz0, gw = terrain.gw;
         double[] corners = terrain.corners;
         HydroShore shore = s.shore;
+        double shoreMaxH = cut ? level + HydroShore.BAND1 : Double.NEGATIVE_INFINITY;
+        double[] shorePr = cut ? new double[2] : null;
+        byte[] oceanArr = s.ocean;
+        int oni0 = s.ni0, onj0 = s.nj0, onw = s.nw;
         s.ensureFillBuffers();
         long[] bits = s.bits, seen = s.seen;
         // The queue holds the box coordinates of its columns (a column index needed a division per visit).
@@ -694,9 +732,15 @@ final class HydroLakes {
             for (long k : interior) {
                 int a = m.x(k) - x0, b = m.z(k) - z0, i = a + w * b;
                 double rawT = terrain.at(a, b);
-                double t = cut && rawT > level ? rawT - shore.incision(x0 + a, z0 + b, rawT) : rawT;
+                double t = cut && rawT > level && rawT < shoreMaxH ? rawT - shore.incision(x0 + a, z0 + b, rawT, shorePr) : rawT;
                 if (excluded != null && excluded[i] || t > level) continue;
-                if (a == 0 || b == 0 || a == wm1 || b == hm1 || (rawT < HydroModel.SEA_LEVEL && s.ocean(a, b))) return FAILED;
+                if (a == 0 || b == 0 || a == wm1 || b == hm1) return FAILED;
+                if (rawT < HydroModel.SEA_LEVEL) {
+                    int oi = (x0 + a) >> 5, oj = (z0 + b) >> 5, ok = (oi - oni0) + onw * (oj - onj0);
+                    byte ov = oceanArr[ok];
+                    if (ov == 0) ov = s.loadOcean(oi, oj, ok);
+                    if (ov == 2) return FAILED;
+                }
                 long bit = 1L << (i & 63);
                 if ((seen[i >>> 6] & bit) != 0) continue;
                 seen[i >>> 6] |= bit;
@@ -723,6 +767,10 @@ final class HydroLakes {
                 double cd = corners[c0 + gw + 1]; if (cd != cd) cd = terrain.getAt(c0 + gw + 1, u + 1, v + 1);
                 double tx = fx * 0.25, tz = fz * 0.25, omtz = 1.0 - tz;
                 int baseIdx = a + w * b;
+                // Cache the 32x32 lattice ocean byte once per dequeued interior cell across all 4 neighbours.
+                int lx32 = wx & 31, lz32 = wz & 31;
+                boolean innerOcean = lx32 > 0 && lx32 < 31 && lz32 > 0 && lz32 < 31;
+                byte cellOcean = 0;
                 // Exact 4-neighbour order: (a+1, b), (a-1, b), (a, b+1), (a, b-1) - bit-identical BFS & depthSum order.
                 // Neighbour 0: (a+1, b)
                 int ni = baseIdx + 1;
@@ -731,9 +779,19 @@ final class HydroLakes {
                     int na = a + 1;
                     double rawT = fx < 3 ? (ca + (cb - ca) * ((fx + 1) * 0.25)) * omtz + (cc + (cd - cc) * ((fx + 1) * 0.25)) * tz
                             : cb * omtz + cd * tz;
-                    double t = cut && rawT > level ? rawT - shore.incision(wx + 1, wz, rawT) : rawT;
+                    double t = cut && rawT > level && rawT < shoreMaxH ? rawT - shore.incision(wx + 1, wz, rawT, shorePr) : rawT;
                     if (t <= level) {
-                        if (na == wm1 || (rawT < HydroModel.SEA_LEVEL && s.ocean(na, b))) return FAILED;
+                        if (na == wm1) return FAILED;
+                        if (rawT < HydroModel.SEA_LEVEL) {
+                            byte ov = innerOcean ? cellOcean : 0;
+                            if (ov == 0) {
+                                int oi = (wx + 1) >> 5, oj = wz >> 5, ok = (oi - oni0) + onw * (oj - onj0);
+                                ov = oceanArr[ok];
+                                if (ov == 0) ov = s.loadOcean(oi, oj, ok);
+                                if (innerOcean) cellOcean = ov;
+                            }
+                            if (ov == 2) return FAILED;
+                        }
                         seen[ni >>> 6] |= bit;
                         if (excluded == null || !excluded[ni]) {
                             bits[ni >>> 6] |= bit; count++;
@@ -757,9 +815,19 @@ final class HydroLakes {
                         double lc = corners[c0 + gw - 1]; if (lc != lc) lc = terrain.getAt(c0 + gw - 1, u - 1, v + 1);
                         rawT = (la + (ca - la) * 0.75) * omtz + (lc + (cc - lc) * 0.75) * tz;
                     }
-                    double t = cut && rawT > level ? rawT - shore.incision(wx - 1, wz, rawT) : rawT;
+                    double t = cut && rawT > level && rawT < shoreMaxH ? rawT - shore.incision(wx - 1, wz, rawT, shorePr) : rawT;
                     if (t <= level) {
-                        if (na == 0 || (rawT < HydroModel.SEA_LEVEL && s.ocean(na, b))) return FAILED;
+                        if (na == 0) return FAILED;
+                        if (rawT < HydroModel.SEA_LEVEL) {
+                            byte ov = innerOcean ? cellOcean : 0;
+                            if (ov == 0) {
+                                int oi = (wx - 1) >> 5, oj = wz >> 5, ok = (oi - oni0) + onw * (oj - onj0);
+                                ov = oceanArr[ok];
+                                if (ov == 0) ov = s.loadOcean(oi, oj, ok);
+                                if (innerOcean) cellOcean = ov;
+                            }
+                            if (ov == 2) return FAILED;
+                        }
                         seen[ni >>> 6] |= bit;
                         if (excluded == null || !excluded[ni]) {
                             bits[ni >>> 6] |= bit; count++;
@@ -776,9 +844,19 @@ final class HydroLakes {
                     int nb = b + 1;
                     double rawT = fz < 3 ? (ca + (cb - ca) * tx) * (1.0 - (fz + 1) * 0.25) + (cc + (cd - cc) * tx) * ((fz + 1) * 0.25)
                             : cc + (cd - cc) * tx;
-                    double t = cut && rawT > level ? rawT - shore.incision(wx, wz + 1, rawT) : rawT;
+                    double t = cut && rawT > level && rawT < shoreMaxH ? rawT - shore.incision(wx, wz + 1, rawT, shorePr) : rawT;
                     if (t <= level) {
-                        if (nb == hm1 || (rawT < HydroModel.SEA_LEVEL && s.ocean(a, nb))) return FAILED;
+                        if (nb == hm1) return FAILED;
+                        if (rawT < HydroModel.SEA_LEVEL) {
+                            byte ov = innerOcean ? cellOcean : 0;
+                            if (ov == 0) {
+                                int oi = wx >> 5, oj = (wz + 1) >> 5, ok = (oi - oni0) + onw * (oj - onj0);
+                                ov = oceanArr[ok];
+                                if (ov == 0) ov = s.loadOcean(oi, oj, ok);
+                                if (innerOcean) cellOcean = ov;
+                            }
+                            if (ov == 2) return FAILED;
+                        }
                         seen[ni >>> 6] |= bit;
                         if (excluded == null || !excluded[ni]) {
                             bits[ni >>> 6] |= bit; count++;
@@ -802,9 +880,19 @@ final class HydroLakes {
                         double ub = corners[c0 - gw + 1]; if (ub != ub) ub = terrain.getAt(c0 - gw + 1, u + 1, v - 1);
                         rawT = (ua + (ub - ua) * tx) * 0.25 + (ca + (cb - ca) * tx) * 0.75;
                     }
-                    double t = cut && rawT > level ? rawT - shore.incision(wx, wz - 1, rawT) : rawT;
+                    double t = cut && rawT > level && rawT < shoreMaxH ? rawT - shore.incision(wx, wz - 1, rawT, shorePr) : rawT;
                     if (t <= level) {
-                        if (nb == 0 || (rawT < HydroModel.SEA_LEVEL && s.ocean(a, nb))) return FAILED;
+                        if (nb == 0) return FAILED;
+                        if (rawT < HydroModel.SEA_LEVEL) {
+                            byte ov = innerOcean ? cellOcean : 0;
+                            if (ov == 0) {
+                                int oi = wx >> 5, oj = (wz - 1) >> 5, ok = (oi - oni0) + onw * (oj - onj0);
+                                ov = oceanArr[ok];
+                                if (ov == 0) ov = s.loadOcean(oi, oj, ok);
+                                if (innerOcean) cellOcean = ov;
+                            }
+                            if (ov == 2) return FAILED;
+                        }
                         seen[ni >>> 6] |= bit;
                         if (excluded == null || !excluded[ni]) {
                             bits[ni >>> 6] |= bit; count++;
@@ -917,9 +1005,9 @@ final class HydroLakes {
                 }
             }
         }
-        // Corners already in the terrain's cache are read by the fill itself (a lookup, no field evaluation).
+        // Corners already in the terrain's cache are copied straight into corners[] on the spot (avoiding a second lookup).
         int u = 0;
-        for (int k = 0; k < n; k++) if (!terrain.cachedCornerAt(wantU[k], wantV[k])) {
+        for (int k = 0; k < n; k++) if (!terrain.tryLoadCached(want[k], wantU[k], wantV[k])) {
             want[u] = want[k]; wantU[u] = wantU[k]; wantV[u] = wantV[k]; u++;
         }
         if (u < WAVE_MIN) {
@@ -932,6 +1020,40 @@ final class HydroLakes {
         HydroParallel.run((count + CORNER_BATCH - 1) / CORNER_BATCH, batch -> {
             for (int k = batch * CORNER_BATCH, e = Math.min(count, k + CORNER_BATCH); k < e; k++)
                 terrain.fetchAt(corners[k], cu[k], cv[k]);
+        });
+    }
+
+    /** Parallel-prefetches the 4-grid corners of all interior seed columns in highest() before scanning them sequentially. */
+    private static void prefetchInterior(Search s, long[] interior, boolean[] excluded) {
+        HydroModel m = s.m;
+        BaseTerrain.Window terrain = s.terrain;
+        int x0 = s.x0, z0 = s.z0, w = s.w, gx0 = terrain.gx0, gz0 = terrain.gz0, gw = terrain.gw;
+        int cap = interior.length * 4;
+        int[] want = new int[cap], wantU = new int[cap], wantV = new int[cap];
+        int n = 0;
+        for (long k : interior) {
+            int wx = m.x(k), wz = m.z(k);
+            int a = wx - x0, b = wz - z0;
+            if (excluded != null && excluded[a + w * b]) continue;
+            int u = (wx >> 2) - gx0, v = (wz >> 2) - gz0;
+            int c0 = u + gw * v;
+            if (terrain.claim(c0)) { want[n] = c0; wantU[n] = u; wantV[n] = v; n++; }
+            if (terrain.claim(c0 + 1)) { want[n] = c0 + 1; wantU[n] = u + 1; wantV[n] = v; n++; }
+            if (terrain.claim(c0 + gw)) { want[n] = c0 + gw; wantU[n] = u; wantV[n] = v + 1; n++; }
+            if (terrain.claim(c0 + gw + 1)) { want[n] = c0 + gw + 1; wantU[n] = u + 1; wantV[n] = v + 1; n++; }
+        }
+        int u = 0;
+        for (int k = 0; k < n; k++) if (!terrain.cachedCornerAt(wantU[k], wantV[k])) {
+            want[u] = want[k]; wantU[u] = wantU[k]; wantV[u] = wantV[k]; u++;
+        }
+        if (u < CORNER_BATCH) {
+            for (int k = 0; k < u; k++) terrain.release(want[k]);
+            return;
+        }
+        final int count = u;
+        HydroParallel.run((count + CORNER_BATCH - 1) / CORNER_BATCH, batch -> {
+            for (int k = batch * CORNER_BATCH, e = Math.min(count, k + CORNER_BATCH); k < e; k++)
+                terrain.fetchAt(want[k], wantU[k], wantV[k]);
         });
     }
 }

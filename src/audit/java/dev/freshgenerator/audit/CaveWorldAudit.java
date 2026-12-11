@@ -41,7 +41,7 @@ public final class CaveWorldAudit implements ModInitializer {
  private DensitySampler sampler(MinecraftServer server,String local){return state.getSampler(server.registryAccess().lookupOrThrow(Registries.DENSITY_FUNCTION)
    .getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse(P+local))).value());}
  private float sample(DensitySampler f,int x,int y,int z){return f.sampleValue(context,x,y,z);}
- private float h(int x,int z){return normal?gen.getBaseHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state):sample(height,x,0,z);}
+ private float h(int x,int z){return normal?gen.getFirstFreeHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state):sample(height,x,0,z);}
  private float body(int x,int y,int z){float a=sample(surface,x,y,z),b=sample(caves,x,y,z),w=sample(weight,x,y,z);return Math.min(a,a+(b-a)*w);}
  private void run(MinecraftServer server)throws Exception{
   level=server.overworld();gen=(NoiseBasedChunkGenerator)level.getChunkSource().getGenerator();state=level.getChunkSource().randomState();

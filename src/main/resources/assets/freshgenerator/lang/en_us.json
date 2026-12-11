@@ -8,5 +8,9 @@
   "biome.freshgenerator.salt_flat": "Salt Flat",
   "biome.freshgenerator.arid_highlands": "Arid Highlands",
   "biome.freshgenerator.paramo": "Páramo",
-  "biome.freshgenerator.cloud_forest": "Cloud Forest"
+  "biome.freshgenerator.cloud_forest": "Cloud Forest",
+  "biome.freshgenerator.alpine_heath": "Alpine Heath",
+  "biome.freshgenerator.dry_woodland": "Dry Woodland",
+  "biome.freshgenerator.fen": "Fen",
+  "biome.freshgenerator.monsoon_forest": "Monsoon Forest"
 }

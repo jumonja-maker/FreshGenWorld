@@ -93,14 +93,14 @@ public final class TechnicalWorldAudit implements ModInitializer {
         boolean enabled=structuresEnabled();report.addProperty("structure_generation_enabled",enabled);
         report.addProperty("structure_flag_source","server.properties; actual generation separately checked through valid starts and FULL footprints");
         if(!enabled)throw new AssertionError("Structures disabled in the test configuration");
-        state=RandomState.create(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),g.generatorSettings().value());
+        state=RandomState.createForTesting(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),g.generatorSettings().value());
         verifyNativePlacementRules(server);verifySpawn();
         JsonArray regions=new JsonArray();report.add("regions",regions);BlockPos spawn=level.getRespawnData().pos();
         regions.add(scanRegion("spawn",Math.floorDiv(spawn.getX(),16),Math.floorDiv(spawn.getZ(),16),3));
         regions.add(scanRegion("positive-negative-chunk-seams",0,0,3));
         var fgSettings=server.registryAccess().lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(
             ResourceKey.create(Registries.NOISE_SETTINGS,Identifier.parse("freshgenerator:highlands_v2"))).value();
-        var fgState=RandomState.create(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),fgSettings);
+        var fgState=RandomState.createForTesting(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),fgSettings);
         var delta=server.registryAccess().lookupOrThrow(Registries.DENSITY_FUNCTION).getOrThrow(
             ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse("freshgenerator:highlands_v2/height_delta"))).value();
         record Peak(int x,int z,float uplift){}
@@ -203,11 +203,11 @@ public final class TechnicalWorldAudit implements ModInitializer {
         Set<BoundingBox> protectedBoxes=new HashSet<>();
         for(int x=minCX;x<minCX+side;x++)for(int z=minCZ;z<minCZ+side;z++) {
             var chunk=level.getChunk(x,z);
-            chunk.getAllStarts().values().stream().filter(StructureStart::isValid).forEach(s->s.getPieces().forEach(p->protectedBoxes.add(p.getBoundingBox())));
+            chunk.getAllStarts().values().stream().filter(s->!s.getPieces().isEmpty()).forEach(s->s.getPieces().forEach(p->protectedBoxes.add(p.getBoundingBox())));
             for(var entry:chunk.getAllReferences().entrySet())for(long key:entry.getValue()) {
                 ChunkPos pos=unpack(key);var root=level.getChunk(pos.x(),pos.z(),ChunkStatus.STRUCTURE_STARTS);
                 var start=root.getStartForStructure(entry.getKey());
-                if(start!=null&&start.isValid())start.getPieces().forEach(p->protectedBoxes.add(p.getBoundingBox()));
+                if(start!=null&&!start.getPieces().isEmpty())start.getPieces().forEach(p->protectedBoxes.add(p.getBoundingBox()));
             }
         }
         byte[] cells=new byte[width*depth*height];BlockPos.MutableBlockPos pos=new BlockPos.MutableBlockPos();
@@ -255,10 +255,10 @@ public final class TechnicalWorldAudit implements ModInitializer {
         r.addProperty("below_sea_components_excluded",belowSea);r.addProperty("non_sky_cave_components",cave);r.add("detached_candidates",candidates);
         int min=320,max=-64;Set<Integer> heights=new HashSet<>();Set<String> biomes=new TreeSet<>();
         for(int x=-4;x<=4;x++)for(int z=-4;z<=4;z++){
-            int wx=cx*16+x*16,wz=cz*16+z*16,h=generator.getBaseHeight(wx,wz,Heightmap.Types.WORLD_SURFACE_WG,level,state);
+            int wx=cx*16+x*16,wz=cz*16+z*16,h=generator.getFirstFreeHeight(wx,wz,Heightmap.Types.WORLD_SURFACE_WG,level,state);
             if(h < -64||h>320)throw new AssertionError("Height outside dimension");
             min=Math.min(min,h);max=Math.max(max,h);heights.add(h);
-            biomes.add(id(level.getUncachedNoiseBiome(Math.floorDiv(wx,4),Math.floorDiv(h,4),Math.floorDiv(wz,4))));
+            biomes.add(id(level.getUncachedBiome(wx,h,wz)));
         }
         r.addProperty("height_columns",81);r.addProperty("min_base_height",min);r.addProperty("max_base_height",max);r.addProperty("distinct_base_heights",heights.size());r.add("sample_biomes",GSON.toJsonTree(biomes));
         if(sky>0)warnings.add(label+": "+sky+" sky-exposed detached natural components; inspect coordinates, no automatic deletion");
@@ -272,7 +272,7 @@ public final class TechnicalWorldAudit implements ModInitializer {
         String name=id(found.getSecond());Structure structure=found.getSecond().value();
         ChunkPos at=new ChunkPos(Math.floorDiv(found.getFirst().getX(),16),Math.floorDiv(found.getFirst().getZ(),16));
         StructureStart start=level.getChunk(at.x(),at.z(),ChunkStatus.STRUCTURE_STARTS).getStartForStructure(structure);
-        if(start==null||!start.isValid()||start.getPieces().isEmpty())throw new AssertionError("Locate gave missing structure start: "+name);
+        if(start==null||start.getPieces().isEmpty())throw new AssertionError("Locate gave missing structure start: "+name);
         String unique=name+"@"+start.getChunkPos();if(!inspected.add(unique))return;BoundingBox box=start.getBoundingBox();
         int minCX=Math.floorDiv(box.minX(),16)-1,minCZ=Math.floorDiv(box.minZ(),16)-1;
         int maxCX=Math.floorDiv(box.maxX(),16)+1,maxCZ=Math.floorDiv(box.maxZ(),16)+1;
@@ -295,7 +295,7 @@ public final class TechnicalWorldAudit implements ModInitializer {
         r.addProperty("random_spread_start_positions_verified",validPositions);r.addProperty("terrain_adaptation",structure.terrainAdaptation().toString());
         int eligible=0;Set<String> biomeSamples=new TreeSet<>();
         for(var piece:start.getPieces()){
-            BlockPos p=piece.getLocatorPosition();var b=level.getUncachedNoiseBiome(Math.floorDiv(p.getX(),4),Math.floorDiv(p.getY(),4),Math.floorDiv(p.getZ(),4));
+            BlockPos p=piece.getLocatorPosition();var b=level.getUncachedBiome(p.getX(),p.getY(),p.getZ());
             biomeSamples.add(id(b));if(structure.biomes().contains(b))eligible++;
         }
         r.addProperty("piece_locator_biome_samples_allowed",eligible);r.add("piece_locator_biomes",GSON.toJsonTree(biomeSamples));

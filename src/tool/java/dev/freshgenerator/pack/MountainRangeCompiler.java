@@ -179,10 +179,13 @@ public final class MountainRangeCompiler {
         // plain 24% of its generation time (bench 03.12, seed 8675309).
         String lowering = node(staged, "dissection", cache(obj("type", "minecraft:range_choice", "input", rangeUplift,
                 "min_inclusive", -1.0e6, "max_exclusive", CUT_FADE_OUT, "when_in_range", 0.0, "when_out_of_range", mul(fade, share))));
-        // The whole raised ground (native + older mountains + massif + range) bends over below the world top before the valleys
-        // are cut (audit 27bd45ad U6: the crest knee alone left ~25 blocks of native relief and older mountains on top).
+        // Combine older mountains, mountain range and snow massif without raw linear double-stacking (iter53 A-1 & R2-3):
+        // exact identity when only one layer is non-zero, max + 0.35*min where layers overlap (prevents giant+range or
+        // massif+range piles from slamming into the world ceiling as flat Y304-306 tabletops), then bent by TOP_KNEE.
         String native_ = L + "native_height";
-        staged.put(path(L + "uplift"), cache(sub(sub(spline(add(native_, add(add(scaled, massif), rangeUplift)), TOP_KNEE), native_), lowering)));
+        String rangeAndOld = node(staged, "combined", cache(add(max(scaled, rangeUplift), mul(0.35, min(scaled, rangeUplift)))));
+        JsonObject combinedAll = add(max(massif, rangeAndOld), mul(0.35, min(massif.deepCopy(), rangeAndOld)));
+        staged.put(path(L + "uplift"), cache(sub(sub(spline(add(native_, combinedAll), TOP_KNEE), native_), lowering)));
 
         JsonObject settings = staged.get(SETTINGS).deepCopy().getAsJsonObject();
         settings.getAsJsonArray("debug_functions").add(obj("label", "FG range uplift", "function", rangeUplift));

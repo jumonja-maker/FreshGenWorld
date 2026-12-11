@@ -5,6 +5,7 @@ import dev.freshgenerator.core.CoalSeams;
 import dev.freshgenerator.core.GradientNoise;
 import dev.freshgenerator.core.Kimberlite;
 import dev.freshgenerator.landform.LandformDensity;
+import dev.freshgenerator.landform.CaveHallDensity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
@@ -44,14 +45,13 @@ import java.util.Set;
 public record GeologyOres() implements Feature {
     public static final Identifier ID = Identifier.parse("freshgenerator:geology_ores");
     public static final MapCodec<GeologyOres> CODEC = MapCodec.unit(new GeologyOres());
-    // The voids of the chunks are kept with them (CaveVoids): their attachment is registered with the features of the
-    // underground when the mod starts (FreshGenerator registers this one), before any chunk is read from the disk - a
-    // chunk saved with its voids read before the registration would lose them.
-    static { CaveVoids.register(); }
     /** Native placements this feature replaces in the current world. */
     public static final List<String> REPLACED = List.of("ore_coal_upper", "ore_coal_lower", "ore_iron_upper", "ore_iron_middle",
             "ore_iron_small", "ore_copper", "ore_copper_large", "ore_gold", "ore_gold_lower", "ore_diamond", "ore_diamond_medium",
-            "ore_diamond_large", "ore_diamond_buried", "ore_emerald");
+            "ore_diamond_large", "ore_diamond_buried", "ore_emerald",
+            "ice_cave_ore_coal_upper", "ice_cave_ore_coal_lower", "ice_cave_ore_iron_upper", "ice_cave_ore_iron_middle",
+            "ice_cave_ore_iron_small", "ice_cave_ore_copper", "ice_cave_ore_gold", "ice_cave_ore_gold_lower",
+            "ice_cave_ore_diamond", "ice_cave_ore_diamond_medium", "ice_cave_ore_diamond_large", "ice_cave_ore_diamond_buried");
     private static final long SALT = 0x5A17C0A1D1A3B0F1L;
 
     @Override public MapCodec<GeologyOres> codec() { return CODEC; }
@@ -71,7 +71,10 @@ public record GeologyOres() implements Feature {
         Ores ores = Ores.of(level.registryAccess());
         seams(level, field, models.seams(), provinces, x0, z0);
         pipes(level, models.pipes(), x0, z0);
-        nests(level, generator, chunk, ores, provinces.mean, x0, z0);
+        // Read the maximum ice-tier enrichment directly from the chunk's stored biome palettes (O(1), no resolver
+        // allocation): extraOre() filters each added attempt against its exact block biome.
+        double iceBoost = chunkIceBoost(level, x0, z0);
+        nests(level, generator, chunk, ores, provinces.mean, x0, z0, iceBoost);
         emerald(level, generator, chunk, ores, field, x0, z0);
         return true;
     }
@@ -100,7 +103,7 @@ public record GeologyOres() implements Feature {
             int x = x0 + r.nextInt(16), z = z0 + r.nextInt(16), y = -16 + (int) Math.round((r.nextDouble() + r.nextDouble()) * 0.5 * 496);
             int ground = Geology.ground(level, field, c, x, z);
             if (y > ground) continue;
-            var biome = level.getNoiseBiome(net.minecraft.core.QuartPos.fromBlock(x), net.minecraft.core.QuartPos.fromBlock(ground + 1), net.minecraft.core.QuartPos.fromBlock(z));
+            var biome = level.getBiome(x, ground + 1, z);
             if (biome.value().getGenerationSettings().hasFeature(ores.emeraldPlaced)) ores.emerald.place(level, generator, r, p.set(x, y, z).immutable());
         }
     }
@@ -152,7 +155,8 @@ public record GeologyOres() implements Feature {
                     p.set(x, y, z);
                     BlockState s = level.getBlockState(p);
                     // Only solid rock becomes kimberlite: the caves crossing a pipe and the deep lava stay.
-                    if (!s.is(BlockTags.BASE_STONE_OVERWORLD) && !isOre(s)) continue;
+                    if (!s.is(BlockTags.BASE_STONE_OVERWORLD) && !isOre(s)
+                            && !((s.is(Blocks.CALCITE) || s.is(Blocks.PACKED_ICE)) && iceTierBoost(level, x, y, z) > 0)) continue;
                     int m = Kimberlite.material(pipe, x, y, z);
                     if (m == 2) level.setBlock(p, diamond, 2);
                     else if (m == 0) level.setBlock(p, tuff, 2);
@@ -164,53 +168,87 @@ public record GeologyOres() implements Feature {
 
     // ---- nests and lodes ----------------------------------------------------------------------------------------------
 
+    private static double chunkIceBoost(WorldGenLevel level, int x0, int z0) {
+        // All bonus origins are inside this chunk. Its stored section palettes give the exact upper bound at O(sections).
+        double boost = 0;
+        for (var section : level.getChunk(x0 >> 4, z0 >> 4).getSections()) {
+            var biomes = section.getBiomes();
+            if (biomes.maybeHas(b -> b.is(CaveBiomes.ICE_CAVES))) return 0.25;
+            if (boost == 0 && biomes.maybeHas(b -> b.is(CaveBiomes.UPPER_ICE_CAVES))) boost = 0.15;
+        }
+        return boost;
+    }
+
     private static final int EMERALD_GROUP = 99;
 
-    private static void nests(WorldGenLevel level, ChunkGenerator generator, long chunk, Ores ores, Geology.Weights w, int x0, int z0) {
+    private static void nests(WorldGenLevel level, ChunkGenerator generator, long chunk, Ores ores, Geology.Weights w, int x0, int z0, double iceBoost) {
         // The sedimentary weight feeds only the seams; the nests follow the other provinces.
         double m = w.mountain(), v = w.volcanic(), a = w.massif(), marine = w.marine();
         int ground = (int) Math.round(w.ground());
         // Coal lenses of the foothills (the edge of a basin against a mountain front) and rare nests in mountain cores.
         double foothill = 4 * m * (1 - m);
-        place(level, generator, chunk, 0, ores.coal, (2.6 * foothill + 3.4 * m) * (1 - v), x0, z0, 24, Math.max(40, Math.min(ground - 6, 150)), false);
+        place(level, generator, chunk, 0, ores.coal, (2.6 * foothill + 3.4 * m) * (1 - v), x0, z0, 24, Math.max(40, Math.min(ground - 6, 150)), false, 0);
         // Iron: everywhere, richest in the ancient massifs, moderate in the mountains.
         double iron = Math.max(0.15, (0.85 + 0.75 * a - 0.35 * m - 0.15 * v) * (1 - 0.45 * marine));
-        place(level, generator, chunk, 1, ores.iron, 10 * iron, x0, z0, -24, 56, true);
-        place(level, generator, chunk, 2, ores.ironSmall, 9 * iron, x0, z0, -104, 72, false);
-        place(level, generator, chunk, 3, ores.iron, 2.5 * m, x0, z0, 80, Math.max(96, ground - 4), true);
+        place(level, generator, chunk, 1, ores.iron, 10 * iron, x0, z0, -24, 56, true, iceBoost);
+        place(level, generator, chunk, 2, ores.ironSmall, 9 * iron, x0, z0, -104, 72, false, iceBoost);
+        place(level, generator, chunk, 3, ores.iron, 2.5 * m, x0, z0, 80, Math.max(96, ground - 4), true, 0);
         // Copper and gold of the mountains give way to those of a volcano standing in them: an arc volcano in a range is one
         // ore province, not two laid on each other (both weights 1 gave 454 copper and 94 gold a chunk, 3.7 times the
         // native mountain, seed 123456789 X816 Z432).
         double mv = m * (1 - 0.7 * v);
         // Copper: a thin background, lodes in the mountains, porphyry bodies round the roots of volcanoes.
-        place(level, generator, chunk, 4, ores.copper, 4.5 + 8.5 * mv, x0, z0, -16, 112, true);
-        place(level, generator, chunk, 5, ores.copper, 24 * v, x0, z0, -48, 48, true);
-        place(level, generator, chunk, 6, ores.copperLarge, 2.2 * v, x0, z0, -40, 40, true);
-        lodes(level, chunk, 7, 1.6 * mv, x0, z0, -24, Math.max(40, Math.min(ground - 8, 160)), false);
+        place(level, generator, chunk, 4, ores.copper, 4.5 + 8.5 * mv, x0, z0, -16, 112, true, iceBoost);
+        place(level, generator, chunk, 5, ores.copper, 24 * v, x0, z0, -48, 48, true, 0);
+        place(level, generator, chunk, 6, ores.copperLarge, 2.2 * v, x0, z0, -40, 40, true, 0);
+        lodes(level, chunk, 7, 1.6 * mv, x0, z0, -24, Math.max(40, Math.min(ground - 8, 160)), false, iceBoost);
         // Gold: a sparse deep background, nests and quartz lodes in the mountains, shallow epithermal veins near volcanoes.
-        place(level, generator, chunk, 8, ores.gold, 1.5, x0, z0, -96, 32, true);
-        place(level, generator, chunk, 9, ores.gold, 3.6 * mv, x0, z0, -32, 96, true);
-        lodes(level, chunk, 10, 1.6 * mv, x0, z0, -40, Math.max(32, Math.min(ground - 10, 140)), true);
-        place(level, generator, chunk, 11, ores.gold, 3.5 * v, x0, z0, Math.max(-40, ground - 70), Math.max(-30, ground - 12), false);
-        lodes(level, chunk, 12, 0.8 * v, x0, z0, Math.max(-40, ground - 60), Math.max(-30, ground - 14), true);
+        place(level, generator, chunk, 8, ores.gold, 1.5, x0, z0, -96, 32, true, iceBoost);
+        place(level, generator, chunk, 9, ores.gold, 3.6 * mv, x0, z0, -32, 96, true, iceBoost);
+        lodes(level, chunk, 10, 1.6 * mv, x0, z0, -40, Math.max(32, Math.min(ground - 10, 140)), true, iceBoost);
+        place(level, generator, chunk, 11, ores.gold, 3.5 * v, x0, z0, Math.max(-40, ground - 70), Math.max(-30, ground - 12), false, 0);
+        lodes(level, chunk, 12, 0.8 * v, x0, z0, Math.max(-40, ground - 60), Math.max(-30, ground - 14), true, 0);
     }
 
     /** Places a native ore shape count times (fractional counts by chance) at heights lo..hi (triangular or uniform). */
     private static void place(WorldGenLevel level, ChunkGenerator generator, long chunk, int group, Feature ore, double count,
-                              int x0, int z0, int lo, int hi, boolean triangular) {
+                              int x0, int z0, int lo, int hi, boolean triangular, double iceBoost) {
         if (ore == null || hi <= lo) return;
-        int n = count(source(chunk, group, -1), count);
+        int regular = count(source(chunk, group, -1), count);
+        int n = iceBoost > 0 ? count(source(chunk, group, -1), count * (1 + iceBoost)) : regular;
         for (int i = 0; i < n; i++) {
             RandomSource r = source(chunk, group, i);
             int y = triangular ? lo + (int) Math.round((r.nextDouble() + r.nextDouble()) * 0.5 * (hi - lo)) : lo + r.nextInt(hi - lo + 1);
-            ore.place(level, generator, r, new BlockPos(x0 + r.nextInt(16), y, z0 + r.nextInt(16)));
+            int x = x0 + r.nextInt(16), z = z0 + r.nextInt(16);
+            if (i < regular || extraOre(level, chunk, group, i, iceBoost, x, y, z))
+                ore.place(level, generator, r, new BlockPos(x, y, z));
         }
     }
 
     /** count lodes of a group (fractional by chance), each from a source of its own. */
-    private static void lodes(WorldGenLevel level, long chunk, int group, double count, int x0, int z0, int lo, int hi, boolean gold) {
-        int n = count(source(chunk, group, -1), count);
-        for (int i = 0; i < n; i++) lode(level, source(chunk, group, i), x0, z0, lo, hi, gold);
+    private static void lodes(WorldGenLevel level, long chunk, int group, double count, int x0, int z0, int lo, int hi, boolean gold, double iceBoost) {
+        if (hi <= lo) return;
+        int regular = count(source(chunk, group, -1), count);
+        int n = iceBoost > 0 ? count(source(chunk, group, -1), count * (1 + iceBoost)) : regular;
+        for (int i = 0; i < n; i++) {
+            RandomSource r = source(chunk, group, i);
+            double sx = x0 + 2 + 12 * r.nextDouble(), sz = z0 + 2 + 12 * r.nextDouble(), sy = lo + (hi - lo) * r.nextDouble();
+            if (i < regular || extraOre(level, chunk, group, i, iceBoost, (int) Math.floor(sx), (int) Math.floor(sy), (int) Math.floor(sz)))
+                lode(level, r, x0, z0, sx, sy, sz, gold);
+        }
+    }
+
+    /** The extra attempts preserve the original streams. Only the added candidates are filtered by
+     * their actual quart biome: a frozen mountain still has ordinary rock below the frost line. */
+    private static boolean extraOre(WorldGenLevel level, long chunk, int group, int attempt, double maximum, int x, int y, int z) {
+        double boost = iceTierBoost(level, x, y, z);
+        return boost > 0 && (boost >= maximum || source(chunk, group + 128, attempt).nextDouble() < boost / maximum);
+    }
+
+    private static double iceTierBoost(WorldGenLevel level, int x, int y, int z) {
+        var biome = level.getBiome(x, y, z);
+        if (biome.is(CaveBiomes.UPPER_ICE_CAVES)) return 0.15;
+        return biome.is(CaveBiomes.ICE_CAVES) ? 0.25 : 0;
     }
 
     private static int count(RandomSource r, double expected) {
@@ -221,9 +259,7 @@ public record GeologyOres() implements Feature {
 
     /** A lode: a thin tabular vein dipping steeply into the rock - a quartz-calcite vein with gold, or a copper vein in
      * its own host rock. Strike, dip, length and depth extent are its own. */
-    private static void lode(WorldGenLevel level, RandomSource r, int x0, int z0, int lo, int hi, boolean gold) {
-        if (hi <= lo) return;
-        double sx = x0 + 2 + 12 * r.nextDouble(), sz = z0 + 2 + 12 * r.nextDouble(), sy = lo + (hi - lo) * r.nextDouble();
+    private static void lode(WorldGenLevel level, RandomSource r, int x0, int z0, double sx, double sy, double sz, boolean gold) {
         double strike = 2 * Math.PI * r.nextDouble(), dip = Math.toRadians(45 + 40 * r.nextDouble());
         double ux = Math.cos(strike), uz = Math.sin(strike);
         double vx = -uz * Math.cos(dip), vy = -Math.sin(dip), vz = ux * Math.cos(dip);
@@ -241,7 +277,7 @@ public record GeologyOres() implements Feature {
             if (x < x0 - 16 || x > x0 + 31 || z < z0 - 16 || z > z0 + 31 || level.isOutsideBuildHeight(y)) continue;
             p.set(x, y, z);
             BlockState s = level.getBlockState(p);
-            if (!s.is(BlockTags.BASE_STONE_OVERWORLD)) continue;
+            if (!s.is(BlockTags.BASE_STONE_OVERWORLD) && !(s.is(Blocks.CALCITE) && iceTierBoost(level, x, y, z) > 0)) continue;
             // Ore or gangue by the position, not by the source: what the decorated neighbours left does not shift it.
             double roll = (GradientNoise.mix(id ^ GradientNoise.mix(x * 0x9E3779B97F4A7C15L + y * 0xC2B2AE3D27D4EB4FL + z * 0x165667B19E3779F9L)) >>> 11) * 0x1.0p-53;
             if (gold) {
@@ -252,9 +288,9 @@ public record GeologyOres() implements Feature {
         }
     }
 
-    /** The ore of a host block: the deepslate variant in deepslate and, below Y0, in tuff (the native rule). */
+    /** The ore of a host block: the deepslate variant in deepslate and, below Y0, in tuff or calcite. */
     static BlockState ore(BlockState host, int y, BlockState stone, BlockState deep) {
-        return host.is(Blocks.DEEPSLATE) || host.is(Blocks.TUFF) && y < 0 ? deep : stone;
+        return host.is(Blocks.DEEPSLATE) || (host.is(Blocks.TUFF) || host.is(Blocks.CALCITE)) && y < 0 ? deep : stone;
     }
 
     private static boolean isOre(BlockState s) {

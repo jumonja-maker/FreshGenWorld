@@ -14,7 +14,8 @@ class BiomeRegionCompilerTest {
   var old=WorldgenCatalog.compileBeforeBiomeRegions(new VanillaAssets());int count=0;
   try(var z=new ZipFile("dist/FreshGenerator-Fabric-26.3-0.3.1-alpha.1.jar")) {
    for(var e:Collections.list(z.entries()))if(e.getName().startsWith("data/")&&e.getName().endsWith(".json")){
-    assertEquals(read(z,e.getName()),JsonParser.parseString(ResourceJson.encode(old.get(e.getName()))),e.getName());count++;
+    assertEquals(Vanilla264Compatibility.normalizePublished263(e.getName(),read(z,e.getName())),
+            Vanilla264Compatibility.normalizeCurrent264(e.getName(),JsonParser.parseString(ResourceJson.encode(old.get(e.getName())))),e.getName());count++;
    }
   }assertEquals(340,count);
  }
@@ -23,9 +24,10 @@ class BiomeRegionCompilerTest {
   try(var z=new ZipFile("dist/FreshGenerator-Fabric-26.3-0.3.1-alpha.1.jar")){
    for(var e:Collections.list(z.entries()))if(e.getName().startsWith("data/")&&e.getName().endsWith(".json")){
     assertNotNull(current.get(e.getName()),e.getName());
-    if(!read(z,e.getName()).equals(JsonParser.parseString(ResourceJson.encode(current.get(e.getName())))))changed.add(e.getName());else unchanged++;
+    if(!Vanilla264Compatibility.normalizePublished263(e.getName(),read(z,e.getName())).equals(
+            Vanilla264Compatibility.normalizeCurrent264(e.getName(),JsonParser.parseString(ResourceJson.encode(current.get(e.getName()))))))changed.add(e.getName());else unchanged++;
    }
-  }assertEquals(BiomeRegionCompiler.REPLACED,changed);assertEquals(337,unchanged);assertEquals(344,current.size());
+  }assertEquals(BiomeRegionCompiler.REPLACED,changed);assertEquals(337,unchanged);assertEquals(344+4*Vanilla264Compatibility.EXTRA_FILES_PER_PRESET,current.size());
  }
  @Test void originalNoiseIdsAndAmplitudeArePreserved()throws Exception {
   var p=pack();for(String name:List.of("temperature","vegetation")){

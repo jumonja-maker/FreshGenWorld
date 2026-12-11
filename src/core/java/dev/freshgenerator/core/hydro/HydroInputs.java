@@ -42,4 +42,8 @@ public interface HydroInputs {
     default double formRise(int x, int z) { return 0; }
     /** The karst field at (x, z) (Landforms.karst; karst above Landforms.KARST), or -1 without one. */
     default double karst(int x, int z) { return -1; }
+    /** Whether (x, z) lies near the sea (SeaReach.SEA within two cells, matching LandBiomeRules.correct for
+     * mangrove_swamp): warm/hot lowlands away from the sea lose mangrove_swamp to desert/savanna/jungle and must not
+     * drain as WETLAND either (iter51). Defaults to true for synthetic tests. */
+    default boolean seaNear(int x, int z) { return true; }
 }

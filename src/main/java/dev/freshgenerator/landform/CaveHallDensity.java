@@ -4,6 +4,13 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import dev.freshgenerator.core.CaveHalls;
 import dev.freshgenerator.core.Landforms;
+import dev.freshgenerator.mixin.CompileSeedAccessor;
+import dev.freshgenerator.underground.UnderLayers;
+import dev.freshgenerator.underground.CaveBiomes;
+import java.lang.ref.WeakReference;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.densityfunction.generator.ConstantFunction;
 import dev.freshgenerator.core.hydro.BaseTerrain;
 import dev.freshgenerator.core.hydro.HydroClimate;
 import dev.freshgenerator.core.hydro.HydroField;
@@ -31,7 +38,16 @@ import java.util.WeakHashMap;
  * compile context (world). */
 public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, DensityFunction main, DensityFunction landforms,
                               DensityFunction temperature, DensityFunction moisture, DensityFunction erosion,
-                              DensityFunction upperTube, DensityFunction mainTube) implements DensityFunction {
+                              DensityFunction upperTube, DensityFunction mainTube, DensityFunction deep, DensityFunction lower,
+                              DensityFunction deepTube, DensityFunction lowerTube) implements DensityFunction {
+    private static final DensityFunction DEEP_DEFAULT = new ConstantFunction(-48f), LOWER_DEFAULT = new ConstantFunction(-70f);
+    private static final DensityFunction SOLID = new ConstantFunction(4f);
+
+    public CaveHallDensity(DensityFunction terrain, DensityFunction upper, DensityFunction main, DensityFunction landforms,
+                           DensityFunction temperature, DensityFunction moisture, DensityFunction erosion, DensityFunction upperTube,
+                           DensityFunction mainTube) {
+        this(terrain, upper, main, landforms, temperature, moisture, erosion, upperTube, mainTube, DEEP_DEFAULT, LOWER_DEFAULT, SOLID, SOLID);
+    }
     public static final Identifier ID = Identifier.parse("freshgenerator:cave_halls");
     public static final MapCodec<CaveHallDensity> CODEC = RecordCodecBuilder.mapCodec(i -> i.group(
             DensityFunction.CODEC.fieldOf("terrain").forGetter(CaveHallDensity::terrain),
@@ -42,15 +58,23 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
             DensityFunction.CODEC.fieldOf("moisture").forGetter(CaveHallDensity::moisture),
             DensityFunction.CODEC.fieldOf("erosion").forGetter(CaveHallDensity::erosion),
             DensityFunction.CODEC.fieldOf("upper_tube").forGetter(CaveHallDensity::upperTube),
-            DensityFunction.CODEC.fieldOf("main_tube").forGetter(CaveHallDensity::mainTube)
+            DensityFunction.CODEC.fieldOf("main_tube").forGetter(CaveHallDensity::mainTube),
+            DensityFunction.CODEC.optionalFieldOf("deep_level", DEEP_DEFAULT).forGetter(CaveHallDensity::deep),
+            DensityFunction.CODEC.optionalFieldOf("lower_level", LOWER_DEFAULT).forGetter(CaveHallDensity::lower),
+            DensityFunction.CODEC.optionalFieldOf("deep_tube", SOLID).forGetter(CaveHallDensity::deepTube),
+            DensityFunction.CODEC.optionalFieldOf("lower_tube", SOLID).forGetter(CaveHallDensity::lowerTube)
     ).apply(i, CaveHallDensity::new));
     /** Debug label of the hall density in the noise settings (SpeleoCaveCompiler.HALL_LABEL). */
     public static final String LABEL = "FG cave halls";
 
+    public interface FrostSource {
+        NoiseBasedChunkGenerator freshgenerator$frostGenerator();
+    }
+
     private static final Map<CompileContext, Map<List<DensityFunction>, Model>> MODELS = new WeakHashMap<>();
 
     @Override public DensitySampler compileSampler(CompileContext context) {
-        List<DensityFunction> key = List.of(terrain, upper, main, landforms, temperature, moisture, erosion, upperTube, mainTube);
+        List<DensityFunction> key = List.of(terrain, upper, main, landforms, temperature, moisture, erosion, upperTube, mainTube, deep, lower, deepTube, lowerTube);
         Model model;
         synchronized (MODELS) {
             Map<List<DensityFunction>, Model> byInputs = MODELS.computeIfAbsent(context, c -> new HashMap<>());
@@ -58,10 +82,15 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
             if (model == null && !byInputs.containsKey(key)) {
                 HydroField field = fieldOf(terrain.compileSampler(context));
                 LandformDensity.World world = LandformDensity.worldOf(landforms.compileSampler(context));
-                model = field == null ? null : new Model(new CaveHalls(context.createRandom(ID).nextLong()), field,
+                long layoutSeed = context.createRandom(ID).nextLong();
+                long worldSeed = context instanceof CompileSeedAccessor seeded ? seeded.freshgenerator$worldSeed() : layoutSeed;
+                model = field == null ? null : new Model(new CaveHalls(layoutSeed), field,
                         upper.compileSampler(context), main.compileSampler(context), world,
                         temperature.compileSampler(context), moisture.compileSampler(context), erosion.compileSampler(context),
-                        upperTube.compileSampler(context), mainTube.compileSampler(context));
+                        upperTube.compileSampler(context), mainTube.compileSampler(context), deep.compileSampler(context),
+                        lower.compileSampler(context), deepTube.compileSampler(context), lowerTube.compileSampler(context),
+                        UnderLayers.of(worldSeed, world), !deepTube.equals(SOLID),
+                        context instanceof CompileSeedAccessor seeded ? seeded.freshgenerator$state() : null);
                 byInputs.put(key, model);
             }
         }
@@ -84,10 +113,26 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
     }
 
     private static final Map<RandomState, Model> BOUND = new WeakHashMap<>();
+    private record LastModel(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<Model> model, boolean none) { }
+    private static volatile LastModel lastModel;
+    public static void clearLast() { lastModel = null; }
+
     /** The hall model of a world of the current mod, found through the debug label of its noise settings (null where there
      * is none). */
     public static Model model(RandomState state, NoiseGeneratorSettings settings) {
-        synchronized (BOUND) { if (BOUND.containsKey(state)) return BOUND.get(state); }
+        LastModel l = lastModel;
+        if (l != null && l.state.get() == state) {
+            if (l.none) return null;
+            Model m = l.model.get();
+            if (m != null) return m;
+        }
+        synchronized (BOUND) {
+            if (BOUND.containsKey(state)) {
+                Model m = BOUND.get(state);
+                lastModel = new LastModel(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(m), m == null);
+                return m;
+            }
+        }
         Model found = null;
         for (var debug : settings.debugFunctions().functions()) {
             if (!debug.label().equals(LABEL)) continue;
@@ -103,10 +148,17 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
             if (found != null) break;
         }
         synchronized (BOUND) { BOUND.put(state, found); }
+        lastModel = new LastModel(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(found), found == null);
         return found;
     }
     /** The hall model already bound to a world state (null when none was looked up yet or there is none). */
     public static Model boundModel(RandomState state) {
+        LastModel l = lastModel;
+        if (l != null && l.state.get() == state) {
+            if (l.none) return null;
+            Model m = l.model.get();
+            if (m != null) return m;
+        }
         synchronized (BOUND) { return BOUND.get(state); }
     }
 
@@ -114,7 +166,8 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
         DensityFunction frozen = VanillaDensityCompiler.freezeForExternal(this, rule);
         if (frozen != null) return frozen;
         return new CaveHallDensity(rule.rewrite(terrain), rule.rewrite(upper), rule.rewrite(main), rule.rewrite(landforms),
-                rule.rewrite(temperature), rule.rewrite(moisture), rule.rewrite(erosion), rule.rewrite(upperTube), rule.rewrite(mainTube));
+                rule.rewrite(temperature), rule.rewrite(moisture), rule.rewrite(erosion), rule.rewrite(upperTube), rule.rewrite(mainTube),
+                rule.rewrite(deep), rule.rewrite(lower), rule.rewrite(deepTube), rule.rewrite(lowerTube));
     }
     @Override public Interval range() { return Interval.encapsulating(-1, 2); }
     @Override public int domainAxes() { return ALL_AXES; }
@@ -125,7 +178,12 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
         final CaveHalls halls;
         final HydroField field;
         final BaseTerrain ground;
-        final DensitySampler upper, main, temperature, moisture, erosion, upperTube, mainTube;
+        final DensitySampler temperature, moisture, erosion;
+        private final DensitySampler[] levels, galleries;
+        private final UnderLayers layers;
+        private final WeakReference<RandomState> state;
+        private final ThreadLocal<NoiseBiomeResolver> frostSurface = new ThreadLocal<>();
+        private final boolean deepAvailable;
         final LandformDensity.World landforms;
         private final ThreadLocal<SamplerContext> context = ThreadLocal.withInitial(() -> SamplerContext.builder().enableCaches().build());
         private final ThreadLocal<HydroField.Column> column = ThreadLocal.withInitial(HydroField.Column::new);
@@ -133,6 +191,7 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
          * of cell corners in a row): the halls that reach it and their columns. */
         private static final class Columns {
             int x = Integer.MIN_VALUE, z = Integer.MIN_VALUE, n;
+            double minY, maxY;
             final CaveHalls.Hall[] halls = new CaveHalls.Hall[9];
             final double[][] values = new double[9][4];
         }
@@ -144,17 +203,22 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
         private final java.util.concurrent.atomic.AtomicReferenceArray<Cell> cells = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << (2 * CELL_BITS));
 
         Model(CaveHalls halls, HydroField field, DensitySampler upper, DensitySampler main, LandformDensity.World landforms,
-              DensitySampler temperature, DensitySampler moisture, DensitySampler erosion, DensitySampler upperTube, DensitySampler mainTube) {
-            this.halls = halls; this.field = field; this.ground = field.model().terrain(); this.upper = upper; this.main = main;
+              DensitySampler temperature, DensitySampler moisture, DensitySampler erosion, DensitySampler upperTube, DensitySampler mainTube,
+              DensitySampler deep, DensitySampler lower, DensitySampler deepTube, DensitySampler lowerTube,
+              UnderLayers layers, boolean deepAvailable, RandomState state) {
+            this.state = new WeakReference<>(state);
+            this.halls = halls; this.field = field; this.ground = field.model().terrain();
             this.landforms = landforms; this.temperature = temperature; this.moisture = moisture; this.erosion = erosion;
-            this.upperTube = upperTube; this.mainTube = mainTube;
+            levels = new DensitySampler[]{upper, main, deep, lower};
+            galleries = new DensitySampler[]{upperTube, mainTube, deepTube, lowerTube};
+            this.layers = layers; this.deepAvailable = deepAvailable;
         }
-        CaveHalls.Hall hall(int i, int j) {
+        public CaveHalls.Hall hall(int i, int j) {
             int slot = (i & CELL_MASK) | (j & CELL_MASK) << CELL_BITS;
             Cell c = cells.getAcquire(slot);
             if (c != null && c.i == i && c.j == j) return c.hall;
             CaveHalls.Hall h = halls.hall(i, j, this);
-            cells.setRelease(slot, new Cell(i, j, h));
+            if (frostGenerator() != null) cells.setRelease(slot, new Cell(i, j, h));
             return h;
         }
         /** The hall whose box, widened by margin blocks, holds column (x, z) - the nearest by its centre - or null. */
@@ -187,17 +251,17 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
             int i = Math.floorDiv(x, CaveHalls.CELL), j = Math.floorDiv(z, CaveHalls.CELL);
             for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
                 CaveHalls.Hall h = hall(i + di, j + dj);
-                if (h != null && h.hasSky() && h.fromSky(x + 0.5, z + 0.5) < CaveHalls.SKY_REACH && h.skyOpen(this)) return h;
+                if (h != null && h.hasSky() && h.fromSky(x + 0.5, z + 0.5) < h.skyHorizontalReach() && h.skyOpen(this)) return h;
             }
             return null;
         }
         /** Whether a skylight candidate (opened or not: no drainage model is read) lies within reach blocks of column (x, z):
          * the structures keep off all of them. */
-        public boolean skyCandidateNear(int x, int z, double reach) {
+        public boolean skyCandidateNear(int x, int z, double margin) {
             int i = Math.floorDiv(x, CaveHalls.CELL), j = Math.floorDiv(z, CaveHalls.CELL);
             for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
                 CaveHalls.Hall h = hall(i + di, j + dj);
-                if (h != null && h.hasSky() && h.fromSky(x + 0.5, z + 0.5) < reach) return true;
+                if (h != null && h.hasSky() && h.fromSky(x + 0.5, z + 0.5) < h.skyHorizontalReach() + margin) return true;
             }
             return false;
         }
@@ -205,11 +269,13 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
          * floor to its top), sampled every six blocks over the box: the body of a deep structure round its start (the boxes
          * of the halls round a start lost a third of the ancient cities of a region that no hall reached, audit 01.12). */
         public boolean intersects(double x0, double y0, double z0, double x1, double y1, double z1) {
-            int i0 = Math.floorDiv((int) Math.floor(x0 - CaveHalls.REACH), CaveHalls.CELL), i1 = Math.floorDiv((int) Math.ceil(x1 + CaveHalls.REACH), CaveHalls.CELL);
-            int j0 = Math.floorDiv((int) Math.floor(z0 - CaveHalls.REACH), CaveHalls.CELL), j1 = Math.floorDiv((int) Math.ceil(z1 + CaveHalls.REACH), CaveHalls.CELL);
+            int i0 = Math.floorDiv((int) Math.floor(x0 - CaveHalls.STRUCTURE_REACH), CaveHalls.CELL), i1 = Math.floorDiv((int) Math.ceil(x1 + CaveHalls.STRUCTURE_REACH), CaveHalls.CELL);
+            int j0 = Math.floorDiv((int) Math.floor(z0 - CaveHalls.STRUCTURE_REACH), CaveHalls.CELL), j1 = Math.floorDiv((int) Math.ceil(z1 + CaveHalls.STRUCTURE_REACH), CaveHalls.CELL);
             for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
                 CaveHalls.Hall h = hall(i, j);
-                if (h == null || h.maxX() < x0 || h.minX() > x1 || h.maxZ() < z0 || h.minZ() > z1 || h.top < y0 || h.bottom() > y1) continue;
+                if (h == null) continue;
+                if (h.passagesIntersect(x0, y0, z0, x1, y1, z1) || h.icePassagesIntersect(x0, y0, z0, x1, y1, z1)) return true;
+                if (h.maxX() < x0 || h.minX() > x1 || h.maxZ() < z0 || h.minZ() > z1 || h.top < y0 || h.bottom() > y1) continue;
                 for (double px = Math.max(x0, h.minX()); px <= Math.min(x1, h.maxX()) + 1e-9; px += 6)
                     for (double pz = Math.max(z0, h.minZ()); pz <= Math.min(z1, h.maxZ()) + 1e-9; pz += 6)
                         if (h.outline(px, pz) < 1.1) return true;
@@ -224,15 +290,20 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
         float value(int x, int y, int z) {
             Columns c = columns.get();
             if (c.x != x || c.z != z) {
-                c.x = x; c.z = z; c.n = 0;
+                c.x = frostGenerator() == null ? Integer.MIN_VALUE : x; c.z = z; c.n = 0;
+                double lo = Double.POSITIVE_INFINITY, hi = Double.NEGATIVE_INFINITY;
                 int i = Math.floorDiv(x, CaveHalls.CELL), j = Math.floorDiv(z, CaveHalls.CELL);
                 for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
                     CaveHalls.Hall h = hall(i + di, j + dj);
                     if (h == null || !h.reaches(x, z)) continue;
                     h.column(x, z, c.values[c.n]);
                     c.halls[c.n++] = h;
+                    lo = Math.min(lo, h.outerMinY());
+                    hi = Math.max(hi, h.outerMaxY());
                 }
+                c.minY = lo; c.maxY = hi;
             }
+            if (c.n == 0 || y < c.minY || y > c.maxY) return 2f;
             double best = 2;
             for (int k = 0; k < c.n; k++) best = Math.min(best, c.halls[k].density(x, y, z, best, c.values[k]));
             return (float) Math.max(-1, best);
@@ -276,20 +347,59 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
                     case TEMPERATE -> 0.6 * smooth(0.0, 0.45, moist);
                     default -> 0;
                 };
-                // The ice caves keep to the frozen lands and the frozen highlands (the cold air sinks into the halls): the
-                // alpine setting holds warm high mountains too (stony peaks over a savanna), so the cold is read from the
-                // temperature of the surface, cooled by its height - the peaks are frozen or jagged below 0.2 (the biome
-                // table), 0.15 keeps the halls inside them.
-                case ICE -> s == HydroClimate.Setting.ARCTIC ? 0.9
-                        : s == HydroClimate.Setting.ALPINE && cold < 0.15 ? 0.75
-                        : s == HydroClimate.Setting.BOREAL && cold < -0.3 && h >= 92 ? 0.5 : 0;
+                // Cheap regional screen; every ice hall and the centre of every lobe also require
+                // the actual frost lens. A passage may reach a neighbouring unfrozen slope.
+                case DEEP_ICE -> deepAvailable ? favour(CaveHalls.Kind.ICE, s, cold, moist, h, x, z) : 0;
+                case ICE -> s == HydroClimate.Setting.ARCTIC || s == HydroClimate.Setting.ALPINE ? 1.0
+                        : s == HydroClimate.Setting.BOREAL && (h >= 88 || h >= 66 && cold <= -0.15) ? 0.8 : 0;
                 // The decorated halls keep to the karst, wet enough for dripping water, not frozen (the ice halls take it).
-                case DRIP -> s.arid || landforms == null || favour(CaveHalls.Kind.ICE, s, cold, moist, h, x, z) > 0 ? 0
+                case DRIP -> s.arid || landforms == null || s == HydroClimate.Setting.ARCTIC
+                        || s == HydroClimate.Setting.ALPINE && cold < 0.15 || s == HydroClimate.Setting.BOREAL && cold < -0.3 && h >= 92 ? 0
                         : smooth(Landforms.KARST + 0.03, Landforms.KARST + 0.2, landforms.karst(x, z));
             };
         }
-        @Override public double level(boolean mainLevel, int x, int z) { return (mainLevel ? main : upper).sampleValue(context.get(), x, 0, z); }
-        @Override public double gallery(boolean mainLevel, int x, int y, int z) { return (mainLevel ? mainTube : upperTube).sampleValue(context.get(), x, y, z); }
+        @Override public double level(CaveHalls.Level level, int x, int z) {
+            return levels[level.ordinal()].sampleValue(context.get(), x, 0, z);
+        }
+        @Override public double gallery(CaveHalls.Level level, int x, int y, int z) {
+            return galleries[level.ordinal()].sampleValue(context.get(), x, y, z);
+        }
+        private NoiseBasedChunkGenerator frostGenerator() {
+            return (Object)state.get() instanceof FrostSource s ? s.freshgenerator$frostGenerator() : null;
+        }
+
+        private record FrostColumn(int x, int z, UnderLayers.IceBand band) { }
+        private final java.util.concurrent.atomic.AtomicReferenceArray<FrostColumn> frostColumns = new java.util.concurrent.atomic.AtomicReferenceArray<>(1024);
+
+        /** Consult the same pre-incision surface and quart coordinates as the cave biome resolver.
+         * The native surface resolver only reads climate and landforms, so no cave or river-tile lookup recurses here. */
+        public UnderLayers.IceBand frostBand(int x, int z) {
+            var worldState = state.get();
+            if (!((Object)worldState instanceof FrostSource s) || s.freshgenerator$frostGenerator() == null) return UnderLayers.IceBand.NONE;
+            x = (x & ~3) + 2; z = (z & ~3) + 2;
+            int slot = ((x >> 2) * 73 + (z >> 2) * 151) & 1023;
+            var known = frostColumns.getAcquire(slot);
+            if (known != null && known.x == x && known.z == z) return known.band;
+            NoiseBiomeResolver surface = frostSurface.get();
+            if (surface == null) {
+                var generator = s.freshgenerator$frostGenerator();
+                surface = CaveBiomes.iceSurface(generator.getBiomeSource(), worldState, generator.generatorSettings().value(), field, landforms);
+                frostSurface.set(surface);
+            }
+            double base = ground.at(x, z);
+            var biome = surface.getNoiseBiome(x >> 2, Math.min((int)Math.floor(base) + 2, 312) >> 2, z >> 2);
+            var band = layers.iceBand(x, z, base, biome, this, landforms);
+            frostColumns.setRelease(slot, new FrostColumn(x, z, band));
+            return band;
+        }
+
+        @Override public double iceSplit(int x, int z) { return frostBand(x, z).split(); }
+
+        @Override public double iceFloorLimit(int x, int z) {
+            var band = frostBand(x, z);
+            double geo = layers.geothermal(landforms, x, z), hot = layers.hotTop(x, z, geo);
+            return band.present() ? Math.max(band.bottom() + 3, hot + 18) : Math.max(-52, hot + 18);
+        }
         private static double smooth(double a, double b, double v) {
             double t = Math.clamp((v - a) / (b - a), 0, 1);
             return t * t * (3 - 2 * t);

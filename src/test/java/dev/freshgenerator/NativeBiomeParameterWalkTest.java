@@ -66,7 +66,7 @@ class NativeBiomeParameterWalkTest {
     @Test void everyNativeOverworldWitnessAndEveryEndpointPairHasAnExplicitPickerPath()throws Exception{
         var entries=nativeEntries();assertFalse(entries.isEmpty());
         var declared=new TreeSet<String>();entries.forEach(p->declared.add(p.getSecond()));
-        assertEquals(56,declared.size(),"Version-pinned actual native inventory changed; update the complete audit instead of dropping IDs");
+        assertEquals(57,declared.size(),"Version-pinned actual native inventory changed; update the complete audit instead of dropping IDs");
         var witnessIndex=new Climate.ParameterList<>(List.copyOf(entries));
         var witnesses=new TreeMap<String,Climate.TargetPoint>();
         for(var e:entries){
@@ -110,11 +110,11 @@ class NativeBiomeParameterWalkTest {
             results.add(Map.of("a",a,"b",b,"start",first,"end",last,"endpoint_delta",delta,
                 "forward_parameter_regions",compressed(forward),"reverse_parameter_regions",compressed(reverse),"exact_tie_sensitive_steps",differences));
         }
-        assertEquals(1540,results.size());assertEquals(declared,encountered);
+        assertEquals(1596,results.size());assertEquals(declared,encountered);
         StringBuilder table=new StringBuilder();entries.forEach(e->table.append(e.getSecond()).append(' ').append(e.getFirst()).append('\n'));
         String fingerprint=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(table.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         var witnessReport=new TreeMap<String,Object>();witnesses.forEach((id,p)->witnessReport.put(id,normalized(p)));
-        var report=new LinkedHashMap<String,Object>();report.put("scope","PARAMETER SPACE ONLY: native 26.3 picker over synthetic interpolated climate vectors. This does NOT prove real spatial adjacency, actual terrain, boundary widths, climate-manifold reachability, or vegetation.");
+        var report=new LinkedHashMap<String,Object>();report.put("scope","PARAMETER SPACE ONLY: native 26.4 picker over synthetic interpolated climate vectors. This does NOT prove real spatial adjacency, actual terrain, boundary widths, climate-manifold reachability, or vegetation.");
         report.put("native_builder","net.minecraft.world.level.biome.OverworldBiomeBuilder.addBiomes");report.put("native_parameter_entries",entries.size());report.put("native_parameter_table_fingerprint",fingerprint);
         report.put("declared_biomes",declared);report.put("history_independent_native_witnesses",witnessReport);report.put("unordered_endpoint_pairs",results.size());report.put("steps_per_direction",STEPS);
         report.put("native_queries_both_directions",results.size()*STEPS*2);report.put("exact_tie_sensitive_steps",tieSensitiveSteps);report.put("sampled_parameter_region_pairs",observedParameterPairs);

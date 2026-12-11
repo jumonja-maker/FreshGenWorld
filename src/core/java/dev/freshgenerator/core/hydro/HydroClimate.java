@@ -25,11 +25,12 @@ public final class HydroClimate {
         DESERT   (0.015,  0.06,        1.30,  0.60,  99,          1.0,  99,     99,       99,    true,  false),
         BADLANDS (0.02,   0.03,        1.10,  0.60,  99,          1.0,  99,     99,       99,    true,  false);
 
-        public final double runoff, channelArea, widthK, depthK, lakeDepth, wetK, lakeMax, lakeMean, lakeShare;
+        public final double runoff, channelArea, logChannelArea, widthK, depthK, lakeDepth, wetK, lakeMax, lakeMean, lakeShare;
         public final boolean arid, semiArid;
         Setting(double runoff, double channelArea, double widthK, double depthK, double lakeDepth, double wetK, double lakeMax,
                 double lakeMean, double lakeShare, boolean arid, boolean semiArid) {
-            this.runoff = runoff; this.channelArea = channelArea; this.widthK = widthK; this.depthK = depthK;
+            this.runoff = runoff; this.channelArea = channelArea; this.logChannelArea = Math.log(channelArea);
+            this.widthK = widthK; this.depthK = depthK;
             this.lakeDepth = lakeDepth; this.wetK = wetK; this.lakeMax = lakeMax; this.lakeMean = lakeMean; this.lakeShare = lakeShare;
             this.arid = arid; this.semiArid = semiArid;
         }
@@ -76,8 +77,11 @@ public final class HydroClimate {
     public static final double HOT_T0 = 0.45, HOT_T1 = 0.60, HOT_RELIEF = 0.25;
     /** Landscape setting of a point from its zone temperature (altitude-cooled here). */
     public static Setting setting(double zoneTemperature, double moisture, double erosion, double height) {
+        return setting(zoneTemperature, moisture, erosion, height, true);
+    }
+    public static Setting setting(double zoneTemperature, double moisture, double erosion, double height, boolean seaNear) {
         double t = cooled(zoneTemperature, height);
-        return classify(t, dryBelt(t, moisture), erosion, height);
+        return classify(t, dryBelt(t, moisture), erosion, height, seaNear);
     }
 
     /** The biome table's dry belt (pack ClimateNicheCompiler, same constants, checked by a test): the lookup humidity
@@ -111,34 +115,61 @@ public final class HydroClimate {
     private static final double[] GAUSS = {-Math.sqrt(0.6), 0, Math.sqrt(0.6)}, GAUSS_W = {5 / 9.0, 8 / 9.0, 5 / 9.0};
 
     public static Params params(double zoneTemperature, double moisture, double erosion, double height) {
+        return params(zoneTemperature, moisture, erosion, height, true);
+    }
+    public static Params params(double zoneTemperature, double moisture, double erosion, double height, boolean seaNear) {
         double t = cooled(zoneTemperature, height);
         moisture = dryBelt(t, moisture);
-        double[] ts = cut(t, BLEND_T, T_BREAKS), ms = cut(moisture, BLEND_M, M_BREAKS), es = cut(erosion, BLEND_E, E_BREAKS), hs = cut(height, BLEND_H, H_BREAKS);
+        // Split each [c - d, c + d] interval at the breakpoints inside it without allocating arrays (T, M, E hold at most
+        // one breakpoint each because min gap >= 0.20 > 2 * 0.05; H holds at most two: 160 and 165 within 2 * 12 = 24).
+        double tLo = t - BLEND_T, tHi = t + BLEND_T, tMid = Double.NaN;
+        for (double b : T_BREAKS) if (b > tLo && b < tHi) { tMid = b; break; }
+        int tN = tMid == tMid ? 2 : 1;
+        double mLo = moisture - BLEND_M, mHi = moisture + BLEND_M, mMid = Double.NaN;
+        for (double b : M_BREAKS) if (b > mLo && b < mHi) { mMid = b; break; }
+        int mN = mMid == mMid ? 2 : 1;
+        double eLo = erosion - BLEND_E, eHi = erosion + BLEND_E, eMid = Double.NaN;
+        for (double b : E_BREAKS) if (b > eLo && b < eHi) { eMid = b; break; }
+        int eN = eMid == eMid ? 2 : 1;
+        double hLo = height - BLEND_H, hHi = height + BLEND_H, hB0 = Double.NaN, hB1 = Double.NaN;
+        int hN = 1;
+        for (double b : H_BREAKS) if (b > hLo && b < hHi) { if (hN == 1) hB0 = b; else hB1 = b; hN++; }
+        double mMean0 = mean(mLo, mN == 2 ? mMid : mHi, true);
+        double mMean1 = mN == 2 ? mean(mMid, mHi, true) : 0;
+        double h0End = hN == 1 ? hHi : hB0;
+        double hMean0 = mean(hLo, h0End, false);
+        double hMean1 = hN >= 2 ? mean(hB0, hN == 2 ? hHi : hB1, false) : 0;
+        double hMean2 = hN == 3 ? mean(hB1, hHi, false) : 0;
         double runoff = 0, logArea = 0, widthK = 0, depthK = 0, wetK = 0, lakeDepth = 0, lakeMax = 0, lakeMean = 0, lakeShare = 0, lakeW = 0, arid = 0, semi = 0;
-        for (int i = 0; i + 1 < ts.length; i++) for (int j = 0; j + 1 < ms.length; j++) for (int k = 0; k + 1 < es.length; k++)
-            for (int l = 0; l + 1 < hs.length; l++) {
-                double w = (ts[i + 1] - ts[i]) * (ms[j + 1] - ms[j]) * (es[k + 1] - es[k]) * (hs[l + 1] - hs[l])
-                        / (16 * BLEND_T * BLEND_M * BLEND_E * BLEND_H);
-                if (w <= 0) continue;
-                Setting s = classify((ts[i] + ts[i + 1]) / 2, (ms[j] + ms[j + 1]) / 2, (es[k] + es[k + 1]) / 2, (hs[l] + hs[l + 1]) / 2);
-                runoff += w * s.runoff * mean(ms[j], ms[j + 1], true) * mean(hs[l], hs[l + 1], false);
-                logArea += w * Math.log(s.channelArea);
-                widthK += w * s.widthK; depthK += w * s.depthK; wetK += w * s.wetK;
-                if (s.arid) arid += w;
-                else { lakeDepth += w * s.lakeDepth; lakeMax += w * s.lakeMax; lakeMean += w * s.lakeMean; lakeShare += w * s.lakeShare; lakeW += w; }
-                if (s.semiArid) semi += w;
+        for (int i = 0; i < tN; i++) {
+            double ta = i == 0 ? tLo : tMid, tb = (i == 0 && tN == 2) ? tMid : tHi;
+            double dt = tb - ta, tm = (ta + tb) / 2;
+            for (int j = 0; j < mN; j++) {
+                double ma = j == 0 ? mLo : mMid, mb = (j == 0 && mN == 2) ? mMid : mHi;
+                double dtm = dt * (mb - ma), mm = (ma + mb) / 2;
+                double hm = j == 0 ? mMean0 : mMean1;
+                for (int k = 0; k < eN; k++) {
+                    double ea = k == 0 ? eLo : eMid, eb = (k == 0 && eN == 2) ? eMid : eHi;
+                    double dtme = dtm * (eb - ea), em = (ea + eb) / 2;
+                    for (int l = 0; l < hN; l++) {
+                        double ha = l == 0 ? hLo : l == 1 ? hB0 : hB1;
+                        double hb = (l == 0) ? h0End : (l == 1 && hN == 3) ? hB1 : hHi;
+                        double w = dtme * (hb - ha) / (16 * BLEND_T * BLEND_M * BLEND_E * BLEND_H);
+                        if (w <= 0) continue;
+                        Setting s = classify(tm, mm, em, (ha + hb) / 2, seaNear);
+                        double om = l == 0 ? hMean0 : l == 1 ? hMean1 : hMean2;
+                        runoff += w * s.runoff * hm * om;
+                        logArea += w * s.logChannelArea;
+                        widthK += w * s.widthK; depthK += w * s.depthK; wetK += w * s.wetK;
+                        if (s.arid) arid += w;
+                        else { lakeDepth += w * s.lakeDepth; lakeMax += w * s.lakeMax; lakeMean += w * s.lakeMean; lakeShare += w * s.lakeShare; lakeW += w; }
+                        if (s.semiArid) semi += w;
+                    }
+                }
             }
+        }
         return new Params(runoff, Math.exp(logArea), widthK, depthK, lakeW > 0 ? lakeDepth / lakeW : 99, wetK,
                 lakeW > 0 ? lakeMax / lakeW : 99, lakeW > 0 ? lakeMean / lakeW : 99, lakeW > 0 ? lakeShare / lakeW : 99, arid, semi);
-    }
-    /** Box [c - d, c + d] split at the breaks inside it (ascending, endpoints included). */
-    private static double[] cut(double c, double d, double[] breaks) {
-        double[] out = new double[breaks.length + 2];
-        int n = 0;
-        out[n++] = c - d;
-        for (double b : breaks) if (b > c - d && b < c + d) out[n++] = b;
-        out[n++] = c + d;
-        return java.util.Arrays.copyOf(out, n);
     }
     /** Mean of the humidity factor (moisture = true) or the orographic gain over an interval (3-point Gauss). */
     private static double mean(double a, double b, boolean moisture) {
@@ -211,13 +242,17 @@ public final class HydroClimate {
     public static double dryWidth(double widthK, double area) { return clamp(widthK * (2.0 + 2.6 * Math.pow(Math.max(area, 0), 0.4)), 2, 30); }
 
     public static Setting classify(double temperature, double moisture, double erosion, double height) {
+        return classify(temperature, moisture, erosion, height, true);
+    }
+    public static Setting classify(double temperature, double moisture, double erosion, double height, boolean seaNear) {
         if (temperature < -0.45) return height > 165 ? Setting.ALPINE : Setting.ARCTIC;
         if (temperature < 0.55 && height > 160) return Setting.ALPINE;
         if (temperature < -0.15) return Setting.BOREAL;
-        // Warm and hot swamp lowlands (the biome table: swamp and mangrove_swamp in the erosion column 0.55..1 at any
-        // humidity) are wetlands, not desert or savanna: a mangrove swamp drained like a desert (audit 23.11, seed
-        // 8675309 X-9676 Z-7958).
-        if (temperature >= 0.2 && erosion > 0.55 && height < 75) return Setting.WETLAND;
+        // Warm and hot coastal swamp lowlands (the biome table: mangrove_swamp in the erosion column 0.55..1 at any
+        // humidity) are wetlands, not desert or savanna (audit 23.11, seed 8675309 X-9676 Z-7958). Inland warm/hot
+        // depressions lose mangrove_swamp in LandBiomeRules.correct (DRY_EROSION 0.30); gating on seaNear keeps the
+        // params blend box continuous without bleeding WETLAND into inland desert basins (iter51).
+        if (temperature >= 0.2 && erosion > 0.55 && height < 75 && seaNear) return Setting.WETLAND;
         if (temperature >= 0.55) return erosion < -0.375 ? Setting.BADLANDS : Setting.DESERT;
         if (temperature >= 0.2) {
             if (moisture < -0.1) return Setting.SAVANNA;

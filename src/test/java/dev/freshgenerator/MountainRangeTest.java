@@ -356,6 +356,38 @@ class MountainRangeTest {
         assertTrue(SHORE_SLOPE <= 1 && SHORE_GAP > 0, "no walls at the shore: " + SHORE_SLOPE);
     }
 
+    /** Iteration 53 (A-1): TOP_KNEE + ReliefShape + height_limited + escarpment high-fade stay strictly monotonic with
+     * real summit relief (>= 0.45 slope around raw 310, >= 0.25 around raw 350; zero double-flattening below Y298) while
+     * remaining strictly below Y313 with build headroom below Y319. */
+    @Test void summitEnvelopeKeepsPositiveSlopeAndWorldCeilingHeadroom() {
+        double prevTop = Double.NEGATIVE_INFINITY, prevFinal = Double.NEGATIVE_INFINITY;
+        double at305 = 0, at315 = 0, at345 = 0, at355 = 0;
+        for (double raw = 180; raw <= 550; raw += 1) {
+            double tk = CoastalRelief.spline(TOP_KNEE, raw);
+            assertTrue(tk > prevTop, "TOP_KNEE flattened at raw=" + raw);
+            prevTop = tk;
+            double rs = dev.freshgenerator.core.ReliefShape.apply(tk);
+            double ex = Math.max(0, rs - ReliefShapeCompiler.CEILING_KNEE);
+            double hl = Math.min(rs, ReliefShapeCompiler.CEILING_KNEE) + ReliefShapeCompiler.CEILING_ROOM * ex / (ReliefShapeCompiler.CEILING_ROOM + ex);
+            if (raw == 305) at305 = hl;
+            if (raw == 315) at315 = hl;
+            if (raw == 345) at345 = hl;
+            if (raw == 355) at355 = hl;
+            double fade = CoastalRelief.spline(new double[][]{{LandformCompiler.ESCARP_FADE_LOW, 1, 0}, {LandformCompiler.ESCARP_FADE_OUT, 0, 0}}, hl);
+            double withMaxEsc = hl + 30.0 * fade;
+            assertTrue(withMaxEsc > prevFinal, "summit + max escarpment flattened or inverted at raw=" + raw);
+            assertTrue(withMaxEsc < 313.0, "must leave headroom below Y319: " + withMaxEsc);
+            prevFinal = withMaxEsc;
+        }
+        assertTrue((at315 - at305) / 10.0 >= 0.45, "summit slope around raw=310 too flat: " + (at315 - at305) / 10.0);
+        assertTrue((at355 - at345) / 10.0 >= 0.25, "extreme summit slope around raw=350 too flat: " + (at355 - at345) / 10.0);
+        // Check fen and mire omit vanilla patch_waterlily (iter53 A-3: lily pads placed only by ice-aware HydroDecor).
+        for (String id : List.of(dev.freshgenerator.core.LandBiomeRules.FEN, dev.freshgenerator.core.LandBiomeRules.MIRE)) {
+            String json = pack.get(VanillaAssets.path("biome", id)).toString();
+            assertFalse(json.contains("patch_waterlily"), id + " must not use ice-blind vanilla patch_waterlily");
+        }
+    }
+
     private static List<JsonObject> noises(JsonElement e) {
         List<JsonObject> out = new ArrayList<>();
         if (e.isJsonObject()) {

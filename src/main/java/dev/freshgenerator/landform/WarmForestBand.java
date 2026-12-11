@@ -24,11 +24,11 @@ public final class WarmForestBand {
     private static final java.util.Set<String> FORESTS = java.util.Set.of("minecraft:birch_forest", "minecraft:old_growth_birch_forest",
             "minecraft:dark_forest", "minecraft:jungle", "minecraft:sparse_jungle", "minecraft:bamboo_jungle");
     private static final java.util.Map<MultiNoiseBiomeSource, WarmForestBand> BANDS = new java.util.WeakHashMap<>();
+    private record Last(java.lang.ref.WeakReference<MultiNoiseBiomeSource> source, java.lang.ref.WeakReference<WarmForestBand> band) { }
+    private static volatile Last last;
 
-    private final MultiNoiseBiomeSource source;
     private final Holder<Biome> sparse, forest;
     private WarmForestBand(MultiNoiseBiomeSource source) {
-        this.source = source;
         Holder<Biome> s = null, f = null;
         for (Holder<Biome> h : source.possibleBiomes()) {
             if (id(h).equals("minecraft:sparse_jungle")) s = h;
@@ -37,8 +37,17 @@ public final class WarmForestBand {
         sparse = s; forest = f;
     }
     public static WarmForestBand of(MultiNoiseBiomeSource source) {
-        synchronized (BANDS) { return BANDS.computeIfAbsent(source, WarmForestBand::new); }
+        Last l = last;
+        if (l != null && l.source.get() == source) {
+            WarmForestBand b = l.band.get();
+            if (b != null) return b;
+        }
+        WarmForestBand b;
+        synchronized (BANDS) { b = BANDS.computeIfAbsent(source, WarmForestBand::new); }
+        last = new Last(new java.lang.ref.WeakReference<>(source), new java.lang.ref.WeakReference<>(b));
+        return b;
     }
+    public static void clearLast() { last = null; }
     static String id(Holder<Biome> h) { return h.unwrapKey().map(k -> k.identifier().toString()).orElse(""); }
     public static boolean concerns(String id) { return FORESTS.contains(id); }
 
@@ -53,7 +62,7 @@ public final class WarmForestBand {
 
     /** The biome of a forest cell of the source at block (x, z) with climate point p (b: the source's biome there), or b. The
      * band's temperature is dithered as the land rules are (LandBiomeRules.ditherT): its edges follow no isotherm. */
-    public Holder<Biome> apply(Holder<Biome> b, Climate.TargetPoint p, int x, int z) {
+    public Holder<Biome> apply(MultiNoiseBiomeSource source, Holder<Biome> b, Climate.TargetPoint p, int x, int z) {
         if (!FORESTS.contains(id(b))) return b;
         double t = Climate.unquantizeCoord(p.temperature()) + dev.freshgenerator.core.LandBiomeRules.ditherT(x, z);
         double h = Climate.unquantizeCoord(p.humidity());

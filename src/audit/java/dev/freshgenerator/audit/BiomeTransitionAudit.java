@@ -82,7 +82,7 @@ final class BiomeTransitionAudit {
                 ResourceKey.create(Registries.DENSITY_FUNCTION,
                         Identifier.parse(SETTINGS + "/coherent/height"))).value();
         height = state.getSampler(heightFunction);
-        predictedBiomes = level.getBiomeManager().withDifferentSource(biomeSource.createCachingResolver(state));
+        predictedBiomes = new BiomeManager(biomeSource.createCachingResolver(state), BiomeManager.obfuscateSeed(level.getSeed()));
     }
 
     static void run(MinecraftServer server) {
@@ -259,7 +259,7 @@ final class BiomeTransitionAudit {
     }
 
     private Column column(int x, int z) {
-        int baseY = generator.getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, state) - 1;
+        int baseY = generator.getFirstFreeHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, state) - 1;
         int y = level.getHeight(Heightmap.Types.OCEAN_FLOOR, x, z) - 1;
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x, y, z);
         var block = level.getBlockState(pos);
@@ -279,7 +279,7 @@ final class BiomeTransitionAudit {
         var climate = state.createClimateSampler(SamplerContext.builder().enableCaches().build());
         JsonObject result = new JsonObject();
         // Use the same biome zoom to capture the actual climate cell for the ground block.
-        var probeManager = level.getBiomeManager().withDifferentSource((qx, qy, qz) -> {
+        var probeManager = new BiomeManager((qx, qy, qz) -> {
             var point = climate.sample(qx, qy, qz);
             float envelopeDepth = (envelope(qx * 4, qz * 4) - qy * 4) / 128f;
             var adjusted = new Climate.TargetPoint(point.temperature(), point.humidity(), point.continentalness(),
@@ -290,7 +290,7 @@ final class BiomeTransitionAudit {
             result.addProperty("biome_if_only_depth_followed_envelope",
                     biomeSource.getNoiseBiome(adjusted).unwrapKey().orElseThrow().identifier().toString());
             return biomeSource.getNoiseBiome(point);
-        });
+        }, BiomeManager.obfuscateSeed(level.getSeed()));
         var biome = probeManager.getBiome(c.x(), c.groundY(), c.z());
         result.addProperty("native_sampler_matches_full_biome",
                 c.biome().equals(biome.unwrapKey().orElseThrow().identifier().toString()));

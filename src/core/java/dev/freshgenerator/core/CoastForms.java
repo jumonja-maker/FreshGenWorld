@@ -202,4 +202,100 @@ public final class CoastForms {
         if (st == 2 && cliffs.stackAt(x, z, inputs) != null) return STACK;
         return NONE;
     }
+
+    /** Lock-free coarse open-sea test over the pre-coastform ground (32-block grid matching {@code SeaReach}, with a +6%
+     * cell margin so marine forms that raise islets or reefs never drop a bay below SeaReach's 1024-cell cutoff).
+     * Rejects marine coast forms (fjords, skerries, reefs, atolls, sea cliffs) on enclosed inland sea-level pockets whose
+     * biomes CoastBiomes turns into land (audit of a36794bd, seed 8392047162519). Deterministic (component property) and
+     * bounded (128 KB direct-mapped VarHandle cache). */
+    public static final class OpenSea {
+        public static final int CELL = 32, OCEAN_CELLS = 1088;
+        private static final double WATER = 62.5;
+        private static final int BITS = 7, MASK = (1 << BITS) - 1;
+        private static final long VALID = 1L << 40, OPEN = 1L << 41;
+        private static final java.lang.invoke.VarHandle SLOT =
+                java.lang.invoke.MethodHandles.arrayElementVarHandle(long[].class);
+
+        @FunctionalInterface public interface Ground { double at(int x, int z); }
+        private final Ground ground;
+        private final long[] memo = new long[1 << (2 * BITS)];
+
+        public OpenSea(Ground ground) { this.ground = ground; }
+
+        private boolean water(int ci, int cj) { return ground.at(ci * CELL + CELL / 2, cj * CELL + CELL / 2) < WATER; }
+        private static long pack(int i, int j) { return ((long) i << 32) | (j & 0xffffffffL); }
+        private static long tag(int i, int j) { return ((long) ((i >> BITS) & 0xFFFFF) << 20) | ((j >> BITS) & 0xFFFFF); }
+        private long lookup(int i, int j) {
+            int slot = (i & MASK) | ((j & MASK) << BITS);
+            long e = (long) SLOT.getOpaque(memo, slot);
+            return (e & VALID) != 0 && (e & 0xFFFFFFFFFFL) == tag(i, j) ? e : 0;
+        }
+        private void store(int i, int j, boolean open) {
+            int slot = (i & MASK) | ((j & MASK) << BITS);
+            SLOT.setOpaque(memo, slot, VALID | (open ? OPEN : 0) | tag(i, j));
+        }
+
+        public boolean open(int x, int z) {
+            int ci = Math.floorDiv(x, CELL), cj = Math.floorDiv(z, CELL);
+            if (water(ci, cj)) return region(ci, cj);
+            for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
+                if ((di == 0 && dj == 0) || !water(ci + di, cj + dj)) continue;
+                if (region(ci + di, cj + dj)) return true;
+            }
+            return false;
+        }
+
+        private boolean region(int ci, int cj) {
+            long known = lookup(ci, cj);
+            if (known != 0) return (known & OPEN) != 0;
+            final int cap = 4096, mask = cap - 1;
+            long[] set = new long[cap];
+            boolean[] used = new boolean[cap];
+            long[] queue = new long[OCEAN_CELLS + 4];
+            int head = 0, tail = 0;
+            long start = pack(ci, cj);
+            addSet(set, used, mask, start);
+            queue[tail++] = start;
+            boolean open = false;
+            while (head < tail) {
+                long k = queue[head++];
+                int i = (int) (k >> 32), j = (int) k;
+                long m = k == start ? 0 : lookup(i, j);
+                if (m != 0) { open = (m & OPEN) != 0; break; }
+                if (tail >= OCEAN_CELLS) { open = true; break; }
+                for (int d = 0; d < 4; d++) {
+                    int ni = i + (d == 0 ? 1 : d == 1 ? -1 : 0);
+                    int nj = j + (d == 2 ? 1 : d == 3 ? -1 : 0);
+                    long n = pack(ni, nj);
+                    if (containsSet(set, used, mask, n) || !water(ni, nj)) continue;
+                    addSet(set, used, mask, n);
+                    queue[tail++] = n;
+                    if (tail >= OCEAN_CELLS) { open = true; break; }
+                }
+                if (open) break;
+            }
+            for (int q = 0; q < tail; q++) {
+                long k = queue[q];
+                store((int) (k >> 32), (int) k, open);
+            }
+            return open;
+        }
+
+        private static int hash(long k, int mask) {
+            long h = k ^ (k >>> 33);
+            h *= 0xff51afd7ed558ccdL;
+            h ^= h >>> 33;
+            return (int) h & mask;
+        }
+        private static boolean containsSet(long[] set, boolean[] used, int mask, long k) {
+            for (int p = hash(k, mask); used[p]; p = (p + 1) & mask) if (set[p] == k) return true;
+            return false;
+        }
+        private static void addSet(long[] set, boolean[] used, int mask, long k) {
+            int p = hash(k, mask);
+            while (used[p]) p = (p + 1) & mask;
+            used[p] = true;
+            set[p] = k;
+        }
+    }
 }

@@ -12,7 +12,9 @@ import java.util.Map;
 public final class StrataCompiler {
     private StrataCompiler() { }
     public static final String P = CoherentSurfaceCompiler.PREFIX;
-    public static final String TERRAIN = P + "coherent/terrain", ZONE_TEMPERATURE = P + "landscape/climate/zone_temperature";
+    public static final String TERRAIN = P + "coherent/terrain",
+            ZONE_TEMPERATURE = P + "landscape/climate/zone_temperature",
+            BIOME_MOISTURE = P + "landscape/climate/biome_moisture";
 
     public static void apply(Map<String, JsonElement> output) {
         String rootPath = VanillaAssets.path("material_rule", P + "material_root");
@@ -30,6 +32,7 @@ public final class StrataCompiler {
         rule.addProperty("type", "freshgenerator:strata");
         rule.addProperty("terrain", TERRAIN);
         rule.addProperty("temperature", ZONE_TEMPERATURE);
+        rule.addProperty("moisture", BIOME_MOISTURE);
         rule.add("over", sequence.get(surface));
         JsonArray updated = new JsonArray();
         for (int i = 0; i < sequence.size(); i++) updated.add(i == surface ? rule : sequence.get(i));

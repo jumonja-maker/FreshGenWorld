@@ -676,8 +676,7 @@ public final class RoadRouter {
             if (rough[k]) continue;
             boolean forced = k < 20 || k > n - 21;
             for (Bridge b : bridges) {
-                int[] box = b.box();
-                if (x[k] >= box[0] - 8 && x[k] <= box[2] + 8 && z[k] >= box[1] - 8 && z[k] <= box[3] + 8) { forced = true; break; }
+                if (x[k] >= b.minX() - 8 && x[k] <= b.maxX() + 8 && z[k] >= b.minZ() - 8 && z[k] <= b.maxZ() + 8) { forced = true; break; }
             }
             if (gap[k] && !forced) continue;
             // Fade over three blocks into and out of a gap.
@@ -690,7 +689,6 @@ public final class RoadRouter {
         return new RoadLine(id, x, z, half, density, surface, bridges, span, maxGrade);
     }
     private static boolean overlap(Bridge a, Bridge b) {
-        int[] p = a.box(), q = b.box();
-        return p[2] + 2 >= q[0] && p[0] - 2 <= q[2] && p[3] + 2 >= q[1] && p[1] - 2 <= q[3];
+        return a.maxX() + 2 >= b.minX() && a.minX() - 2 <= b.maxX() && a.maxZ() + 2 >= b.minZ() && a.minZ() - 2 <= b.maxZ();
     }
 }

@@ -4,7 +4,6 @@ import dev.freshgenerator.core.CaveRooms;
 import dev.freshgenerator.core.Dolines;
 import dev.freshgenerator.core.LavaTubes;
 import dev.freshgenerator.core.hydro.BaseTerrain;
-import dev.freshgenerator.core.hydro.HydroClimate;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.core.hydro.HydroModel;
 import dev.freshgenerator.core.CaveHalls;
@@ -18,7 +17,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeResolver;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.Climate;
@@ -36,9 +35,7 @@ import java.util.List;
  * ground;</li>
  * <li>sulfur caves in the plume over the conduit of a volcano: a cone a few hundred blocks across at the hot bottom,
  * reaching about Y-20 under an active one (UnderLayers.sulfurTop);</li>
- * <li>ice caves (freshgenerator:ice_caves) in the frozen rock under frozen highlands and the frozen lands: the shallow
- * rock and, down to ICE_FLOOR, the caves of the karst levels and the chambers - the shallow band alone held almost no
- * cave (the caves of the current world are deep: user 30.11, "I could not find the ice caves");</li>
+ * <li>upper ice caves over the deeper vanilla ice caves in frozen rock, down to the geothermal boundary;</li>
  * <li>the halls of the cave biomes (CaveHalls, user 01.12: "the azalea caves are just flat ground; give the cave biomes
  * a character; open spaces filled with an azalea forest"): a garden hall is lush caves, an ice hall ice caves, a
  * dripstone hall dripstone caves - the hall and the rock round it;</li>
@@ -62,10 +59,13 @@ import java.util.List;
  * the ground before the rivers and no doline (code review 01.12: an ancient city started or not as a tile of the model
  * was built). One instance per resolver (column cache; not thread-safe). */
 public final class CaveBiomes {
-    public static final ResourceKey<Biome> ICE_CAVES = key("freshgenerator:ice_caves"), LAVA_TUBES = key("freshgenerator:lava_tubes"),
-            MAGMA_CAVES = key("freshgenerator:magma_caves"), SULFUR_CAVES = key("minecraft:sulfur_caves");
-    /** The cave biomes of the mod, in the order they enter the parameter list. */
-    public static final List<ResourceKey<Biome>> MOD_BIOMES = List.of(ICE_CAVES, LAVA_TUBES, MAGMA_CAVES);
+    public static final ResourceKey<Biome> ICE_CAVES = key("minecraft:ice_caves"), UPPER_ICE_CAVES = key("freshgenerator:ice_caves"),
+            LAVA_TUBES = key("freshgenerator:lava_tubes"), MAGMA_CAVES = key("freshgenerator:magma_caves"),
+            SULFUR_CAVES = key("minecraft:sulfur_caves");
+    /** Alias for callers from iteration 54. */
+    public static final ResourceKey<Biome> LEGACY_ICE_CAVES = UPPER_ICE_CAVES;
+    /** Mod-owned biomes added to the source alongside the native cave biomes. */
+    public static final List<ResourceKey<Biome>> MOD_BIOMES = List.of(UPPER_ICE_CAVES, LAVA_TUBES, MAGMA_CAVES);
     /** Rock between the centre of a cave biome cell and the lowest carved ground within 5 blocks: the top blocks under
      * the surface keep the biome of the land (a block reads the biome of a cell up to a cell away, and the surface rules
      * lay their soil a few blocks deep). */
@@ -73,7 +73,7 @@ public final class CaveBiomes {
     /** Highest block whose biome stands for the surface of a column (the world top is Y319; the mountains stay below Y300). */
     static final int SURFACE_TOP = 312;
 
-    private final Holder<Biome> lush, dripstone, deepDark, sulfur, ice, tubes, magma;
+    private final Holder<Biome> lush, dripstone, deepDark, sulfur, upperIce, deepIce, tubes, magma;
     private final BaseTerrain terrain;
     private final HydroField field;
     private final LandformDensity.World landforms;
@@ -81,9 +81,10 @@ public final class CaveBiomes {
     private final CaveHallDensity.Model halls;
     private final UnderLayers layers;
     private final Mode mode;
+    private final NoiseBiomeResolver iceSurface;
 
     /** What a resolver may read of the drainage model. */
-    private enum Mode {
+    enum Mode {
         /** The biome fill of a chunk: the model is built there anyway. */
         CHUNK,
         /** The fallback resolver of the level and the biome search (the server thread): only the columns already built
@@ -97,7 +98,7 @@ public final class CaveBiomes {
     /** Per-source cached cave biome holders and id/flag lookup maps (avoids scanning source.possibleBiomes() per chunk
      * and rebuilding a ConcurrentHashMap per structureResolver). */
     private static final class SourceHolders {
-        final Holder<Biome> lush, dripstone, deepDark, sulfur, ice, tubes, magma;
+        final Holder<Biome> lush, dripstone, deepDark, sulfur, upperIce, deepIce, tubes, magma;
         final java.util.Map<String, Holder<Biome>> byId = new java.util.HashMap<>();
         final java.util.IdentityHashMap<Holder<Biome>, String> ids = new java.util.IdentityHashMap<>();
         final java.util.IdentityHashMap<Holder<Biome>, Integer> flags = new java.util.IdentityHashMap<>();
@@ -105,7 +106,7 @@ public final class CaveBiomes {
         SourceHolders(BiomeSource s) {
             lush = find(s, Biomes.LUSH_CAVES); dripstone = find(s, Biomes.DRIPSTONE_CAVES);
             deepDark = find(s, Biomes.DEEP_DARK); sulfur = find(s, SULFUR_CAVES);
-            ice = find(s, ICE_CAVES); tubes = find(s, LAVA_TUBES); magma = find(s, MAGMA_CAVES);
+            upperIce = find(s, UPPER_ICE_CAVES); deepIce = find(s, ICE_CAVES); tubes = find(s, LAVA_TUBES); magma = find(s, MAGMA_CAVES);
             for (Holder<Biome> h : s.possibleBiomes()) {
                 String id = h.unwrapKey().map(k -> k.identifier().toString()).orElse("");
                 ids.put(h, id);
@@ -129,18 +130,28 @@ public final class CaveBiomes {
         }
     }
     private static final java.util.Map<BiomeSource, SourceHolders> SOURCE_HOLDERS = new java.util.WeakHashMap<>();
+    private record LastHolders(java.lang.ref.WeakReference<BiomeSource> source, java.lang.ref.WeakReference<SourceHolders> holders) { }
+    private static volatile LastHolders lastHolders;
+    public static void clearLast() { lastHolders = null; }
     private static SourceHolders holdersOf(BiomeSource source) {
-        synchronized (SOURCE_HOLDERS) {
-            return SOURCE_HOLDERS.computeIfAbsent(source, SourceHolders::new);
+        LastHolders l = lastHolders;
+        if (l != null && l.source.get() == source) {
+            SourceHolders h = l.holders.get();
+            if (h != null) return h;
         }
+        SourceHolders h;
+        synchronized (SOURCE_HOLDERS) { h = SOURCE_HOLDERS.computeIfAbsent(source, SourceHolders::new); }
+        lastHolders = new LastHolders(new java.lang.ref.WeakReference<>(source), new java.lang.ref.WeakReference<>(h));
+        return h;
     }
 
-    private CaveBiomes(BiomeSource source, HydroField field, LandformDensity.World landforms, CaveRoomDensity.Model rooms, CaveHallDensity.Model halls,
-                       long seed, Mode mode) {
+    CaveBiomes(BiomeSource source, HydroField field, LandformDensity.World landforms, CaveRoomDensity.Model rooms, CaveHallDensity.Model halls,
+                       long seed, Mode mode, NoiseBiomeResolver iceSurface) {
+        this.iceSurface = iceSurface;
         this.field = field; this.terrain = field.model().terrain(); this.landforms = landforms; this.rooms = rooms; this.halls = halls; this.mode = mode;
         SourceHolders h = holdersOf(source);
         lush = h.lush; dripstone = h.dripstone; deepDark = h.deepDark;
-        sulfur = h.sulfur; ice = h.ice; tubes = h.tubes; magma = h.magma;
+        sulfur = h.sulfur; upperIce = h.upperIce; deepIce = h.deepIce; tubes = h.tubes; magma = h.magma;
         layers = UnderLayers.of(seed, landforms);
     }
 
@@ -156,13 +167,41 @@ public final class CaveBiomes {
         if (field == null || settings == null) return null;
         LandformDensity.World world = LandformDensity.world(state, settings);
         if (world == null) return null;
-        return new CaveBiomes(source, field, world, CaveRoomDensity.model(state, settings), CaveHallDensity.model(state, settings), state.seed(), mode);
+        return new CaveBiomes(source, field, world, CaveRoomDensity.model(state, settings), CaveHallDensity.model(state, settings), state.seed(), mode,
+                iceSurface(source, state, settings, field, world, mode != Mode.CHUNK));
     }
     /** The same for a world whose models are already bound (the biome search: Mode.READY). */
     public static CaveBiomes ofBound(RandomState state, BiomeSource source, HydroField field) {
         LandformDensity.World world = LandformDensity.boundWorld(state);
         if (field == null || world == null) return null;
-        return new CaveBiomes(source, field, world, CaveRoomDensity.boundModel(state), CaveHallDensity.boundModel(state), state.seed(), Mode.READY);
+        return new CaveBiomes(source, field, world, CaveRoomDensity.boundModel(state), CaveHallDensity.boundModel(state), state.seed(), Mode.READY,
+                iceSurface(source, state, null, field, world, true));
+    }
+
+    /** Land at the unincised ground shared by the frost front, crater starts, springs and ore enrichment.
+     * Full coast and island rules use seeded base terrain, independent of ready drainage tiles.
+     * Each caller owns its mutable samplers. Their allocation is delayed until the first lookup. */
+    public static NoiseBiomeResolver iceSurface(BiomeSource source, RandomState state, NoiseGeneratorSettings settings,
+                                                HydroField field, LandformDensity.World world) {
+        return iceSurface(source, state, settings, field, world, false);
+    }
+
+    public static NoiseBiomeResolver iceSurface(BiomeSource source, RandomState state, NoiseGeneratorSettings settings,
+                                                HydroField field, LandformDensity.World world, boolean knownOnly) {
+        return new NoiseBiomeResolver() {
+            private dev.freshgenerator.landform.IslandBiomes islands;
+            private dev.freshgenerator.hydrology.CoastBiomes coast;
+            private NoiseBiomeResolver original;
+            @Override public Holder<Biome> getNoiseBiome(int qx, int qy, int qz) {
+                if (original == null) {
+                    original = source.createCachingResolver(state);
+                    islands = dev.freshgenerator.landform.IslandBiomes.of(state, world, source, settings);
+                    coast = dev.freshgenerator.hydrology.CoastBiomes.of(state, settings, source, field, knownOnly);
+                }
+                int x = (qx << 2) + 2, z = (qz << 2) + 2;
+                return dev.freshgenerator.hydrology.HydroBiomes.landAbove(original, qx, qy, qz, field.model().terrain().at(x, z), world.seaFree(x, z), islands, coast);
+            }
+        };
     }
 
     /** The resolver of the structure checks of the current world (Structure.GenerationContext, StructureCaveBiomeMixin):
@@ -171,7 +210,7 @@ public final class CaveBiomes {
      * ancient city stands where this layer puts deep dark, trial chambers keep out of it. The land is read as the chunks
      * store it under their rivers: the islands and the coasts that follow the real coast (a pond the coasts give the land
      * biome round it was an ocean here, and the deep dark under it was missing from the checks: code review 01.12). */
-    public static BiomeResolver structureResolver(BiomeResolver original, net.minecraft.world.level.chunk.ChunkGenerator generator,
+    public static NoiseBiomeResolver structureResolver(NoiseBiomeResolver original, net.minecraft.world.level.chunk.ChunkGenerator generator,
                                                   BiomeSource source, RandomState state) {
         if (!(generator instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noise)) return null;
         NoiseGeneratorSettings settings = noise.generatorSettings().value();
@@ -181,20 +220,7 @@ public final class CaveBiomes {
         // Only the deep starts ask the layer (ancient cities, trial chambers, mineshafts): a surface structure reads the
         // surface, where the layer keeps the source's biome anyway, and every column it reads cost a model of the ground
         // (the structure starts of a mountain took 8 ms a chunk more, bench 30.11).
-        BiomeResolver land = new BiomeResolver() {
-            private dev.freshgenerator.landform.IslandBiomes islands;
-            private dev.freshgenerator.hydrology.CoastBiomes coast;
-            private boolean made;
-            @Override public Holder<Biome> getNoiseBiome(int qx, int qy, int qz) {
-                if (!made) {
-                    made = true;
-                    islands = dev.freshgenerator.landform.IslandBiomes.of(state, caves.landforms, source, settings);
-                    coast = dev.freshgenerator.hydrology.CoastBiomes.of(state, settings, source, field);
-                }
-                int x = (qx << 2) + 2, z = (qz << 2) + 2;
-                return dev.freshgenerator.hydrology.HydroBiomes.landAbove(original, qx, qy, qz, caves.terrain.at(x, z), caves.landforms.seaFree(x, z), islands, coast);
-            }
-        };
+        NoiseBiomeResolver land = caves.iceSurface;
         // Surface starts read the source with the warm forest band (landform.WarmForestBand: a pure function of the climate
         // point, cheap): jungle temples stood in its oak forest and old-growth birch camps in its forest (subagent audit of
         // 2a4fb38a, seed 42 X-1499 Z5671). The other land layers stay off this path (LandBiomeRules: 8 ms a chunk).
@@ -216,11 +242,13 @@ public final class CaveBiomes {
             int x = (qx << 2) + 2, z = (qz << 2) + 2;
             if (snow != null && (sf & SourceHolders.SF_SNOWY) != 0) {
                 double ground = caves.terrain.at(x, z);
-                String to = dev.freshgenerator.core.LandBiomeRules.snowLine(holders.id(b), ground, snow.cold(x, (int) Math.floor(ground) + 1, z));
+                double st = snow.temperature(x, z);
+                String to = dev.freshgenerator.core.LandBiomeRules.snowLine(holders.id(b), ground,
+                        dev.freshgenerator.core.SnowLine.cold(st, x, (int) Math.floor(ground) + 1, z), st);
                 Holder<Biome> h = to == null ? null : holders.byId.get(to);
                 return h == null ? b : h;
             }
-            return (sf & SourceHolders.SF_WARM_BAND) != 0 ? band.apply(b, climate.sample(qx, qy, qz), x, z) : b;
+            return (sf & SourceHolders.SF_WARM_BAND) != 0 ? band.apply(multi, b, climate.sample(qx, qy, qz), x, z) : b;
         };
     }
     /** Height below which the structure checks ask the cave layer. */
@@ -228,14 +256,15 @@ public final class CaveBiomes {
 
     /** Whether a biome predicate accepts one of the cave biomes this layer places (a search for them must ask it). */
     public boolean places(java.util.function.Predicate<Holder<Biome>> wanted) {
-        for (Holder<Biome> h : java.util.Arrays.asList(lush, dripstone, deepDark, sulfur, ice, tubes, magma)) if (h != null && wanted.test(h)) return true;
+        for (Holder<Biome> h : java.util.Arrays.asList(lush, dripstone, deepDark, sulfur, upperIce, deepIce, tubes, magma)) if (h != null && wanted.test(h)) return true;
         return false;
     }
 
     /** Whether a biome is one of the cave biomes this layer decides. */
     public boolean isCave(Holder<Biome> b) {
-        return b == lush || b == dripstone || b == deepDark || b == sulfur || b == ice || b == tubes || b == magma
-                || b.is(Biomes.LUSH_CAVES) || b.is(Biomes.DRIPSTONE_CAVES) || b.is(Biomes.DEEP_DARK) || b.is(SULFUR_CAVES);
+        return b == lush || b == dripstone || b == deepDark || b == sulfur || b == upperIce || b == deepIce || b == tubes || b == magma
+                || b.is(Biomes.LUSH_CAVES) || b.is(Biomes.DRIPSTONE_CAVES) || b.is(Biomes.DEEP_DARK) || b.is(SULFUR_CAVES)
+                || b.is(ICE_CAVES) || b.is(UPPER_ICE_CAVES);
     }
 
     // ---- per-column state ---------------------------------------------------------------------------------------------
@@ -243,7 +272,8 @@ public final class CaveBiomes {
      * innermost): one column per call - the 16 quart columns of a chunk are kept, not the last one. */
     private static final class Col {
         int qx = Integer.MIN_VALUE, qz = Integer.MIN_VALUE;
-        double base, ground, open, hot, geo, quiet, lushTop, lushScore, iceScore, iceDepth, deepTop, sulfurTop, karst;
+        double base, ground, open, hot, geo, quiet, lushTop, lushScore, deepTop, sulfurTop, karst;
+        UnderLayers.IceBand ice;
         boolean marine, frozen, karstOk, karstCold;
         double[] tube;
         Dolines.Doline doline;
@@ -267,13 +297,13 @@ public final class CaveBiomes {
 
     /** The biome of quart cell (qx, qy, qz): the given one (the source's, with the river and coast layers) or the cave
      * biome of the place. original reads the source (for the biome of the land above). */
-    public Holder<Biome> on(Holder<Biome> base, BiomeResolver original, int qx, int qy, int qz) {
+    public Holder<Biome> on(Holder<Biome> base, NoiseBiomeResolver original, int qx, int qy, int qz) {
         return on(base, original, original, qx, qy, qz);
     }
     /** The same, with the biome of the land above read from layered - the stored biomes without the cave layer (volcanic
      * islands, coasts). From the raw source a cave cell the layer gave up under a volcanic island took the ocean biome of
      * the source, inside the island's rock (code review 30.11). */
-    public Holder<Biome> on(Holder<Biome> base, BiomeResolver original, BiomeResolver layered, int qx, int qy, int qz) {
+    public Holder<Biome> on(Holder<Biome> base, NoiseBiomeResolver original, NoiseBiomeResolver layered, int qx, int qy, int qz) {
         int x = (qx << 2) + 2, y = (qy << 2) + 2, z = (qz << 2) + 2;
         // On the server thread a cell surely over the cave layer keeps its biome without the column being read: the carved
         // ground lies at most CARVED_OVER_BASE over the ground before the rivers (a levee), and no cave cell comes within
@@ -305,10 +335,11 @@ public final class CaveBiomes {
             Holder<Biome> b = biomeOf(h.kind);
             if (b != null) return b;
         }
-        // 3. Ice caves: shallow rock under frozen highlands and the frozen lands.
-        // Permafrost: the rock under frozen land stays below freezing tens of blocks down (the upper karst level and the
-        // chambers above ICE_FLOOR), not only in the shallow band that holds almost no cave.
-        if (ice != null && c.frozen && c.iceScore > 0.55 && (below < c.iceDepth + 5 * edge || y > ICE_FLOOR + 4 * edge)) return ice;
+        // A hall keeps its biome above. Outside halls both tiers follow the same seeded frost front.
+        if (c.ice.present() && y >= c.ice.bottom() - 4 * edge) {
+            if (y >= c.ice.split() + 4 * edge && upperIce != null) return upperIce;
+            if (deepIce != null) return deepIce;
+        }
         // 4. Lush caves: the lit floor and the twilight under a collapse doline, and the shallow rock under humid land.
         if (lush != null && c.doline != null && !c.frozen && y >= c.doline.coneY() - 4 && y <= c.doline.topY()
                 && c.doline.fromLight(x, z) < c.doline.coneR() * (1.5 + 0.2 * edge)) return lush;
@@ -345,32 +376,56 @@ public final class CaveBiomes {
      * shallow rock under humid land within HALL_REACH blocks of its box. */
     static final double HALL_MARGIN = 6, HALL_REACH = 72;
 
+    CaveHalls.Hall iceHall(int i, int j, java.util.function.Predicate<Holder<Biome>> wanted) {
+        CaveHalls.Hall h = halls == null ? null : halls.hall(i, j);
+        if (h == null || h.kind != CaveHalls.Kind.ICE && h.kind != CaveHalls.Kind.DEEP_ICE) return null;
+        Holder<Biome> biome = biomeOf(h.kind);
+        return biome != null && wanted.test(biome) ? h : null;
+    }
+
     /** The biome of a kind of hall (null where the source has none). */
     private Holder<Biome> biomeOf(CaveHalls.Kind kind) {
-        return switch (kind) { case GARDEN -> lush; case ICE -> ice; case DRIP -> dripstone; };
+        return switch (kind) { case GARDEN -> lush; case ICE -> upperIce; case DEEP_ICE -> deepIce; case DRIP -> dripstone; };
     }
-    /** Lowest height of the frozen rock under frozen land (above the main karst level and the upper chambers). */
-    static final int ICE_FLOOR = -30;
-
     /** Whether the cell column (qx, qz) may hold a cave biome the predicate wants at all, from one field per biome, before
      * the column is read (span): a search reads every column out to 6.4 km, and reading them all doubled a failed search
      * (10 to 20 s, 30.11). The hot bottom and the deep dark are everywhere or common; the others need a lava field, a
      * volcano, the karst, or a cold or a living surface (from the source: generous). */
-    public boolean may(BiomeResolver original, int qx, int qz, java.util.function.Predicate<Holder<Biome>> wanted) {
+    public boolean may(NoiseBiomeResolver original, int qx, int qz, java.util.function.Predicate<Holder<Biome>> wanted) {
         if (magma != null && wanted.test(magma) || deepDark != null && wanted.test(deepDark)) return true;
         int x = (qx << 2) + 2, z = (qz << 2) + 2;
+        boolean upperIceWanted = upperIce != null && wanted.test(upperIce);
+        boolean deepIceWanted = deepIce != null && wanted.test(deepIce);
         // The halls only for a search of their biomes (a search for lava tubes or sulfur caves read a hall for every column).
-        if (halls != null && (lush != null && wanted.test(lush) || ice != null && wanted.test(ice) || dripstone != null && wanted.test(dripstone))) {
-            for (CaveHalls.Hall hall : halls.all(x, z, HALL_REACH)) { Holder<Biome> b = biomeOf(hall.kind); if (b != null && wanted.test(b)) return true; }
+        if (halls != null && (lush != null && wanted.test(lush) || upperIceWanted || deepIceWanted || dripstone != null && wanted.test(dripstone))) {
+            boolean garden = lush != null && wanted.test(lush);
+            for (CaveHalls.Hall hall : halls.all(x, z, garden ? HALL_REACH : HALL_MARGIN + 4)) {
+                Holder<Biome> b = biomeOf(hall.kind);
+                // The lush fringe extends past a garden dome. Ice is confined to its lobes and the climate band.
+                if (b != null && wanted.test(b) && (hall.kind == CaveHalls.Kind.GARDEN
+                        || hall.near(x, hall.floor0, z, HALL_MARGIN + 4))) return true;
+            }
         }
         if (tubes != null && wanted.test(tubes) && landforms.tubesPossible(x, z)) return true;
         if (sulfur != null && wanted.test(sulfur) && layers.sulfurTop(landforms, x, z, 0) > Double.NEGATIVE_INFINITY) return true;
         if (dripstone != null && wanted.test(dripstone) && layers.karst(x, z) > UnderLayers.KARST - 0.05) return true;
-        boolean iceWanted = ice != null && wanted.test(ice), lushWanted = lush != null && wanted.test(lush);
-        if (!iceWanted && !lushWanted) return false;
-        Holder<Biome> s = original.getNoiseBiome(qx, QuartPos.fromBlock(Math.min((int) Math.floor(terrain.at(x, z)) + 2, SURFACE_TOP)), qz);
-        float t = s.value().getBaseTemperature();
-        if (iceWanted && t <= 0.0f) return true;
+        boolean lushWanted = lush != null && wanted.test(lush);
+        if (!upperIceWanted && !deepIceWanted && !lushWanted) return false;
+        if (upperIceWanted || deepIceWanted) {
+            double base = terrain.at(x, z);
+            if (base >= 58) {
+                int qy = QuartPos.fromBlock(Math.min((int) Math.floor(base) + 2, SURFACE_TOP));
+                // Most probes are over warm inland rock. Classify their native surface first; only the few
+                // plausible cold columns need the full land and frost resolvers in span(). Ocean/river cells
+                // can become cold land after the island/coast rules and retain an exact check here.
+                var raw = original.getNoiseBiome(qx, qy, qz);
+                float rawT = raw.value().getBaseTemperature();
+                if (raw.is(BiomeTags.IS_OCEAN) || raw.is(BiomeTags.IS_RIVER) || (base >= 116 && rawT < 0.35f))
+                    raw = iceSurface.getNoiseBiome(qx, qy, qz);
+                float t = raw.value().getBaseTemperature();
+                if (t < ARCTIC_T && layers.iceScore(x, z, t, true) > 0.55) return true;
+            }
+        }
         return lushWanted && rooms != null && rooms.near(x, z) != null;
     }
 
@@ -378,13 +433,18 @@ public final class CaveBiomes {
      * wants, or null where it can hold none - a quick test of the column's fields before its cells are read, generous by
      * the ragged edges (the edge field stays within about 0.7). layered: the biome of the land above as the chunks read
      * it (the same resolver as for its cells: the columns are cached). */
-    public int[] span(BiomeResolver layered, int qx, int qz, java.util.function.Predicate<Holder<Biome>> wanted) {
+    public int[] span(NoiseBiomeResolver layered, int qx, int qz, java.util.function.Predicate<Holder<Biome>> wanted) {
         Col c = col(layered, qx, qz);
         double lo = Double.POSITIVE_INFINITY, hi = Double.NEGATIVE_INFINITY, top = c.open - SHALLOW, bottom = -4096;
         if (tubes != null && wanted.test(tubes) && c.tube != null) { lo = Math.min(lo, c.tube[0] - 5); hi = Math.max(hi, Math.min(c.tube[1] + 4, c.open - TUBE_SHALLOW)); }
         if (magma != null && wanted.test(magma)) { lo = bottom; hi = Math.max(hi, Math.min(top, c.hot + 3)); }
         if (sulfur != null && wanted.test(sulfur) && c.sulfurTop > Double.NEGATIVE_INFINITY) { lo = bottom; hi = Math.max(hi, Math.min(Math.min(top, c.ground - 18), c.sulfurTop + 3)); }
-        if (ice != null && wanted.test(ice) && c.frozen && c.iceScore > 0.55) { lo = Math.min(lo, Math.min(ICE_FLOOR - 3, c.ground - c.iceDepth - 4)); hi = Math.max(hi, top); }
+        if (c.ice.present() && upperIce != null && wanted.test(upperIce)) {
+            lo = Math.min(lo, c.ice.split() - 8); hi = Math.max(hi, top);
+        }
+        if (c.ice.present() && deepIce != null && wanted.test(deepIce)) {
+            lo = Math.min(lo, c.ice.bottom() - 6); hi = Math.max(hi, Math.min(top, c.ice.split() + 8));
+        }
         if (lush != null && wanted.test(lush)) {
             if (c.doline != null && !c.frozen) { lo = Math.min(lo, c.doline.coneY() - 4); hi = Math.max(hi, c.doline.topY()); }
             if (c.garden && !c.frozen && !c.marine && c.lushScore > 0.6) {
@@ -403,7 +463,10 @@ public final class CaveBiomes {
         for (int k = 0; k < c.hallCount; k++) {
             CaveHalls.Hall h = c.halls[k];
             Holder<Biome> b = biomeOf(h.kind);
-            if (b != null && wanted.test(b)) { lo = Math.min(lo, h.floor0 - 4 - HALL_MARGIN - 3); hi = Math.max(hi, Math.min(top, h.top + HALL_MARGIN + 3)); }
+            if (b != null && wanted.test(b) && h.near((qx << 2) + 2, h.floor0, (qz << 2) + 2, HALL_MARGIN + 4)) {
+                lo = Math.min(lo, h.floor0 - 4 - HALL_MARGIN - 3);
+                hi = Math.max(hi, Math.min(top, h.top + HALL_MARGIN + 3));
+            }
         }
         return lo <= hi ? new int[]{(int) Math.floor(lo), (int) Math.ceil(hi)} : null;
     }
@@ -419,7 +482,7 @@ public final class CaveBiomes {
         return terrain.at(x, z);
     }
 
-    private Col col(BiomeResolver original, int qx, int qz) {
+    private Col col(NoiseBiomeResolver original, int qx, int qz) {
         int slot = (qx & 3) | (qz & 3) << 2;
         Col c = cols[slot];
         if (c != null && c.qx == qx && c.qz == qz) return c;
@@ -436,7 +499,8 @@ public final class CaveBiomes {
         // The biome of the land above at the height before the rivers (a deep valley reads the climate of its rim).
         // Held below the world top: a chunk's resolver reads its climate buffer without a bounds check (HydroBiomes.wrap),
         // and a cell above the top read the neighbouring column or ran past the buffer (code review 30.11).
-        c.surface = original.getNoiseBiome(qx, QuartPos.fromBlock(Math.min((int) Math.floor(c.base) + 2, SURFACE_TOP)), qz);
+        int qSurface = QuartPos.fromBlock(Math.min((int) Math.floor(c.base) + 2, SURFACE_TOP));
+        c.surface = original.getNoiseBiome(qx, qSurface, qz);
         c.marine = c.surface.is(BiomeTags.IS_OCEAN) || c.base < 58;
         float t = c.surface.value().getBaseTemperature();
         // The arctic of the drainage model (its karst holds no river: CaveDecor) - snowy plains and ice spikes have the
@@ -444,19 +508,23 @@ public final class CaveBiomes {
         // Classified at the column from the inputs of the model (CaveHallDensity.Model.setting), in every mode: read from the
         // model only where its tile was built, the biome the structure checks saw depended on the order of generation, and
         // an ancient city started or not (code review 01.12). Only under land cold enough for it (ARCTIC_T).
-        boolean arctic = t < ARCTIC_T && (halls != null ? halls.setting(x, z) == HydroClimate.Setting.ARCTIC : t <= 0.0f);
-        c.frozen = !c.marine && (arctic || t <= -0.05f && c.base >= 92 || t <= -0.45f);
-        c.karstCold = c.frozen || arctic || t < 0.15f;
-        if (c.frozen) {
-            double cold = Math.max(UnderLayers.smooth(0.0, -0.7, t), arctic ? 0.35 : 0);
-            c.iceScore = cold + 0.45 * layers.iceNoise.fractal(x, z, 320, 2);
-            c.iceDepth = c.iceScore > 0.55 ? 34 + 10 * layers.iceNoise.fractal(z, x, 160, 2) : 0;
-        } else {
-            c.iceScore = 0;
-            c.iceDepth = 0;
-        }
+        boolean arctic = UnderLayers.arctic(x, z, t, halls);
+        c.frozen = UnderLayers.frozen(c.base, t, arctic, c.marine);
+        c.karstCold = c.frozen || arctic || t < ARCTIC_T;
         c.geo = layers.geothermal(landforms, x, z);
         c.hot = layers.hotTop(x, z, c.geo);
+        // In >95% of columns layered IS already the pre-incision land biome (no river, no valley cut, or warm land).
+        // Only fall back to iceSurface when a river or incised valley could mask a cold land biome above it.
+        var frostSurface = c.surface;
+        if (original != iceSurface && c.base >= 58
+                && (c.surface.is(BiomeTags.IS_RIVER) || c.base - c.ground >= 1.5 && t < 0.45f)) {
+            frostSurface = iceSurface.getNoiseBiome(qx, qSurface, qz);
+        }
+        float frostT = frostSurface.value().getBaseTemperature();
+        boolean frostArctic = frostT == t ? arctic : UnderLayers.arctic(x, z, frostT, halls);
+        boolean frozen = UnderLayers.frozen(c.base, frostT, frostArctic, c.base < 58 || frostSurface.is(BiomeTags.IS_OCEAN));
+        c.ice = frozen ? layers.iceBand(x, z, c.base, layers.iceScore(x, z, frostT, frostArctic), c.hot, c.geo)
+                : UnderLayers.IceBand.NONE;
         c.sulfurTop = layers.sulfurTop(landforms, x, z, c.hot);
         c.quiet = layers.quiet(x, z, c.geo, c.marine);
         c.deepTop = c.quiet > 0.3 ? layers.deepTop(x, z) : UnderLayers.DEEP_TOP;

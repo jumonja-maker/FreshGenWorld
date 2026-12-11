@@ -75,7 +75,7 @@ public final class Geology {
             mean += h; hi = Math.max(hi, h); lo = Math.min(lo, h);
         }
         mean /= AROUND.length;
-        Holder<Biome> b = level.getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock((int) mean + 1), QuartPos.fromBlock(z));
+        Holder<Biome> b = level.getBiome(x, (int) mean + 1, z);
         return weights(mean, hi - lo, b, volcanic(landforms, x, z), craton.weight(x, z));
     }
 

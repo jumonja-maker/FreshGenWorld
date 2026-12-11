@@ -71,7 +71,7 @@ public final class BiomeEcologyAudit implements ModInitializer {
         var state=level.getChunkSource().randomState();var registry=server.registryAccess().lookupOrThrow(Registries.DENSITY_FUNCTION);
         for(String name:List.of("coherent/height","temperature","vegetation","landscape/mountain","landscape/giant"))
             fields.put(name,state.getSampler(registry.getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse(P+name))).value()));
-        biomes=level.getBiomeManager().withDifferentSource(generator.getBiomeSource().createCachingResolver(state));
+        biomes=new BiomeManager(generator.getBiomeSource().createCachingResolver(state), BiomeManager.obfuscateSeed(level.getSeed()));
         Path sitesPath=Path.of(Objects.requireNonNull(System.getenv("FG_BIOME_ECOLOGY_SITES")));
         List<Site> sites;Map<String,Object> scout=new LinkedHashMap<>();
         if(Files.exists(sitesPath)&&"true".equals(System.getenv("FG_ECOLOGY_SKIP_SCOUT"))){

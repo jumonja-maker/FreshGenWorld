@@ -23,7 +23,7 @@ public final class GeneratePack {
             generatedHashes.put(file.getKey(), HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
         }
         JsonObject manifest = new JsonObject();
-        manifest.addProperty("minecraft", "26.3");
+        manifest.addProperty("minecraft", "26.4");
         manifest.addProperty("format", 2);
         manifest.addProperty("generated_entries", files.size());
         manifest.add("selectable_world_presets", gson.toJsonTree(List.of("minecraft:normal")));

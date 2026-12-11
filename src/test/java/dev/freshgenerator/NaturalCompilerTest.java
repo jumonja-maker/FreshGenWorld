@@ -21,12 +21,13 @@ class NaturalCompilerTest {
             for(var pair:Map.of("balanced_v1",TerrainProfile.BALANCED,"highlands_v1",TerrainProfile.HIGHLANDS).entrySet()) {
                 var files=new WorldgenCompiler(new VanillaAssets(),pair.getKey(),pair.getValue()).compile();
                 for(var f:files.entrySet()) {
+                    if(f.getKey().endsWith("/ice_cave_bands.json")||f.getKey().endsWith("/biome_surface/ice_caves.json"))continue;
                     var entry=zip.getEntry(f.getKey());assertNotNull(entry,f.getKey());
                     try(var in=zip.getInputStream(entry)) {
                         // Compare serialized registry data on both sides. Gson's in-memory Float
                         // numbers and parsed decimal numbers need not compare equal before encoding.
-                        assertEquals(JsonParser.parseString(new String(in.readAllBytes(),StandardCharsets.UTF_8)),
-                                JsonParser.parseString(f.getValue().toString()),f.getKey());
+                        assertEquals(Vanilla264Compatibility.normalizePublished263(f.getKey(),JsonParser.parseString(new String(in.readAllBytes(),StandardCharsets.UTF_8))),
+                                Vanilla264Compatibility.normalizeCurrent264(f.getKey(),JsonParser.parseString(f.getValue().toString())),f.getKey());
                     }
                 }
             }

@@ -2,8 +2,6 @@ package dev.freshgenerator.core;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /** Tower karst (user request 04.12): fenglin and fengcong - the limestone towers of Guilin, Yangshuo and Ha Long Bay.
  * In the humid tropics the rain dissolves a thick limestone faster than anywhere: the plain between the joints is lowered
@@ -45,11 +43,7 @@ public final class TowerKarst {
 
     private final long seed;
     private final GradientNoise cluster, rough;
-    private final ConcurrentHashMap<Long, Object> cells = new ConcurrentHashMap<>();
-    private static final Object NONE = new Object();
-    private record Slot(int ci, int cj, Province p) { }
-    private static final int SLOT_BITS = 6, SLOT_MASK = (1 << SLOT_BITS) - 1;
-    private final AtomicReferenceArray<Slot> table = new AtomicReferenceArray<>(1 << (2 * SLOT_BITS));
+    private final CellMemo<Province> memo = new CellMemo<>();
 
     public TowerKarst(long seed) {
         this.seed = seed ^ 0x746f776572L;
@@ -58,20 +52,7 @@ public final class TowerKarst {
     }
 
     public Province province(int ci, int cj, CoastForms.Inputs in) {
-        int idx = (ci & SLOT_MASK) << SLOT_BITS | (cj & SLOT_MASK);
-        Slot s = table.getAcquire(idx);
-        if (s != null && s.ci == ci && s.cj == cj) return s.p;
-        long key = (long) ci << 32 ^ (cj & 0xffffffffL);
-        Object o = cells.get(key);
-        if (o == null) {
-            Province f = build(ci, cj, in);
-            o = f == null ? NONE : f;
-            cells.putIfAbsent(key, o);
-            if (cells.size() > 4096) cells.clear();
-        }
-        Province p = o == NONE ? null : (Province) o;
-        table.setRelease(idx, new Slot(ci, cj, p));
-        return p;
+        return memo.get(ci, cj, (i, j) -> build(i, j, in));
     }
 
     /** Weight of the province climate at a point (0 none, 1 full): hot, humid and karst. */

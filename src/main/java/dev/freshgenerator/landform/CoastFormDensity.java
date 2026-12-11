@@ -39,13 +39,17 @@ public record CoastFormDensity(DensityFunction height, DensityFunction shore, De
             Map<List<DensityFunction>, CoastForms> byInputs = MODELS.computeIfAbsent(context, c -> new HashMap<>());
             model = byInputs.get(key);
             if (model == null) {
-                DensitySampler s = shore.compileSampler(context), t = zone.compileSampler(context), m = moisture.compileSampler(context);
+                var s = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(shore.compileSampler(context));
+                var t = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(zone.compileSampler(context));
+                var m = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(moisture.compileSampler(context));
+                var hf = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(h);
+                var sea = new CoastForms.OpenSea(hf::sample);
                 model = new CoastForms(context.createRandom(ID).nextLong(), new CoastForms.Inputs() {
-                    // A caching context per call: the inputs are read rarely (sites of a cell, once), no thread-local.
-                    @Override public double shore(int x, int z) { return s.sampleValue(SamplerContext.builder().enableCaches().build(), x, 0, z); }
-                    @Override public double zone(int x, int z) { return t.sampleValue(SamplerContext.builder().enableCaches().build(), x, 0, z); }
-                    @Override public double ground(int x, int z) { return h.sampleValue(SamplerContext.builder().enableCaches().build(), x, 0, z); }
-                    @Override public double moisture(int x, int z) { return m.sampleValue(SamplerContext.builder().enableCaches().build(), x, 0, z); }
+                    @Override public double shore(int x, int z) { return s.sample(x, z); }
+                    @Override public double zone(int x, int z) { return t.sample(x, z); }
+                    @Override public double ground(int x, int z) { return hf.sample(x, z); }
+                    @Override public boolean openSea(int x, int z) { return sea.open(x, z); }
+                    @Override public double moisture(int x, int z) { return m.sample(x, z); }
                     @Override public double karst(int x, int z) { return world == null ? -1 : world.model.karst(x, z); }
                 });
                 byInputs.put(key, model);

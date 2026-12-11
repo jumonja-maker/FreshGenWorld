@@ -67,7 +67,9 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
                 // The landform model behind the ground (rifts and active lava craters are sinks of the network).
                 Inputs inputs = new Inputs(ground, continents.compileSampler(context), temperature.compileSampler(context),
                         moisture.compileSampler(context), erosion.compileSampler(context), dev.freshgenerator.landform.LandformDensity.worldOf(ground));
-                field = new HydroField(new HydroModel(inputs, seed));
+                HydroModel model = new HydroModel(inputs, seed);
+                inputs.bindSea(SeaReach.forTerrain(model.terrain()));
+                field = new HydroField(model);
                 byInputs.put(key, field);
                 if (byInputs.size() > 1) LOG.warn("FreshGenerator hydrology: {} drainage models in one world (different inputs)", byInputs.size());
             }
@@ -97,17 +99,26 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
     @Override public int domainAxes() { return AXIS_X | AXIS_Z; }
     @Override public MapCodec<HydrologyDensity> codec() { return CODEC; }
 
-    /** Seed-bound native samplers as model inputs; one caching context per thread and per world. A static context
-     * was shared by every world of the JVM, while 26.3 numbers cache slots anew for each RandomState and does not
-     * check which node filled a slot: the second world could read the first one's height (audit 24.11 T-4). */
+    /** Seed-bound native samplers compiled to flat 2D bytecode evaluators (no per-call context lookup or virtual DAG walk). */
     private static final class Inputs implements HydroInputs {
-        private final DensitySampler height, continents, temperature, moisture, erosion;
+        private final Flat2DSamplerCompiler.Float2D height, continents, temperature, moisture, erosion;
         private final dev.freshgenerator.landform.LandformDensity.World landforms;
-        private final ThreadLocal<SamplerContext> context = ThreadLocal.withInitial(() -> SamplerContext.builder().enableCaches().build());
+        private volatile SeaReach sea;
         Inputs(DensitySampler height, DensitySampler continents, DensitySampler temperature, DensitySampler moisture, DensitySampler erosion,
                dev.freshgenerator.landform.LandformDensity.World landforms) {
-            this.height = height; this.continents = continents; this.temperature = temperature; this.moisture = moisture; this.erosion = erosion;
+            this.height = Flat2DSamplerCompiler.compileEmptyContext(height);
+            this.continents = Flat2DSamplerCompiler.compileEmptyContext(continents);
+            this.temperature = Flat2DSamplerCompiler.compileEmptyContext(temperature);
+            this.moisture = Flat2DSamplerCompiler.compileEmptyContext(moisture);
+            this.erosion = Flat2DSamplerCompiler.compileEmptyContext(erosion);
             this.landforms = landforms;
+        }
+        void bindSea(SeaReach sea) { this.sea = sea; }
+        @Override public boolean seaNear(int x, int z) {
+            SeaReach s = this.sea;
+            if (s == null) return true;
+            int sx = dev.freshgenerator.core.LandBiomeRules.seaX(x, z), sz = dev.freshgenerator.core.LandBiomeRules.seaZ(x, z);
+            return s.reach(sx, sz) == SeaReach.SEA;
         }
         @Override public boolean sink(int x, int z) { return landforms != null && landforms.sink(x, z); }
         @Override public double sinkInside(int x, int z) { return landforms == null ? Double.POSITIVE_INFINITY : landforms.sinkInside(x, z); }
@@ -125,40 +136,51 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
             var f = landforms == null ? null : landforms.coastForms();
             return f == null ? 0 : f.towerRise(x, z);
         }
-        public double height(int x, int z) { return height.sampleValue(context.get(), x, 0, z); }
-        public double continents(int x, int z) { return continents.sampleValue(context.get(), x, 0, z); }
-        public double temperature(int x, int z) { return temperature.sampleValue(context.get(), x, 0, z); }
-        public double moisture(int x, int z) { return moisture.sampleValue(context.get(), x, 0, z); }
-        public double erosion(int x, int z) { return erosion.sampleValue(context.get(), x, 0, z); }
+        public double height(int x, int z) { return height.sample(x, z); }
+        public double continents(int x, int z) { return continents.sample(x, z); }
+        public double temperature(int x, int z) { return temperature.sample(x, z); }
+        public double moisture(int x, int z) { return moisture.sample(x, z); }
+        public double erosion(int x, int z) { return erosion.sample(x, z); }
     }
 
-    /** The thread whose reads of the density of the world build no drainage model, or null: the search of a cave biome
-     * on the server thread (CaveSpot) samples the density of the world, which reads the carved ground through this node -
-     * every probe in unexplored land built tiles of the model there, at any distance (code review 01.12). On that thread a
-     * column the model has not built (HydroBiomes.readable) reads the ground before the rivers, and its dry banks as away
-     * from water (the place found is checked against the blocks of the world, CaveSpot.refine). One such thread at a time (the biome search runs on the server thread);
-     * another thread never finds itself here and reads the model as before. */
-    private static volatile Thread builtOnly;
-    /** The column last asked on the builtOnly thread and whether it was readable (read and written by that thread only). */
-    private static HydroField memoField;
-    private static int memoX, memoZ;
-    private static boolean memoReadable;
+    /** Per-thread built-only guard (CaveSpot / biome searches): reads on a guarded thread do not build drainage tiles.
+     * Counted globally via AtomicInteger so unguarded chunk-generation threads pay a single fast zero-check instead of a
+     * ThreadLocal lookup, and concurrent searches on distinct threads never clobber each other's state. */
+    private static final class BuiltOnlyState {
+        HydroField memoField;
+        int memoX, memoZ;
+        boolean memoReadable;
+    }
+    private static final java.util.concurrent.atomic.AtomicInteger BUILT_ONLY_ACTIVE = new java.util.concurrent.atomic.AtomicInteger();
+    private static final ThreadLocal<BuiltOnlyState> BUILT_ONLY = new ThreadLocal<>();
 
     /** Makes the reads of the calling thread build no drainage model (on) or ends that (off); returns whether it was on. */
     public static boolean readBuiltOnly(boolean on) {
-        Thread self = Thread.currentThread();
-        boolean was = builtOnly == self;
-        if (on) { builtOnly = self; memoField = null; }
-        else if (was) { builtOnly = null; memoField = null; }
+        BuiltOnlyState cur = BUILT_ONLY.get();
+        boolean was = cur != null;
+        if (on) {
+            if (!was) {
+                BUILT_ONLY.set(new BuiltOnlyState());
+                BUILT_ONLY_ACTIVE.incrementAndGet();
+            } else {
+                cur.memoField = null;
+            }
+        } else if (was) {
+            BUILT_ONLY.remove();
+            BUILT_ONLY_ACTIVE.decrementAndGet();
+        }
         return was;
     }
-    /** Whether the column may be read from the model on the builtOnly thread. */
-    private static boolean readable(HydroField field, int x, int z) {
-        if (field != memoField || x != memoX || z != memoZ) {
-            memoField = field; memoX = x; memoZ = z;
-            memoReadable = HydroBiomes.readable(field, x, z);
+    /** Whether the calling thread is in built-only mode and the column is NOT readable from the model. */
+    private static boolean skipUnbuilt(HydroField field, int x, int z) {
+        if (BUILT_ONLY_ACTIVE.get() == 0) return false;
+        BuiltOnlyState st = BUILT_ONLY.get();
+        if (st == null) return false;
+        if (field != st.memoField || x != st.memoX || z != st.memoZ) {
+            st.memoField = field; st.memoX = x; st.memoZ = z;
+            st.memoReadable = HydroBiomes.readable(field, x, z);
         }
-        return memoReadable;
+        return !st.memoReadable;
     }
 
     public static final class Sampler implements DensitySampler {
@@ -172,7 +194,7 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
         public HydroField field() { return field; }
         /** The value of the column read from the field's memo (one thread-local lookup, no copy of the column). */
         private float value(int x, int z) {
-            if (builtOnly == Thread.currentThread() && !readable(field, x, z)) {
+            if (skipUnbuilt(field, x, z)) {
                 if (!dry) return (float) field.model().terrain().at(x, z);
                 // Away from water, as most land lies (the place found is checked against the blocks of the world): with the
                 // mouths shut the search missed the places in the entrances of the karst (lush caves under high ground).
@@ -194,19 +216,37 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
     }
 
     private static final Map<RandomState, HydroField> BOUND = new WeakHashMap<>();
-    private static final HydroField NONE_FIELD = null;
+    private record LastField(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<HydroField> field, boolean none) { }
+    private static volatile LastField lastField;
+    public static void clearLast() { lastField = null; }
 
     /** The field already bound to a RandomState by a chunk of its world (null if none yet or none at all). */
     public static HydroField boundField(RandomState state) {
+        LastField l = lastField;
+        if (l != null && l.state.get() == state) {
+            if (l.none) return null;
+            HydroField f = l.field.get();
+            if (f != null) return f;
+        }
         synchronized (BOUND) { return BOUND.get(state); }
     }
 
     /** The hydrology field of a world's RandomState (null for worlds without it). */
     public static HydroField field(RandomState state, NoiseGeneratorSettings settings) {
-        synchronized (BOUND) {
-            if (BOUND.containsKey(state)) return BOUND.get(state);
+        LastField l = lastField;
+        if (l != null && l.state.get() == state) {
+            if (l.none) return null;
+            HydroField f = l.field.get();
+            if (f != null) return f;
         }
-        HydroField found = NONE_FIELD;
+        synchronized (BOUND) {
+            if (BOUND.containsKey(state)) {
+                HydroField f = BOUND.get(state);
+                lastField = new LastField(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(f), f == null);
+                return f;
+            }
+        }
+        HydroField found = null;
         for (var debug : settings.debugFunctions().functions()) {
             if (!debug.label().equals(LABEL)) continue;
             DensitySampler sampler = state.getSampler(debug.function());
@@ -224,6 +264,7 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
         if (found == null && settings.debugFunctions().functions().stream().anyMatch(d -> d.label().startsWith("FG ")))
             dev.freshgenerator.core.Diagnostics.warnOnce("hydro-label", "FreshGenerator: the world settings lack the debug function '" + LABEL + "'; the drainage network is off");
         synchronized (BOUND) { BOUND.put(state, found); }
+        lastField = new LastField(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(found), found == null);
         return found;
     }
 }

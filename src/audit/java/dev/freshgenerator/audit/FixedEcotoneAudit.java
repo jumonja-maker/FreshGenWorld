@@ -55,8 +55,8 @@ public final class FixedEcotoneAudit implements ModInitializer {
             JsonArray columns=new JsonArray();int exposed=0;
             for(int dx=0;dx<=32;dx++)for(int dz=0;dz<=32;dz++){
                 int x=x0+dx,z=z0+dz;float envelope=height.sampleValue(ctx,x,0,z);
-                int baseY=generator.getBaseHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state)-1;
-                int waterY=generator.getBaseHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,level,state)-1;
+                int baseY=generator.getFirstFreeHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state)-1;
+                int waterY=generator.getFirstFreeHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,level,state)-1;
                 int y=level.getHeight(Heightmap.Types.OCEAN_FLOOR,x,z)-1;
                 var pos=new BlockPos.MutableBlockPos(x,y,z);var block=level.getBlockState(pos);
                 while(y>level.getMinY()&&(!Heightmap.Types.OCEAN_FLOOR.isOpaque().test(block)||block.is(BlockTags.LOGS)||block.is(BlockTags.LEAVES)||DECOR.contains(block.getBlock()))){pos.setY(--y);block=level.getBlockState(pos);}

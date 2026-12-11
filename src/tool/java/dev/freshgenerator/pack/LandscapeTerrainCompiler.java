@@ -43,8 +43,11 @@ public final class LandscapeTerrainCompiler {
         put(out,"height_excess",cache(max(sub(L+"height_raw",264),0)));
         put(out,"height_limited",cache(max(-48,add(min(L+"height_raw",264),
                 mul(46,div(L+"height_excess",add(46,L+"height_excess")))))));
-        out.put(path(P+"coherent/height"),cache(object("type","minecraft:interpolated","cell_size_xz",4,
-                "cell_size_y",1,"input",L+"height_limited")));
+        out.put(path(P+"coherent/height"),cache(object("type","minecraft:upscale",
+                "x",object("cell_size",4,"mode","interpolate_linear"),
+                "y",object("cell_size",1,"mode","interpolate_linear"),
+                "z",object("cell_size",4,"mode","interpolate_linear"),
+                "input",L+"height_limited")));
         // SurfaceOnly's density, climate depth, forest oracle and preliminary surface
         // all refer to coherent/height; replace that single authority, not consumers.
         JsonObject settings=out.get(SETTINGS).deepCopy().getAsJsonObject();

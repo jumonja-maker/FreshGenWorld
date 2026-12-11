@@ -9,6 +9,10 @@ import dev.freshgenerator.core.hydro.HydroClimate;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.core.hydro.HydroModel;
 import dev.freshgenerator.landform.LandformDensity;
+import dev.freshgenerator.landform.CaveHallDensity;
+import net.minecraft.core.Holder;
+import net.minecraft.tags.BiomeTags;
+import net.minecraft.world.level.biome.Biome;
 
 /** The fields of the underground of the current world, shared by the cave biomes (CaveBiomes), the noise fill
  * (HydroAquifer: lava tubes, dolines, the tight deep dark, the dry karst) and the cave decoration (CaveDecor), so a
@@ -46,6 +50,7 @@ public final class UnderLayers {
         edgeNoise = new GradientNoise(s + 6); geoNoise = new GradientNoise(s + 7); tableNoise = new GradientNoise(s + 8);
     }
     private static volatile UnderLayers last;
+    public static void clearLast() { last = null; }
     /** The fields of the world with this seed and these landforms (their karst field). */
     public static UnderLayers of(long seed, LandformDensity.World landforms) {
         UnderLayers u = last;
@@ -133,6 +138,62 @@ public final class UnderLayers {
         double sea = HydroModel.SEA_LEVEL + 1;
         return terrain.at(x, z) < sea || terrain.at(x + 16, z) < sea || terrain.at(x - 16, z) < sea
                 || terrain.at(x, z + 16) < sea || terrain.at(x, z - 16) < sea;
+    }
+
+    /** Reference depths before drainage. READY/PURE searches and chunk generation share these curves. */
+    public record IceBand(double bottom, double split) {
+        public static final IceBand NONE = new IceBand(Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY);
+        public boolean present() { return Double.isFinite(bottom); }
+        public double oreBoost() { return present() ? (bottom <= -35 ? 0.25 : 0.15) : 0; }
+    }
+
+    static boolean arctic(int x, int z, float t, CaveHallDensity.Model halls) {
+        return t < CaveBiomes.ARCTIC_T && (halls == null ? t <= 0 : halls.setting(x, z) == HydroClimate.Setting.ARCTIC);
+    }
+
+    static boolean frozen(double base, float t, boolean arctic, boolean marine) {
+        return !marine && (arctic || t <= -0.05f && base >= 92 || t <= -0.45f);
+    }
+
+    public double iceScore(int x, int z, double temperature, boolean arctic) {
+        double cold = Math.max(smooth(0, -0.7, temperature), arctic ? 0.35 : 0);
+        return cold + 0.45 * iceNoise.fractal(x, z, 320, 2);
+    }
+
+    /** Surface is the biome of the land at base + 2; this calculation reads no drainage tiles. */
+    public IceBand iceBand(int x, int z, double base, Holder<Biome> surface, CaveHallDensity.Model halls,
+                           LandformDensity.World world) {
+        float t = surface.value().getBaseTemperature();
+        boolean arctic = arctic(x, z, t, halls);
+        if (!frozen(base, t, arctic, base < 58 || surface.is(BiomeTags.IS_OCEAN))) return IceBand.NONE;
+        double score = iceScore(x, z, t, arctic);
+        if (score <= 0.55) return IceBand.NONE;
+        double geo = geothermal(world, x, z);
+        return iceBand(x, z, base, score, hotTop(x, z, geo), geo);
+    }
+
+    /** The permafrost lens occupies roughly 60% of the underground column (tapering gently from ~52% at the cold
+     * fringe to ~69% in the deepest Arctic/mountain cores, where deep cathedrals and volcanic collapses sit), divided
+     * roughly 1:2 (~20% upper freshgenerator:ice_caves, ~40% deep minecraft:ice_caves). Geothermal rock pushes the
+     * frozen toe upward. Extra height in a high mountain peak thickens the alpine upper tier without distorting the
+     * deep gallery floor. */
+    public IceBand iceBand(int x, int z, double base, double iceScore, double hot, double geo) {
+        if (iceScore <= 0.55) return IceBand.NONE;
+        double top = base - CaveBiomes.SHALLOW;
+        double core = smooth(0.55, 1.05, iceScore);
+        // Underground crust below typical plain surface (Y 68 down to deep lava floor Y -104 = 172 blocks).
+        // Fringe cold: ~52% (Y -21); typical cold: ~61% (Y -37); deep cold core: ~70% (Y -53, with wave down to -61).
+        double coldFraction = 0.51 + 0.19 * core;
+        double rawBottom = 68.0 - coldFraction * 172.0
+                + 6.5 * iceNoise.fractal(z + 317, x - 193, 210, 2)
+                + 2.5 * iceNoise.fractal(x + 91, z - 611, 72, 1);
+        double bottom = Math.max(hot + 16 + 10 * geo, rawBottom);
+        if (top - bottom < 24) return IceBand.NONE;
+        double splitTop = Math.min(top, 76);
+        double wave = 7.5 * iceNoise.fractal(x - 509, z + 271, 136, 2)
+                + 2.5 * iceNoise.fractal(z - 173, x + 419, 54, 1);
+        double split = Math.clamp(splitTop - (splitTop - bottom) / 3.0 + wave, bottom + 14, top - 10);
+        return new IceBand(bottom, split);
     }
 
     /** Top of the hot bottom at (x, z), raised over geothermal ground. */

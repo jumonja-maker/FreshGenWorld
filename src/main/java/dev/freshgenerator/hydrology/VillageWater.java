@@ -73,11 +73,11 @@ public final class VillageWater {
             // place of the village (VillageSite.unfit, on the generation point).
             if (!wetHere && !(kinds[i] == BUILDING && house(box[i])
                     && dev.freshgenerator.village.VillageSite.steepHouse(ground::at, box[i].minX(), box[i].minZ(), box[i].maxX(), box[i].maxZ()))) continue;
-            if (kinds[i] == CENTRE) return StructureStart.INVALID_START;
+            if (kinds[i] == CENTRE) return null;
             drop[i] = true;
             wet++;
         }
-        if (wet * 3 > buildings) return StructureStart.INVALID_START;
+        if (wet * 3 > buildings) return null;
         // Piers: a group of streets mostly over water stays only as a causeway between two inhabited dry parts of the
         // village (a part with a house or the meeting point); every other wet group goes - leaf pruning alone left a
         // pier with two crossroads at its end, whose pieces held on to each other (seed 31337, X1140 Z-4818).
@@ -175,10 +175,10 @@ public final class VillageWater {
         if (pieces.isEmpty()) return start;
         HydroField.Column c = new HydroField.Column();
         if (!PARTIAL.contains(id)) {
-            for (StructurePiece p : pieces) if (overWater(p.getBoundingBox(), field, c)) return StructureStart.INVALID_START;
+            for (StructurePiece p : pieces) if (overWater(p.getBoundingBox(), field, c)) return null;
             return start;
         }
-        if (overWater(pieces.get(0).getBoundingBox(), field, c)) return StructureStart.INVALID_START;
+        if (overWater(pieces.get(0).getBoundingBox(), field, c)) return null;
         List<BoundingBox> dropped = new ArrayList<>();
         List<StructurePiece> kept = new ArrayList<>(pieces.size());
         kept.add(pieces.get(0));

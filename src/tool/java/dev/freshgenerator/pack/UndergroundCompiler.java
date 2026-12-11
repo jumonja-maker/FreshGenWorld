@@ -14,12 +14,14 @@ public final class UndergroundCompiler {
     public static final List<String> FEATURES = List.of("freshgenerator:geology_ores", "freshgenerator:cave_decor", "freshgenerator:surface_debris");
     public static final List<String> BIOMES = List.of("freshgenerator:ice_caves", "freshgenerator:lava_tubes", "freshgenerator:magma_caves");
     public static final String OVERWORLD_TAG = "data/minecraft/tags/worldgen/biome/is_overworld.json";
+    public static final String COLD_SPAWN_TAG = "data/minecraft/tags/worldgen/biome/spawns_cold_variants_underground.json";
     public static final Set<String> FILES;
     static {
         Set<String> f = new TreeSet<>();
         for (String id : FEATURES) { f.add(VanillaAssets.path("feature", id)); f.add(VanillaAssets.path("placed_feature", id)); }
         for (String id : BIOMES) f.add(VanillaAssets.path("biome", id));
         f.add(OVERWORLD_TAG);
+        f.add(COLD_SPAWN_TAG);
         FILES = Collections.unmodifiableSet(f);
     }
     private UndergroundCompiler() { }
@@ -39,23 +41,30 @@ public final class UndergroundCompiler {
         output.put(VanillaAssets.path("biome", "freshgenerator:ice_caves"), ice(dripstone.deepCopy()));
         output.put(VanillaAssets.path("biome", "freshgenerator:lava_tubes"), tubes(dripstone.deepCopy()));
         output.put(VanillaAssets.path("biome", "freshgenerator:magma_caves"), magma(dripstone.deepCopy()));
+        output.put(OVERWORLD_TAG, additions(BIOMES));
+        // Monster.checkColdVariantSpawnRules otherwise requires an open sky for both stray and frostbite.
+        output.put(COLD_SPAWN_TAG, additions(List.of("freshgenerator:ice_caves")));
+    }
+
+    private static JsonObject additions(List<String> biomes) {
         JsonObject tag = new JsonObject();
         tag.addProperty("replace", false);
         JsonArray values = new JsonArray();
-        for (String id : BIOMES) values.add(id);
+        for (String id : biomes) values.add(id);
         tag.add("values", values);
-        output.put(OVERWORLD_TAG, tag);
+        return tag;
     }
 
     /** Ice caves: under glaciers and frozen massifs. Cold, no lava, no springs, strays among the skeletons, drifting ice
      * crystals in the air. */
     private static JsonObject ice(JsonObject b) {
         climate(b, -0.5, 0.5, true);
-        effects(b, "#3d57d6");
+        effects(b, "#1b59a3");
         JsonObject a = b.getAsJsonObject("attributes");
         music(a, "minecraft:music.overworld.frozen_peaks");
-        a.addProperty("minecraft:visual/fog_color", "#a9c9e2");
-        particles(a, "minecraft:snowflake", 0.0035);
+        a.addProperty("minecraft:visual/fog_color", "#2364ab");
+        a.addProperty("minecraft:visual/water_fog_color", "#165094");
+        particles(a, "minecraft:snowflake", 0.0028);
         spawns(a, true, false);
         features(b, List.of(), List.of("minecraft:amethyst_geode"), List.of(), List.of(), List.of());
         return b;
@@ -131,10 +140,15 @@ public final class UndergroundCompiler {
             if (cold && type.equals("minecraft:skeleton")) {
                 JsonObject stray = e.getAsJsonObject().deepCopy();
                 stray.addProperty("type", "minecraft:stray");
-                stray.addProperty("weight", 80);
+                stray.addProperty("weight", 75);
                 kept.add(stray);
+                JsonObject frostbite = stray.deepCopy();
+                frostbite.addProperty("type", "minecraft:frostbite");
+                frostbite.addProperty("weight", 15);
+                frostbite.addProperty("count", 2);
+                kept.add(frostbite);
                 JsonObject skeleton = e.getAsJsonObject().deepCopy();
-                skeleton.addProperty("weight", 20);
+                skeleton.addProperty("weight", 15);
                 kept.add(skeleton);
                 continue;
             }

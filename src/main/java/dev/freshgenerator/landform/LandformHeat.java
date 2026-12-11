@@ -48,10 +48,13 @@ public final class LandformHeat {
     }
     private static final java.util.Set<Long> QUEUED = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Nothing waits for it: a low priority cannot hold the server up. */
-    private static final java.util.concurrent.Executor BUILDER = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+    private static final java.util.concurrent.ThreadPoolExecutor BUILDER = new java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.LinkedBlockingQueue<>(), r -> {
         Thread t = new Thread(r, "FreshGenerator landform cells");
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);
         return t;
     });
+    /** Drops queued background landform tasks when a world stops so closed worlds are not retained. */
+    public static void clearOnStop() { BUILDER.getQueue().clear(); QUEUED.clear(); }
 }

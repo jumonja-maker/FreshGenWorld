@@ -38,7 +38,7 @@ public final class ForestWorldAudit implements ModInitializer {
   String expected=normal?"minecraft:overworld":"freshgenerator:highlands_v2";
   if(!gen.generatorSettings().unwrapKey().orElseThrow().identifier().toString().equals(expected))throw new AssertionError("Wrong settings");
   if(!normal){var f=server.registryAccess().lookupOrThrow(Registries.DENSITY_FUNCTION).getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse(expected+"/coherent/height"))).value();envelope=state.getSampler(f);}
-  predicted=level.getBiomeManager().withDifferentSource(gen.getBiomeSource().createCachingResolver(state));
+  predicted=new BiomeManager(gen.getBiomeSource().createCachingResolver(state), BiomeManager.obfuscateSeed(level.getSeed()));
   List<Window> windows=normal?List.of(new Window("normal-control",0,0,0)):select();
   JsonArray regions=new JsonArray();for(Window w:windows){regions.add(scan(w));System.out.println("FOREST_AUDIT_STAGE "+w.label()+" "+w.x()+","+w.z());}
   JsonObject r=new JsonObject();r.addProperty("source_commit",System.getenv("FG_FOREST_SOURCE"));r.addProperty("mode",System.getenv("FG_FOREST_MODE"));
@@ -49,7 +49,7 @@ public final class ForestWorldAudit implements ModInitializer {
   r.addProperty("scope","same native generated areas; log columns are not exact tree counts; structures separately audited; no client render");r.addProperty("completed",true);
   Files.writeString(Path.of("forest-audit.json"),G.toJson(r)+"\n");System.out.println("FRESHGENERATOR_FOREST_WORLD_PASS "+new Gson().toJson(r));
  }
- private float height(int x,int z){return envelope==null?gen.getBaseHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state):envelope.sampleValue(ctx,x,0,z);}
+ private float height(int x,int z){return envelope==null?gen.getFirstFreeHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state):envelope.sampleValue(ctx,x,0,z);}
  private String biome(int x,int z){return predicted.getBiome(x,(int)Math.ceil(height(x,z))-1,z).unwrapKey().orElseThrow().identifier().toString();}
  private static String group(String id){return switch(id){
   case "minecraft:forest","minecraft:birch_forest","minecraft:old_growth_birch_forest"->"temperate";
@@ -79,8 +79,8 @@ public final class ForestWorldAudit implements ModInitializer {
   Map<String,Integer> biomes=new TreeMap<>();Map<Object,byte[]> encodings=new IdentityHashMap<>();
   BlockPos.MutableBlockPos p=new BlockPos.MutableBlockPos();
   for(int dx=0;dx<side;dx++)for(int dz=0;dz<side;dz++){
-   int x=x0+dx,z=z0+dz,base=gen.getBaseHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state)-1;
-   int water=gen.getBaseHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,level,state)-1;
+   int x=x0+dx,z=z0+dz,base=gen.getFirstFreeHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state)-1;
+   int water=gen.getFirstFreeHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,level,state)-1;
    float h=height(x,z);String biome=level.getBiome(new BlockPos(x,base,z)).unwrapKey().orElseThrow().identifier().toString();
    terrain.update(ByteBuffer.allocate(12).putInt(base).putInt(water).putFloat(h).array());terrain.update(biome.getBytes(StandardCharsets.UTF_8));terrain.update((byte)0);
    biomes.merge(biome,1,Integer::sum);min=Math.min(min,base);max=Math.max(max,base);

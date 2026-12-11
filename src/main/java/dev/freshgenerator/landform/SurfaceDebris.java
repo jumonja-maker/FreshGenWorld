@@ -97,6 +97,46 @@ public record SurfaceDebris() implements Feature {
     }
 
     /** The work of one chunk. */
+    private record ClimateSamplers(DensitySampler zoneT, DensitySampler moisture) { }
+    private record LastClimate(RandomState state, ClimateSamplers samplers) { }
+    private record SeededNoise(long seed, GradientNoise noise) { }
+    private static final java.util.Map<RandomState, ClimateSamplers> CLIMATE = new java.util.WeakHashMap<>();
+    private static volatile LastClimate lastClimate;
+    private static volatile SeededNoise lastPatches;
+    private static final int[] SHELTER_RINGS = {48, 96};
+    private static final double[] ARCH_OFFSETS = {-1, -0.5, 0.5, 1};
+    private static final int[] PROBE_DX = {8, 0, 15, 0, 15}, PROBE_DZ = {8, 0, 0, 15, 15};
+
+    private static ClimateSamplers climateOf(RandomState state, NoiseGeneratorSettings settings) {
+        LastClimate lc = lastClimate;
+        if (lc != null && lc.state == state) return lc.samplers;
+        synchronized (CLIMATE) {
+            ClimateSamplers cached = CLIMATE.get(state);
+            if (cached != null) { lastClimate = new LastClimate(state, cached); return cached; }
+        }
+        var t = dev.freshgenerator.cave.DebugFields.find(settings, IslandBiomes.ZONE_TEMPERATURE);
+        var m = dev.freshgenerator.cave.DebugFields.find(settings, IslandBiomes.REGIONAL_MOISTURE);
+        ClimateSamplers built = new ClimateSamplers(t == null ? null : state.getSampler(t), m == null ? null : state.getSampler(m));
+        synchronized (CLIMATE) {
+            ClimateSamplers prev = CLIMATE.putIfAbsent(state, built);
+            if (prev != null) built = prev;
+        }
+        lastClimate = new LastClimate(state, built);
+        return built;
+    }
+
+    private static GradientNoise patchesOf(long seed) {
+        long s = seed ^ 0x7461_6c75_73L;
+        SeededNoise lp = lastPatches;
+        if (lp != null && lp.seed == s) return lp.noise;
+        GradientNoise n = new GradientNoise(s);
+        lastPatches = new SeededNoise(s, n);
+        return n;
+    }
+
+    /** Drops cached sampler references when a server stops. */
+    public static void clearLast() { lastClimate = null; }
+
     static final class Context {
         final WorldGenLevel level;
         final HydroField field;
@@ -104,11 +144,12 @@ public record SurfaceDebris() implements Feature {
         final long seed;
         final int x0, z0;
         final DensitySampler zoneT, moisture;
-        final SamplerContext sampling = SamplerContext.builder().enableCaches().build();
+        SamplerContext sampling;
         final LandformDensity.World landforms;
         /** Real ground of each own column (top block of the ground, under plants and snow), or MIN_VALUE. */
         final int[] ground = new int[256];
         final BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+        final HydroField.Column dryCol = new HydroField.Column(), scanCol = new HydroField.Column();
         final GradientNoise patches;
         NoiseBasedChunkGenerator noise;
         RandomState random;
@@ -117,27 +158,31 @@ public record SurfaceDebris() implements Feature {
          * 20 blocks over a cut ravine and 1-4 over the flank of a volcano (subagent audit of c7531530: a boulder of 20 blocks
          * on a stilt, pools on a pedestal of calcite). A pure function of the seed: the same from every chunk. */
         int noiseGround(int x, int z) {
-            return noise.getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, random) - 1;
+            return noise.getFirstFreeHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, random) - 1;
         }
 
         Context(WorldGenLevel level, RandomState state, NoiseGeneratorSettings settings, HydroField field, BlockPos origin) {
             this.level = level; this.field = field; this.terrain = field.model().terrain(); this.seed = level.getSeed();
             x0 = (origin.getX() >> 4) << 4; z0 = (origin.getZ() >> 4) << 4;
-            var t = dev.freshgenerator.cave.DebugFields.find(settings, IslandBiomes.ZONE_TEMPERATURE);
-            var m = dev.freshgenerator.cave.DebugFields.find(settings, IslandBiomes.REGIONAL_MOISTURE);
-            zoneT = t == null ? null : state.getSampler(t);
-            moisture = m == null ? null : state.getSampler(m);
+            ClimateSamplers climate = climateOf(state, settings);
+            zoneT = climate.zoneT;
+            moisture = climate.moisture;
             landforms = LandformDensity.world(state, settings);
-            patches = new GradientNoise(seed ^ 0x7461_6c75_73L);
+            patches = patchesOf(seed);
             for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) ground[dz * 16 + dx] = findGround(x0 + dx, z0 + dz);
+        }
+
+        private SamplerContext sampler() {
+            if (sampling == null) sampling = SamplerContext.builder().enableCaches().build();
+            return sampling;
         }
 
         // ---- shared -----------------------------------------------------------------------------------------------
         /** The ground of the model (the ground the game builds, before the rivers; cached corners, cheap): the shapes are
          * decided on it. Debris keeps off the water anyway (dryColumn). */
         double model(int x, int z) { return terrain.at(x, z); }
-        double zoneTemperature(int x, int z) { return zoneT == null ? 1 : zoneT.sampleValue(sampling, x, 0, z); }
-        double regionalMoisture(int x, int z) { return moisture == null ? 0 : moisture.sampleValue(sampling, x, 0, z); }
+        double zoneTemperature(int x, int z) { return zoneT == null ? 1 : zoneT.sampleValue(sampler(), x, 0, z); }
+        double regionalMoisture(int x, int z) { return moisture == null ? 0 : moisture.sampleValue(sampler(), x, 0, z); }
         boolean own(int x, int z) { return x >= x0 && x < x0 + 16 && z >= z0 && z < z0 + 16; }
         int groundAt(int x, int z) { return ground[(z - z0) * 16 + (x - x0)]; }
         double unit(long a, long b) { return GradientNoise.unit(seed ^ 0x6465_6272_6973L, a, b); }
@@ -170,9 +215,8 @@ public record SurfaceDebris() implements Feature {
                     && !id.equals("minecraft:stony_shore");
         }
         boolean dryColumn(int x, int z, double margin) {
-            HydroField.Column col = new HydroField.Column();
-            field.column(x, z, col);
-            return col.wetDistance >= margin;
+            field.column(x, z, dryCol);
+            return dryCol.wetDistance >= margin;
         }
         void set(int x, int y, int z, BlockState s) { level.setBlock(at.set(x, y, z), s, 2); }
         BlockState get(int x, int y, int z) { return level.getBlockState(at.set(x, y, z)); }
@@ -465,7 +509,7 @@ public record SurfaceDebris() implements Feature {
         static final int OASIS_CELL = 320;
         static final double OASIS_CHANCE = 0.35, OASIS_HOLLOW = 1.2;
         record Oasis(int x, int z, double r, int level, long key) { }
-        net.minecraft.world.level.biome.BiomeResolver rawBiomes;
+        net.minecraft.world.level.biome.NoiseBiomeResolver rawBiomes;
         Oasis oasisOf(int ci, int cj) {
             long key = GradientNoise.mix(seed ^ 0x6f61736973L ^ (ci * 0x9E3779B97F4A7C15L) ^ (cj * 0xC2B2AE3D27D4EB4FL));
             if (unit(key, 1) >= OASIS_CHANCE) return null;
@@ -590,7 +634,9 @@ public record SurfaceDebris() implements Feature {
                 int top = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
                 BlockState s = get(x, top, z);
                 if (s.is(Blocks.WATER) && s.getFluidState().isSource() && field.oxbowAt(x, z)) {
-                    if (unit(x * 17L + 3, z * 29L + 1) < 0.16 && get(x, top + 1, z).isAir()) { set(x, top + 1, z, Blocks.LILY_PAD.defaultBlockState()); any = true; }
+                    if (unit(x * 17L + 3, z * 29L + 1) < 0.16 && get(x, top + 1, z).isAir() && !freezes(x, top, z)) {
+                        set(x, top + 1, z, Blocks.LILY_PAD.defaultBlockState()); any = true;
+                    }
                     continue;
                 }
                 // A bank column beside the lake's water: reeds.
@@ -718,7 +764,7 @@ public record SurfaceDebris() implements Feature {
             boolean any = false;
             double[] shelter = new double[4];
             java.util.Arrays.fill(shelter, Double.NaN);
-            HydroField.Column col = new HydroField.Column();
+            HydroField.Column col = scanCol;
             for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
                 int x = x0 + dx, z = z0 + dz;
                 int floor = level.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z) - 1;
@@ -750,7 +796,7 @@ public record SurfaceDebris() implements Feature {
         double shelter(int x, int z) {
             if (field.deltaAt(x, z) != null) return 1;
             int land = 0, n = 0;
-            for (int r : new int[]{48, 96}) for (int k = 0; k < 16; k++) {
+            for (int r : SHELTER_RINGS) for (int k = 0; k < 16; k++) {
                 double a = k * Math.PI / 8;
                 n++;
                 if (model((int) Math.round(x + Math.cos(a) * r), (int) Math.round(z + Math.sin(a) * r)) >= 63) land++;
@@ -778,9 +824,7 @@ public record SurfaceDebris() implements Feature {
          * the length of the fin; foot, crest: its thickness at the foot and at the crest. */
         record Arch(double x, double z, double ux, double uz, double a, double b, double sill, double top, double half,
                     double foot, double crest, int base, long key) { }
-        Arch archOf(int ci, int cj) {
-            long key = GradientNoise.mix(seed ^ 0x61726368L ^ (ci * 0x9E3779B97F4A7C15L) ^ (cj * 0xC2B2AE3D27D4EB4FL));
-            if (unit(key, 1) >= ARCH_CHANCE) return null;
+        Arch archOf(int ci, int cj, long key) {
             int px = ci * ARCH_CELL + 60 + (int) (unit(key, 2) * (ARCH_CELL - 120)), pz = cj * ARCH_CELL + 60 + (int) (unit(key, 3) * (ARCH_CELL - 120));
             if (zoneTemperature(px, pz) < 0.5 || regionalMoisture(px, pz) > 0.25) return null;
             double h = model(px, pz);
@@ -791,7 +835,7 @@ public record SurfaceDebris() implements Feature {
             double half = a * (1 + BUTTRESS) + BUTTRESS_MIN + BUTTRESS_SPREAD * unit(key, 10);
             double ang = unit(key, 5) * Math.PI, ux = Math.cos(ang), uz = Math.sin(ang);
             // Level enough under the whole fin.
-            for (double f : new double[]{-1, -0.5, 0.5, 1}) {
+            for (double f : ARCH_OFFSETS) {
                 double l = model((int) Math.round(px + ux * half * f), (int) Math.round(pz + uz * half * f));
                 if (Math.abs(l - h) > 6) return null;
             }
@@ -808,7 +852,7 @@ public record SurfaceDebris() implements Feature {
                 for (int cj = Math.floorDiv(z0 - ARCH_REACH, ARCH_CELL); cj <= Math.floorDiv(z0 + 15 + ARCH_REACH, ARCH_CELL); cj++) {
                     long key = GradientNoise.mix(seed ^ 0x61726368L ^ (ci * 0x9E3779B97F4A7C15L) ^ (cj * 0xC2B2AE3D27D4EB4FL));
                     if (unit(key, 1) >= ARCH_CHANCE) continue;
-                    Arch a = archOf(ci, cj);
+                    Arch a = archOf(ci, cj, key);
                     if (a == null) continue;
                     double r = a.half + a.foot / 2 + SKIRT + 2;
                     if (a.x + r < x0 || a.x - r > x0 + 16 || a.z + r < z0 || a.z - r > z0 + 16) continue;
@@ -887,7 +931,7 @@ public record SurfaceDebris() implements Feature {
         static final double DEPOSIT_REACH = 2.2, DEPOSIT_WIDE = 4.5, DEPOSIT_PATCH = -0.15, NARROW_PATCH = 0.4;
         boolean riverDeposits() {
             boolean any = false;
-            HydroField.Column col = new HydroField.Column();
+            HydroField.Column col = scanCol;
             for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
                 int x = x0 + dx, z = z0 + dz, g = ground[dz * 16 + dx];
                 if (g == Integer.MIN_VALUE) continue;
@@ -985,7 +1029,7 @@ public record SurfaceDebris() implements Feature {
         boolean flooded() {
             if (!mireNear()) return false;
             boolean any = false;
-            HydroField.Column col = new HydroField.Column();
+            HydroField.Column col = scanCol;
             for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
                 int x = x0 + dx, z = z0 + dz;
                 int top = level.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z);
@@ -1010,8 +1054,8 @@ public record SurfaceDebris() implements Feature {
         boolean mireNear() {
             if (mireNear == null) {
                 boolean m = false;
-                for (int[] p : new int[][]{{x0 + 8, z0 + 8}, {x0, z0}, {x0 + 15, z0}, {x0, z0 + 15}, {x0 + 15, z0 + 15}})
-                    if (isMire(biome(p[0], 63, p[1]))) { m = true; break; }
+                for (int i = 0; i < PROBE_DX.length; i++)
+                    if (isMire(biome(x0 + PROBE_DX[i], 63, z0 + PROBE_DZ[i]))) { m = true; break; }
                 mireNear = m;
             }
             return mireNear;
@@ -1029,8 +1073,8 @@ public record SurfaceDebris() implements Feature {
             List<List<Pool>> out = new ArrayList<>();
             if (landforms == null) return out;
             java.util.Set<Landforms.Volcano> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-            for (int[] p : new int[][]{{x0 + 8, z0 + 8}, {x0, z0}, {x0 + 15, z0}, {x0, z0 + 15}, {x0 + 15, z0 + 15}})
-                for (Object o : landforms.near(p[0], p[1]))
+            for (int i = 0; i < PROBE_DX.length; i++)
+                for (Object o : landforms.near(x0 + PROBE_DX[i], z0 + PROBE_DZ[i]))
                     if (o instanceof Landforms.Volcano v && seen.add(v)) out.addAll(cascadesOf(v));
             return out;
         }
@@ -1119,8 +1163,9 @@ public record SurfaceDebris() implements Feature {
                     // A column under a tree or an overhang has no ground found: the noise ground there, so the rim has no
                     // hole (Gemini code audit of c3dd6c0b, C-13).
                     if (g == Integer.MIN_VALUE) {
-                        if (!get(x, noiseGround(x, z), z).getFluidState().isEmpty()) continue;
-                        g = noiseGround(x, z);
+                        int ng = noiseGround(x, z);
+                        if (!get(x, ng, z).getFluidState().isEmpty()) continue;
+                        g = ng;
                     }
                     Pool owner = null; boolean rim = false;
                     double apron = Double.MAX_VALUE;

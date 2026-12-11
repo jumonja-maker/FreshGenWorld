@@ -6,9 +6,10 @@ import com.llamalad7.mixinextras.sugar.Local;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.hydrology.HydroBiomes;
 import dev.freshgenerator.hydrology.HydrologyDensity;
-import net.minecraft.world.level.biome.BiomeResolver;
-import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
+import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
 import org.spongepowered.asm.mixin.Mixin;
@@ -18,9 +19,9 @@ import org.spongepowered.asm.mixin.injection.At;
  * when a chunk's biomes are filled (current world only). */
 @Mixin(ChunkGenerator.class)
 abstract class ChunkGeneratorHydrologyMixin {
-    @WrapOperation(method = "doCreateBiomes", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/world/level/chunk/ChunkAccess;fillBiomesFromNoise(Lnet/minecraft/world/level/biome/BiomeResolver;)V"), require = 1)
-    private void freshgenerator$rivers(ChunkAccess chunk, BiomeResolver resolver, Operation<Void> original,
+    @WrapOperation(method = "doCreateNoiseBiomes", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/level/chunk/ProtoChunk;fillNoiseBiomesFromNoise(Lnet/minecraft/world/level/chunk/PalettedContainerFactory;Lnet/minecraft/world/level/biome/NoiseBiomeResolver;)V"), require = 1)
+    private void freshgenerator$rivers(ProtoChunk chunk, PalettedContainerFactory factory, NoiseBiomeResolver resolver, Operation<Void> original,
                                       @Local(argsOnly = true) RandomState state) {
         if ((Object) this instanceof NoiseBasedChunkGenerator generator) {
             HydroField field = HydrologyDensity.field(state, generator.generatorSettings().value());
@@ -30,6 +31,6 @@ abstract class ChunkGeneratorHydrologyMixin {
                     dev.freshgenerator.hydrology.CoastBiomes.of(state, generator.generatorSettings().value(), generator.getBiomeSource(), field),
                     dev.freshgenerator.underground.CaveBiomes.of(state, generator.generatorSettings().value(), generator.getBiomeSource(), field));
         }
-        original.call(chunk, resolver);
+        original.call(chunk, factory, resolver);
     }
 }

@@ -1,7 +1,5 @@
 package dev.freshgenerator.core;
 
-import java.util.concurrent.ConcurrentHashMap;
-
 /** Fjords (user request 04.12): glacial troughs of a cold high coast drowned by the sea - a long narrow inlet from the sea
  * into the land, a U-shaped cross-section with steep walls, a floor below the sea that rises at the head into the valley
  * it came from. The fjords of Norway, Greenland, Patagonia: 1-20 km long, 1-5 km wide, walls of hundreds of metres, a
@@ -18,6 +16,8 @@ public final class Fjords {
         double shore(int x, int z);
         double zone(int x, int z);
         double ground(int x, int z);
+        /** Whether sea-level water at (x, z) belongs to the open sea (not a closed inland pocket &lt; ~1 km2). */
+        default boolean openSea(int x, int z) { return true; }
     }
 
     public static final int CELL = 768, TRIES = 28, STEP = 12;
@@ -52,49 +52,31 @@ public final class Fjords {
 
     private final long seed;
     private final GradientNoise wander;
-    private final ConcurrentHashMap<Long, Object> cells = new ConcurrentHashMap<>();
-    private static final Object NONE = new Object();
+    private final CellMemo<Fjord> candidateMemo = new CellMemo<>();
+    private final CellMemo<Fjord> decidedMemo = new CellMemo<>();
 
     public Fjords(long seed) { this.seed = seed; this.wander = new GradientNoise(seed ^ 0x666a6f7264L); }
 
     private double unit(long a, long b) { return GradientNoise.unit(seed, a, b); }
 
-    /** A decided cell in the direct-mapped table. */
-    private record Slot(int ci, int cj, Fjord fjord) { }
-    private static final int SLOT_BITS = 6, SLOT_MASK = (1 << SLOT_BITS) - 1;
-    /** Per-column reads go through a direct-mapped table of the cells (AGENTS.md: no ConcurrentHashMap with a packed key on
-     * the path of every point - the first version cost 5-9 % of the generation, bench against f2219931); the map behind it
-     * only keeps a cell pushed out of its slot from being built again. */
-    private final java.util.concurrent.atomic.AtomicReferenceArray<Slot> table = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << (2 * SLOT_BITS));
-
     /** The fjord of cell (ci, cj), or null: the cell's candidate unless a candidate of a neighbouring cell of a higher
      * priority opens on the coast within SPACING (a pure function of the candidates, so of the seed and the inputs). */
     public Fjord fjord(int ci, int cj, Inputs in) {
-        int idx = (ci & SLOT_MASK) << SLOT_BITS | (cj & SLOT_MASK);
-        Slot s = table.getAcquire(idx);
-        if (s != null && s.ci == ci && s.cj == cj) return s.fjord;
-        Fjord f = candidate(ci, cj, in);
-        if (f != null)
-            for (int a = ci - 1; a <= ci + 1 && f != null; a++) for (int b = cj - 1; b <= cj + 1 && f != null; b++) {
-                if (a == ci && b == cj) continue;
-                Fjord o = candidate(a, b, in);
-                if (o != null && o.priority > f.priority
-                        && Math.hypot(o.xs[o.coast] - f.xs[f.coast], o.zs[o.coast] - f.zs[f.coast]) < SPACING) f = null;
-            }
-        table.setRelease(idx, new Slot(ci, cj, f));
-        return f;
+        return decidedMemo.get(ci, cj, (i, j) -> {
+            Fjord f = candidate(i, j, in);
+            if (f != null)
+                for (int a = i - 1; a <= i + 1 && f != null; a++) for (int b = j - 1; b <= j + 1 && f != null; b++) {
+                    if (a == i && b == j) continue;
+                    Fjord o = candidate(a, b, in);
+                    if (o != null && o.priority > f.priority
+                            && Math.hypot(o.xs[o.coast] - f.xs[f.coast], o.zs[o.coast] - f.zs[f.coast]) < SPACING) f = null;
+                }
+            return f;
+        });
     }
     /** The candidate of a cell (before the spacing), memoized. */
     Fjord candidate(int ci, int cj, Inputs in) {
-        long key = (long) ci << 32 ^ (cj & 0xffffffffL);
-        Object o = cells.get(key);
-        if (o == null) {
-            Fjord f = build(ci, cj, in);
-            o = f == null ? NONE : f;
-            cells.putIfAbsent(key, o);
-            if (cells.size() > 4096) cells.clear();
-        }
-        return o == NONE ? null : (Fjord) o;
+        return candidateMemo.get(ci, cj, (i, j) -> build(i, j, in));
     }
 
     private Fjord build(int ci, int cj, Inputs in) {
@@ -161,6 +143,9 @@ public final class Fjords {
                 flank += Math.min(a, b); flanks++;
             }
             if (flanks == 0 || flank / flanks < FLANK_HIGH) continue;
+            // Only open on the real sea (not a closed inland sea-level pocket < ~1 km2 whose biomes CoastBiomes turns into
+            // land, leaving a fjord and skerry bay stored as snowy_plains: audit of a36794bd, seed 8392047162519).
+            if (!in.openSea(sx, sz)) continue;
             double head = in.ground((int) xs[xs.length - 1], (int) zs[zs.length - 1]);
             double[] widths = new double[(int) Math.ceil((len + MOUTH) / WIDTH_STEP) + 2];
             for (int k = 0; k < widths.length; k++) widths[k] = 1 + WIDTH_VARY * (2 * unit(k0, 400 + t * 64 + k) - 1);

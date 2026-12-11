@@ -29,11 +29,12 @@ import java.util.Optional;
  * on the slopes of reefs (audit of 4970713a, seed -3397847150348720 X1790..1850 Z1200..1460). {@code terrain}: the carved
  * ground (2-D); {@code temperature}: the zone temperature. The provinces read the landform model (volcanoes, karst) and the
  * ancient massifs of the world. */
-public record StrataRule(DensityFunction terrain, DensityFunction temperature, Optional<MaterialRule> over) implements MaterialRule {
+public record StrataRule(DensityFunction terrain, DensityFunction temperature, Optional<DensityFunction> moisture, Optional<MaterialRule> over) implements MaterialRule {
     public static final Identifier ID = Identifier.parse("freshgenerator:strata");
     public static final MapCodec<StrataRule> CODEC = RecordCodecBuilder.mapCodec(i -> i.group(
             DensityFunction.CODEC.fieldOf("terrain").forGetter(StrataRule::terrain),
             DensityFunction.CODEC.fieldOf("temperature").forGetter(StrataRule::temperature),
+            DensityFunction.CODEC.optionalFieldOf("moisture").forGetter(StrataRule::moisture),
             MaterialRule.CODEC.optionalFieldOf("over").forGetter(StrataRule::over)
     ).apply(i, StrataRule::new));
     /** Reach of the foot of a face, the least height of a face over it, and the depth under the foot the skin keeps. */
@@ -42,10 +43,18 @@ public record StrataRule(DensityFunction terrain, DensityFunction temperature, O
      * (the sea floor and the slopes of reefs keep their rock). */
     static final int SKIN_FLOOR = 0;
     static final double SUBMERGED = 61;
+    private record LastStrata(long seed, Strata strata) { }
+    private static volatile LastStrata lastStrata;
     private static final java.util.Map<Long, Strata> MODELS = java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(4, 0.75f, true) {
         @Override protected boolean removeEldestEntry(java.util.Map.Entry<Long, Strata> e) { return size() > 4; }
     });
-    static Strata model(long seed) { return MODELS.computeIfAbsent(seed, Strata::new); }
+    static Strata model(long seed) {
+        LastStrata l = lastStrata;
+        if (l != null && l.seed == seed) return l.strata;
+        Strata s = MODELS.computeIfAbsent(seed, Strata::new);
+        lastStrata = new LastStrata(seed, s);
+        return s;
+    }
 
     @Override public MapCodec<StrataRule> codec() { return CODEC; }
 
@@ -53,7 +62,8 @@ public record StrataRule(DensityFunction terrain, DensityFunction temperature, O
         var state = ((MaterialRuleContextAccessor) (Object) c).freshgenerator$randomState();
         var here = c.getDensitiesInChunk(terrain, false);
         var zone = c.getDensitiesInChunk(temperature, false);
-        var ground = state.getSampler(terrain).bind(SamplerContext.builder().enableCaches().build());
+        var moist = moisture.map(m -> c.getDensitiesInChunk(m, false)).orElse(null);
+        var groundSampler = state.getSampler(terrain);
         Strata strata = model(state.seed());
         var craton = dev.freshgenerator.underground.FreshWorld.models(state.seed()).craton();
         LandformDensity.World world = LandformDensity.boundWorld(state);
@@ -63,6 +73,7 @@ public record StrataRule(DensityFunction terrain, DensityFunction temperature, O
             int lastX = Integer.MIN_VALUE, lastZ = Integer.MIN_VALUE;
             /** Skin of the column: from low up to top (low > top: none), and its province. */
             int low, top, province;
+            SamplerContext groundCtx;
             final long[] nodeKey = new long[64];
             final double[] nodeVal = new double[64];
             { java.util.Arrays.fill(nodeKey, Long.MIN_VALUE); }
@@ -70,7 +81,8 @@ public record StrataRule(DensityFunction terrain, DensityFunction temperature, O
                 int slot = ((x >> 2) & 7) | (((z >> 2) & 7) << 3);
                 long key = ((long) x << 32) | (z & 0xffffffffL);
                 if (nodeKey[slot] == key) return nodeVal[slot];
-                double v = ground.sampleValue(x, 0, z);
+                if (groundCtx == null) groundCtx = SamplerContext.builder().enableCaches().build();
+                double v = groundSampler.sampleValue(groundCtx, x, 0, z);
                 nodeKey[slot] = key; nodeVal[slot] = v;
                 return v;
             }
@@ -88,12 +100,16 @@ public record StrataRule(DensityFunction terrain, DensityFunction temperature, O
                 double foot = Math.min(Math.min(groundAt(x - SKIN_REACH, z), groundAt(x + SKIN_REACH, z)),
                         Math.min(groundAt(x, z - SKIN_REACH), groundAt(x, z + SKIN_REACH)));
                 if (g - foot < SKIN_MIN) return;
+                // Karst towers (Guilin/Yangshuo) are monolithic grey limestone, not banded lighthouse stripes (iter51,
+                // user screenshot seed 5630996342356151296 X115 Z395).
+                if (world != null && world.coastForms() != null && world.coastForms().towerRise(x, z) > 0.5) return;
                 if (c.getBiome().is(BiomeTags.IS_BADLANDS)) return;
                 low = Math.max(SKIN_FLOOR, (int) Math.floor(foot) - SKIN_UNDER);
                 top = (int) Math.ceil(g);
                 double volcanic = world == null ? 0 : dev.freshgenerator.underground.Geology.volcanicWeight(world, x, z);
                 double karst = world == null ? -1 : world.karst(x, z);
-                province = strata.province(Strata.weights(volcanic, craton.weight(x, z), karst, zone.get(), g), x, z);
+                double m = moist == null ? -0.3 : moist.get();
+                province = strata.province(Strata.weights(volcanic, craton.weight(x, z), karst, zone.get(), m, g), x, z);
             }
             @Override public BlockState tryApply(int x, int y, int z) {
                 if (x != lastX || z != lastZ) enter(x, z);

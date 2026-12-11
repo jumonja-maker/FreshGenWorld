@@ -28,7 +28,7 @@ public final class BiomeRegionWorldAudit implements ModInitializer {
  private record Window(String label,int x,int z){}
  private ServerLevel level;private NoiseBasedChunkGenerator generator;private RandomState state;
  private final SamplerContext context=SamplerContext.builder().enableCaches().build();
- private Climate.Sampler climate,baseline;private BiomeResolver resolver,baselineResolver;
+ private Climate.Sampler climate,baseline;private NoiseBiomeResolver resolver,baselineResolver;
  private MultiNoiseBiomeSource mapSource,sharedProbe;
  private Climate.ParameterList<Holder<Biome>> parameters;
  private DensitySampler height,density;
@@ -39,7 +39,7 @@ public final class BiomeRegionWorldAudit implements ModInitializer {
  }
  private DensitySampler sampler(MinecraftServer server,String name){return state.getSampler(server.registryAccess().lookupOrThrow(Registries.DENSITY_FUNCTION)
   .getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse(P+name))).value());}
- private float elevation(int x,int z){return normal?generator.getBaseHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state):height.sampleValue(context,x,0,z);}
+ private float elevation(int x,int z){return normal?generator.getFirstFreeHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state):height.sampleValue(context,x,0,z);}
  private static String id(Holder<Biome> h){return h.unwrapKey().orElseThrow().identifier().toString();}
  @SuppressWarnings("unchecked")
  private void isolateMapSearch()throws ReflectiveOperationException {
@@ -139,10 +139,10 @@ public final class BiomeRegionWorldAudit implements ModInitializer {
   Map<Object,byte[]> encodings=new IdentityHashMap<>();Map<String,Integer> types=new TreeMap<>();BlockPos.MutableBlockPos pos=new BlockPos.MutableBlockPos();
   var nativeResolver=generator.getBiomeSource().createResolver(climate);
   for(int dx=0;dx<side;dx+=4)for(int dz=0;dz<side;dz+=4){int x=x0+dx,z=z0+dz;
-   int ground=generator.getBaseHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state),water=generator.getBaseHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,level,state);
+   int ground=generator.getFirstFreeHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,level,state),water=generator.getFirstFreeHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,level,state);
    float h=elevation(x,z);base.update(ByteBuffer.allocate(12).putInt(ground).putInt(water).putFloat(h).array());
    int qx=Math.floorDiv(x,4),qz=Math.floorDiv(z,4),qy=Math.floorDiv((int)Math.floor(h)-1,4);
-   String expected=id(nativeResolver.getNoiseBiome(qx,qy,qz)),actual=id(level.getNoiseBiome(qx,qy,qz));
+   String expected=id(nativeResolver.getNoiseBiome(qx,qy,qz)),actual=id(level.getBiome(qx<<2,qy<<2,qz<<2));
    if(!actual.equals(expected))throw new AssertionError("Stored FULL biome differs from native resolver at "+x+","+z+": "+actual+" vs "+expected);
    storedChecks++;types.merge(actual,1,Integer::sum);var chunk=level.getChunk(Math.floorDiv(x,16),Math.floorDiv(z,16));
    for(int y=-64;y<320;y++){pos.set(x,y,z);var b=chunk.getBlockState(pos);blocks.update(encodings.computeIfAbsent(b,k->(k.toString()+"\n").getBytes(StandardCharsets.UTF_8)));}}

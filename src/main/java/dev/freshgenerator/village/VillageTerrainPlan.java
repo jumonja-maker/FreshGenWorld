@@ -16,6 +16,20 @@ import java.util.*;
 /** Immutable per-chunk plan from real, already prepared starts. No forced chunks or RNG. */
 public final class VillageTerrainPlan {
     public static final VillageTerrainPlan EMPTY = new VillageTerrainPlan();
+    /** Scoped plan active during NoiseChunk.<init> so NoiseChunk.findColumnMaxY sees village grading in MC 26.4. */
+    private static final ThreadLocal<VillageTerrainPlan> ACTIVE = new ThreadLocal<>();
+    public static VillageTerrainPlan enter(VillageTerrainPlan plan) {
+        VillageTerrainPlan prev = ACTIVE.get();
+        ACTIVE.set(plan);
+        return prev;
+    }
+    public static void exit(VillageTerrainPlan prev) {
+        if (prev == null) ACTIVE.remove(); else ACTIVE.set(prev);
+    }
+    public static VillageTerrainPlan current() {
+        VillageTerrainPlan p = ACTIVE.get();
+        return p != null ? p : EMPTY;
+    }
     private static final Set<String> VILLAGES = Set.of("minecraft:village_plains", "minecraft:village_desert",
         "minecraft:village_savanna", "minecraft:village_snowy", "minecraft:village_taiga");
     private final int x0, z0;
@@ -144,7 +158,7 @@ public final class VillageTerrainPlan {
             ChunkAccess chunk=region.getChunk(cx,cz,ChunkStatus.STRUCTURE_STARTS,false);
             if(chunk==null)continue;
             for(StructureStart start:chunk.getAllStarts().values()) {
-                if(!start.isValid()||!seen.add(start))continue;
+                if(start.getPieces().isEmpty()||!seen.add(start))continue;
                 var key=registry.getResourceKey(start.getStructure());
                 if(key.isEmpty()||!villageId(key.get().identifier().toString()))continue;
                 int sx=start.getChunkPos().getMinBlockX(),sz=start.getChunkPos().getMinBlockZ();

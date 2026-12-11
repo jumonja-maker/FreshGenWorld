@@ -15,7 +15,8 @@ class EcotoneCompilerTest {
   try(var z=new ZipFile("dist/FreshGenerator-Fabric-26.3-0.2.3-alpha.1.jar")){
    for(var e:Collections.list(z.entries()))if(e.getName().startsWith("data/")&&e.getName().endsWith(".json")){
     assertNotNull(p.get(e.getName()),e.getName());
-    if(!read(z,e.getName()).equals(JsonParser.parseString(ResourceJson.encode(p.get(e.getName())))))changed.add(e.getName());checked++;
+    if(!Vanilla264Compatibility.normalizePublished263(e.getName(),read(z,e.getName())).equals(
+            Vanilla264Compatibility.normalizeCurrent264(e.getName(),JsonParser.parseString(ResourceJson.encode(p.get(e.getName()))))))changed.add(e.getName());checked++;
    }
   }
   var allowed=new TreeSet<>(EcotoneCompiler.REPLACED);allowed.add(CaveAccessCompiler.WEIGHT);
@@ -25,7 +26,8 @@ class EcotoneCompilerTest {
   var p=pack();try(var z=new ZipFile("dist/FreshGenerator-Fabric-26.3-0.2.3-alpha.1.jar")){
    for(var e:Collections.list(z.entries()))if(e.getName().contains("/density_function/highlands_v2/")&&e.getName().endsWith(".json")){
     String current=e.getName().equals(CaveAccessCompiler.WEIGHT)?CoherentSurfaceCompiler.ROOT+"cave_access/original_weight.json":e.getName();
-    assertEquals(read(z,e.getName()),JsonParser.parseString(ResourceJson.encode(p.get(current))),e.getName());
+    assertEquals(Vanilla264Compatibility.normalizePublished263(e.getName(),read(z,e.getName())),
+            Vanilla264Compatibility.normalizeCurrent264(current,JsonParser.parseString(ResourceJson.encode(p.get(current)))),e.getName());
    }
    String n=EcotoneCompiler.ROOT+"noise_settings/highlands_v2.json";
    var old=read(z,n).getAsJsonObject();var now=p.get(n).getAsJsonObject();
@@ -36,7 +38,9 @@ class EcotoneCompilerTest {
  @Test void materialFallbackIsPreservedRatherThanDiscarded()throws Exception{
   var p=pack();try(var z=new ZipFile("dist/FreshGenerator-Fabric-26.3-0.2.3-alpha.1.jar")){
    for(String n:EcotoneCompiler.REPLACED)if(n.contains("material_rule")){
-    var seq=p.get(n).getAsJsonObject().getAsJsonArray("sequence");assertEquals(2,seq.size());assertEquals(read(z,n),JsonParser.parseString(ResourceJson.encode(seq.get(1))));
+    var seq=p.get(n).getAsJsonObject().getAsJsonArray("sequence");assertEquals(2,seq.size());
+    assertEquals(Vanilla264Compatibility.normalizePublished263(n,read(z,n)),
+            Vanilla264Compatibility.normalizeCurrent264(n,JsonParser.parseString(ResourceJson.encode(seq.get(1)))));
     assertEquals("freshgenerator:ecotone_surface",seq.get(0).getAsJsonObject().get("type").getAsString());
    }
   }

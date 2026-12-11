@@ -41,17 +41,19 @@ public final class ReliefShapeCompiler {
         JsonElement keep = bin("mul", bin("mul", new JsonPrimitive(rt), new JsonPrimitive(rt)), bin("sub", new JsonPrimitive(3.0), bin("mul", new JsonPrimitive(2.0), new JsonPrimitive(rt))));
         JsonElement lowered = bin("max", bin("sub", new JsonPrimitive(L + "height_raw"), new JsonPrimitive(SHAPE + "_base")), new JsonPrimitive(0.0));
         staged.put(path(SHAPE), cacheOf(bin("add", new JsonPrimitive(SHAPE + "_base"), bin("mul", keep, lowered))));
-        int rewired = 0;
-        for (String p : REWIRED) {
-            JsonElement before = staged.get(p);
-            JsonElement after = rename(before, L + "height_raw", SHAPE);
-            if (after.equals(before)) throw new IllegalStateException("No raw height reference in " + p);
-            staged.put(p, after);
-            rewired++;
-        }
-        if (rewired != REWIRED.size()) throw new IllegalStateException("Relief shape not wired");
+        // Current-world soft ceiling (iter53 A-1 & R2-3): safety-only hyperbolic cap starting at CEILING_KNEE (302) with
+        // CEILING_ROOM (11 -> strict asymptote < Y313), so real peaks up to Y302 keep full single-stage TOP_KNEE relief
+        // with zero double-flattening while extreme piles keep headroom below Y319.
+        staged.put(path(L + "height_excess"), cacheOf(bin("max", bin("sub", new JsonPrimitive(SHAPE), new JsonPrimitive(CEILING_KNEE)), new JsonPrimitive(0.0))));
+        staged.put(path(L + "height_limited"), cacheOf(bin("max", new JsonPrimitive(-48.0),
+                bin("add", bin("min", new JsonPrimitive(SHAPE), new JsonPrimitive(CEILING_KNEE)),
+                        bin("mul", new JsonPrimitive(CEILING_ROOM),
+                                bin("div", new JsonPrimitive(L + "height_excess"),
+                                        bin("add", new JsonPrimitive(CEILING_ROOM), new JsonPrimitive(L + "height_excess"))))))));
         output.putAll(staged);
     }
+    /** Current-world upper envelope knee and headroom above it (strict ceiling = CEILING_KNEE + CEILING_ROOM = 313). */
+    public static final double CEILING_KNEE = 302.0, CEILING_ROOM = 11.0;
 
     private static JsonObject cacheOf(JsonElement input) {
         JsonObject c = new JsonObject(); c.addProperty("type", "minecraft:cache"); c.add("input", input); return c;

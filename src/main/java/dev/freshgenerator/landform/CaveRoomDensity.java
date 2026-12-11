@@ -67,10 +67,26 @@ public record CaveRoomDensity(String output) implements DensityFunction {
         synchronized (BOUND) { BOUND.put(state, found); }
         return found;
     }
+    private record LastModel(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<Model> model, boolean none) { }
+    private static volatile LastModel lastModel;
+    public static void clearLast() { lastModel = null; }
+
     /** The chamber model of a world found through the debug label of its noise settings (no registries needed: the
      * noise chunk has none). Null where there is none. */
     public static Model model(RandomState state, NoiseGeneratorSettings settings) {
-        synchronized (BOUND) { if (BOUND.containsKey(state)) return BOUND.get(state); }
+        LastModel l = lastModel;
+        if (l != null && l.state.get() == state) {
+            if (l.none) return null;
+            Model m = l.model.get();
+            if (m != null) return m;
+        }
+        synchronized (BOUND) {
+            if (BOUND.containsKey(state)) {
+                Model m = BOUND.get(state);
+                lastModel = new LastModel(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(m), m == null);
+                return m;
+            }
+        }
         Model found = null;
         for (var debug : settings.debugFunctions().functions()) {
             if (!debug.label().equals(LABEL)) continue;
@@ -88,10 +104,17 @@ public record CaveRoomDensity(String output) implements DensityFunction {
         // "None" is remembered too (a world without the label: the Nether, the End): the search took the lock and walked the
         // debug functions for every chunk there (code audit of c3dd6c0b, C-15).
         synchronized (BOUND) { BOUND.put(state, found); }
+        lastModel = new LastModel(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(found), found == null);
         return found;
     }
     /** The chamber model already bound to a world state (null when none was looked up yet or there is none). */
     public static Model boundModel(RandomState state) {
+        LastModel l = lastModel;
+        if (l != null && l.state.get() == state) {
+            if (l.none) return null;
+            Model m = l.model.get();
+            if (m != null) return m;
+        }
         synchronized (BOUND) { return BOUND.get(state); }
     }
     /** Debug label of the chamber density in the noise settings (SpeleoCaveCompiler.ROOM_LABEL). */

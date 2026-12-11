@@ -38,7 +38,8 @@ abstract class DeepStructureMixin {
                                                                                     @Local(argsOnly = true) Structure.GenerationContext context) {
         if (stub.isEmpty() || !(context.chunkGenerator() instanceof NoiseBasedChunkGenerator noise)) return stub;
         Structure self = (Structure) (Object) this;
-        Identifier id = context.registryAccess().lookupOrThrow(Registries.STRUCTURE).getKey(self);
+        Identifier id = context.registryAccess() instanceof net.minecraft.core.RegistryAccess access
+                ? access.lookupOrThrow(Registries.STRUCTURE).getKey(self) : null;
         if (id != null && MARINE.contains(id.toString()) && onIsland(stub, context, noise, id.toString())) return Optional.empty();
         // Nor over a submarine canyon (SeaCanyons): the start stands on the floor at its centre, and a wreck across a canyon
         // wall hung over the cut or sank into the wall (audit 30.11: 6 of 104 ocean structures of seed 20261130 stood over
@@ -75,7 +76,12 @@ abstract class DeepStructureMixin {
         int reach = city ? 64 : 48;
         double low = city ? Y_MIN - 4 : p.getY() - TRIAL_BELOW, high = city ? p.getY() + 20 : p.getY() + 40;
         if (halls != null && halls.intersects(p.getX() - reach, low, p.getZ() - reach, p.getX() + reach, high, p.getZ() + reach)) return Optional.empty();
-        CaveRoomDensity.Model rooms = CaveRoomDensity.model(context.randomState(), noise.generatorSettings().value(), context.registryAccess());
+        var field = dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value());
+        if (field != null && dev.freshgenerator.underground.IceLavaCraters.intersects(context.randomState(), noise, field,
+                dev.freshgenerator.landform.LandformDensity.world(context.randomState(), noise.generatorSettings().value()),
+                new net.minecraft.world.level.levelgen.structure.BoundingBox(p.getX() - reach, (int) low, p.getZ() - reach,
+                        p.getX() + reach, (int) high, p.getZ() + reach))) return Optional.empty();
+        CaveRoomDensity.Model rooms = CaveRoomDensity.model(context.randomState(), noise.generatorSettings().value());
         if (rooms == null) return stub;
         return rooms.domesTouch(p.getX() - REACH, Y_MIN, p.getZ() - REACH, p.getX() + REACH, Y_MAX, p.getZ() + REACH) ? Optional.empty() : stub;
     }
@@ -86,7 +92,7 @@ abstract class DeepStructureMixin {
     private static final int[] BODY_DEPTHS = {10, 22, 34};
     private static boolean bodyInDeepDark(BlockPos p, Structure.GenerationContext context) {
         for (int dy : BODY_DEPTHS) for (int[] o : BODY) {
-            var b = context.biomeResolver().getNoiseBiome(net.minecraft.core.QuartPos.fromBlock(p.getX() + o[0]),
+            var b = context.noiseBiomeResolver().getNoiseBiome(net.minecraft.core.QuartPos.fromBlock(p.getX() + o[0]),
                     net.minecraft.core.QuartPos.fromBlock(p.getY() - dy), net.minecraft.core.QuartPos.fromBlock(p.getZ() + o[1]));
             if (b.is(net.minecraft.world.level.biome.Biomes.DEEP_DARK)) return true;
         }
@@ -184,7 +190,8 @@ abstract class DeepStructureMixin {
         }
         // No village on steep ground (code audit K-07, audit 01.12: houses in cuts of 14-28 blocks and over drops).
         if (jigsaw) {
-            var id = context.registryAccess().lookupOrThrow(Registries.STRUCTURE).getKey(self);
+            var id = context.registryAccess() instanceof net.minecraft.core.RegistryAccess access
+                    ? access.lookupOrThrow(Registries.STRUCTURE).getKey(self) : null;
             var field = dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value());
             if (id != null && field != null && dev.freshgenerator.village.VillageTerrainPlan.villageId(id.toString())) {
                 var ground = field.model().terrain();
@@ -204,8 +211,8 @@ abstract class DeepStructureMixin {
         // The skylight of a garden hall of the lush caves (CaveHalls): its funnel and a margin round it - every candidate,
         // whether it opened or not (no drainage model is read here).
         var halls = dev.freshgenerator.landform.CaveHallDensity.model(context.randomState(), noise.generatorSettings().value());
-        if (halls != null && halls.skyCandidateNear(x, z, dev.freshgenerator.core.CaveHalls.SKY_REACH + 8)) return true;
-        CaveRoomDensity.Model rooms = CaveRoomDensity.model(context.randomState(), noise.generatorSettings().value(), context.registryAccess());
+        if (halls != null && halls.skyCandidateNear(x, z, 8)) return true;
+        CaveRoomDensity.Model rooms = CaveRoomDensity.model(context.randomState(), noise.generatorSettings().value());
         var field = dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value());
         if (rooms == null || field == null) return false;
         var room = rooms.near(x, z);

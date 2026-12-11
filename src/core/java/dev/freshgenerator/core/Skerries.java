@@ -2,8 +2,6 @@ package dev.freshgenerator.core;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /** Skerries (user request 04.12): archipelagos of small rocky islets off the cold coasts - the skerry guard of Norway, the
  * archipelagos of Stockholm and Turku. The ice sheet scoured the bedrock of the coast into low rounded whalebacks (roches
@@ -67,11 +65,7 @@ public final class Skerries {
 
     private final long seed;
     private final GradientNoise cluster, rough;
-    private final ConcurrentHashMap<Long, Object> cells = new ConcurrentHashMap<>();
-    private static final Object NONE = new Object();
-    private record Slot(int ci, int cj, Site site) { }
-    private static final int SLOT_BITS = 6, SLOT_MASK = (1 << SLOT_BITS) - 1;
-    private final AtomicReferenceArray<Slot> table = new AtomicReferenceArray<>(1 << (2 * SLOT_BITS));
+    private final CellMemo<Site> memo = new CellMemo<>();
 
     public Skerries(long seed) {
         this.seed = seed ^ 0x736b65727279L;
@@ -81,20 +75,7 @@ public final class Skerries {
     private double unit(long a, long b) { return GradientNoise.unit(seed, a, b); }
 
     public Site site(int ci, int cj, Fjords.Inputs in) {
-        int idx = (ci & SLOT_MASK) << SLOT_BITS | (cj & SLOT_MASK);
-        Slot s = table.getAcquire(idx);
-        if (s != null && s.ci == ci && s.cj == cj) return s.site;
-        long key = (long) ci << 32 ^ (cj & 0xffffffffL);
-        Object o = cells.get(key);
-        if (o == null) {
-            Site f = build(ci, cj, in);
-            o = f == null ? NONE : f;
-            cells.putIfAbsent(key, o);
-            if (cells.size() > 4096) cells.clear();
-        }
-        Site site = o == NONE ? null : (Site) o;
-        table.setRelease(idx, new Slot(ci, cj, site));
-        return site;
+        return memo.get(ci, cj, (i, j) -> build(i, j, in));
     }
 
     private Site build(int ci, int cj, Fjords.Inputs in) {
@@ -141,6 +122,7 @@ public final class Skerries {
                     islets.add(new Islet(x, z, r, stoss, lee, Math.cos(a), Math.sin(a), top, h));
                 }
             if (islets.size() < 12) continue;
+            if (!in.openSea((int) Math.round(px - nx * 60), (int) Math.round(pz - nz * 60))) continue;
             return new Site(islets);
         }
         return null;

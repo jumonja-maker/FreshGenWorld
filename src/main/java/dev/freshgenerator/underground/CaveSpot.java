@@ -5,7 +5,7 @@ import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.landform.LandformDensity;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeResolver;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
@@ -38,14 +38,14 @@ public final class CaveSpot {
     private final BaseTerrain terrain;
     private final LandformDensity.World landforms;
     private final CaveBiomes caves;
-    private final BiomeResolver original, land, landAbove;
+    private final NoiseBiomeResolver original, land, landAbove;
     private final long seed;
     private final int minY;
     private final HydroField.Column column = new HydroField.Column();
     private final java.util.HashMap<Long, Holder<Biome>> cells = new java.util.HashMap<>();
 
-    private CaveSpot(DensitySampler density, HydroField field, LandformDensity.World landforms, CaveBiomes caves, BiomeResolver original,
-                     BiomeResolver land, BiomeResolver landAbove, long seed, int minY) {
+    private CaveSpot(DensitySampler density, HydroField field, LandformDensity.World landforms, CaveBiomes caves, NoiseBiomeResolver original,
+                     NoiseBiomeResolver land, NoiseBiomeResolver landAbove, long seed, int minY) {
         this.density = density; this.field = field; this.terrain = field.model().terrain(); this.landforms = landforms;
         this.caves = caves; this.original = original; this.land = land; this.landAbove = landAbove; this.seed = seed; this.minY = minY;
     }
@@ -54,8 +54,8 @@ public final class CaveSpot {
      * layer, as the chunk fills it (rivers, islands, coasts); landAbove: the same without the rivers - the cave layer reads
      * the land above from it, as in the chunk (from the raw source a stony shore the chunk turned into badlands let the
      * search answer dripstone caves in the badlands, audit 30.11, seed 13579 X353 Y7 Z577). */
-    public static CaveSpot of(RandomState state, NoiseGeneratorSettings settings, HydroField field, CaveBiomes caves, BiomeResolver original,
-                              BiomeResolver land, BiomeResolver landAbove) {
+    public static CaveSpot of(RandomState state, NoiseGeneratorSettings settings, HydroField field, CaveBiomes caves, NoiseBiomeResolver original,
+                              NoiseBiomeResolver land, NoiseBiomeResolver landAbove) {
         if (settings == null || field == null || caves == null) return null;
         LandformDensity.World landforms = LandformDensity.boundWorld(state);
         if (landforms == null) return null;
@@ -81,7 +81,7 @@ public final class CaveSpot {
     /** A place to stand (the block of the feet: {x, y, z}) in the cell column (qx, qz) in a wanted cave biome, the highest
      * one, or null (also once the search has spent BUDGET on places: the search runs on the server thread). */
     public int[] find(int qx, int qz, Predicate<Holder<Biome>> wanted) {
-        if (spent > BUDGET) return null;
+        if (spent >= columnBudget) return null;
         long t0 = System.nanoTime();
         boolean was = dev.freshgenerator.hydrology.HydrologyDensity.readBuiltOnly(true);
         try {
@@ -92,6 +92,7 @@ public final class CaveSpot {
             // probe stands for (the search steps 32 blocks; small caves of a rare biome fell between the probes - lush caves
             // 1.4 km from the spawn of seed 13579 were not found, audit 30.11).
             for (int[] o : AROUND) {
+                if (spent + (System.nanoTime() - t0) >= columnBudget) break;
                 s = findIn(qx + o[0], qz + o[1], wanted);
                 if (s != null) return s;
             }
@@ -111,6 +112,40 @@ public final class CaveSpot {
      * failed native one (10-13 s, audit 30.11). */
     static final long BUDGET = 10_000_000_000L;
     private long spent;
+    private long columnBudget = BUDGET;
+
+    /** A search limited to the ice tiers can inspect exact hall sites as well as the native grid columns. */
+    public void reserveHallSearch() { columnBudget = BUDGET * 3 / 4; }
+
+    public net.minecraft.core.BlockPos iceHallSpot(net.minecraft.server.level.ServerLevel server, int ox, int oz,
+                                                    int radius, Predicate<Holder<Biome>> wanted, int remainingChecks) {
+        long deadline = System.nanoTime() + Math.max(0L, BUDGET - spent);
+        int cell = dev.freshgenerator.core.CaveHalls.CELL, ci = Math.floorDiv(ox, cell), cj = Math.floorDiv(oz, cell);
+        int rings = radius / cell + 1;
+        for (int r = 0; r <= rings; r++) {
+            for (int dj = -r; dj <= r; dj++) for (int di = -r; di <= r; di++) {
+                if (Math.max(Math.abs(di), Math.abs(dj)) != r) continue;
+                if (remainingChecks <= 0 || System.nanoTime() >= deadline) return null;
+                var h = caves.iceHall(ci + di, cj + dj, wanted);
+                if (h == null) continue;
+                // Pillars can stand in the very centre. Choose a genuinely open floor from the carved shape.
+                for (int k = 0; k < 9; k++) {
+                    int x = (int)Math.round(h.x) + (k % 3 - 1) * 8, z = (int)Math.round(h.z) + (k / 3 - 1) * 8;
+                    long dx = (long)x - ox, dz = (long)z - oz;
+                    if (dx * dx + dz * dz > (long) radius * radius) continue;
+                    int y = (int)Math.ceil(h.floor(x, z)) + 1;
+                    if (h.density(x, y + 2, z, 2) >= 0 || IceLavaCraters.possibleThermal(seed, x, y, z)) continue;
+                    if (remainingChecks-- <= 0 || System.nanoTime() >= deadline) return null;
+                    var at = refine(server, new int[] {x, y, z}, wanted);
+                    if (at != null) {
+                        dx = (long)at.getX() - ox; dz = (long)at.getZ() - oz;
+                        if (dx * dx + dz * dz <= (long)radius * radius) return at;
+                    }
+                }
+            }
+        }
+        return null;
+    }
 
     private int[] findIn(int qx, int qz, Predicate<Holder<Biome>> wanted) {
         int cx = (qx << 2) + 2, cz = (qz << 2) + 2;
@@ -148,7 +183,7 @@ public final class CaveSpot {
                 for (int y = (qy << 2) + 3; y >= qy << 2; y--) {
                     if (y + 1 > top || y - 1 < bottom) continue;
                     if (state(x, y, z, tube, d, y - y0) != 0 || state(x, y + 1, z, tube, d, y + 1 - y0) != 0 || state(x, y - 1, z, tube, d, y - 1 - y0) != 1) continue;
-                    if (!safe(kind, x, z)) continue;
+                    if (!safe(kind, x, y, z)) continue;
                     if (!blended(x, y, z, wanted) || !blended(x, y + 1, z, wanted)) continue;
                     // Three blocks of air over the floor: the feet a block over it - the floor of a cave carries what the
                     // features put there after the noise (an azalea bush of a lush cave, a stalagmite, a knob of basalt),
@@ -200,12 +235,14 @@ public final class CaveSpot {
         for (int dy = 0; dy <= 1; dy++) {
             p.set(x, y + dy, z);
             var s = level.getBlockState(p);
-            if (!s.getFluidState().isEmpty() || !s.getCollisionShape(level, p).isEmpty()) return false;
+            if (!s.getFluidState().isEmpty() || !s.getCollisionShape(level, p).isEmpty()
+                    || s.is(net.minecraft.world.level.block.Blocks.POWDER_SNOW)) return false;
         }
         p.set(x, y - 1, z);
         var floor = level.getBlockState(p);
         return floor.getFluidState().isEmpty() && floor.isFaceSturdy(level, p, net.minecraft.core.Direction.UP)
-                && !floor.is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK);
+                && !floor.is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK) && !floor.is(net.minecraft.world.level.block.Blocks.BRITTLE_ICE)
+                && !floor.is(net.minecraft.world.level.block.Blocks.POWDER_SNOW) && !floor.is(net.minecraft.world.level.block.Blocks.ICICLE);
     }
 
     /** Columns of a cell in the order they are tried (its middle first: a block reads the cells round it). */
@@ -232,7 +269,8 @@ public final class CaveSpot {
         return true;
     }
     /** Whether the floor at (x, z) and round it is safe to stand on in a cave of the kind (no lava, magma, boiling pool). */
-    private boolean safe(int kind, int x, int z) {
+    private boolean safe(int kind, int x, int y, int z) {
+        if (CaveDecor.isIce(kind) && IceLavaCraters.possibleThermal(seed, x, y, z)) return false;
         for (int d = 0; d < 5; d++) {
             int nx = x + (d == 1 ? 1 : d == 2 ? -1 : 0), nz = z + (d == 3 ? 1 : d == 4 ? -1 : 0);
             if (kind == CaveDecor.MAGMA && !CaveDecor.hotFloorSafe(seed, nx, nz)) return false;
@@ -241,6 +279,8 @@ public final class CaveSpot {
         return true;
     }
     private int kind(Holder<Biome> b) {
+        if (b.is(CaveBiomes.UPPER_ICE_CAVES)) return CaveDecor.UPPER_ICE;
+        if (b.is(CaveBiomes.ICE_CAVES)) return CaveDecor.ICE;
         if (b.is(CaveBiomes.MAGMA_CAVES)) return CaveDecor.MAGMA;
         if (b.is(CaveBiomes.LAVA_TUBES)) return CaveDecor.TUBES;
         if (b.is(CaveBiomes.SULFUR_CAVES)) return CaveDecor.SULFUR;

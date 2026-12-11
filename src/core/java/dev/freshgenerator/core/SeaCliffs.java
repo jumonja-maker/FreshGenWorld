@@ -2,8 +2,6 @@ package dev.freshgenerator.core;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /** Cliffed coasts (user request 08.12): where high land meets the open sea, the waves cut the foot of the slope back into a
  * cliff and leave a wave-cut platform (a shore platform, a bench) at the low-tide level in front of it, with rock pools in
@@ -48,11 +46,7 @@ public final class SeaCliffs {
 
     private final long seed;
     private final GradientNoise rough, pools;
-    private final ConcurrentHashMap<Long, Object> cells = new ConcurrentHashMap<>();
-    private static final Object NONE = new Object();
-    private record Slot(int ci, int cj, Object v) { }
-    private static final int SLOT_BITS = 6, SLOT_MASK = (1 << SLOT_BITS) - 1;
-    private final AtomicReferenceArray<Slot> table = new AtomicReferenceArray<>(1 << (2 * SLOT_BITS));
+    private final CellMemo<Site> memo = new CellMemo<>();
 
     public SeaCliffs(long seed) {
         this.seed = seed ^ 0x636c69666673L;
@@ -62,20 +56,7 @@ public final class SeaCliffs {
     private double unit(long a, long b) { return GradientNoise.unit(seed, a, b); }
 
     public Site site(int ci, int cj, Fjords.Inputs in) {
-        int idx = (ci & SLOT_MASK) << SLOT_BITS | (cj & SLOT_MASK);
-        Slot s = table.getAcquire(idx);
-        if (s != null && s.ci == ci && s.cj == cj) return (Site) s.v;
-        long key = (long) ci << 32 ^ (cj & 0xffffffffL);
-        Object o = cells.get(key);
-        if (o == null) {
-            Site b = build(ci, cj, in);
-            o = b == null ? NONE : b;
-            cells.putIfAbsent(key, o);
-            if (cells.size() > 4096) cells.clear();
-        }
-        Site v = o == NONE ? null : (Site) o;
-        table.setRelease(idx, new Slot(ci, cj, v));
-        return v;
+        return memo.get(ci, cj, (i, j) -> build(i, j, in));
     }
 
     /** The retreat of the cliff line at a point (blocks inland of the shore contour). */
@@ -115,6 +96,8 @@ public final class SeaCliffs {
             }
             if (best == null || run.size() > best.size()) best = run;
             if (best.size() < 7) continue;
+            double[] mid = best.get(best.size() / 2);
+            if (!in.openSea((int) Math.round(mid[0] - mid[2] * 26), (int) Math.round(mid[1] - mid[3] * 26))) continue;
             int m = best.size();
             double[] xs = new double[m], zs = new double[m], nxs = new double[m], nzs = new double[m], ws = new double[m], rs = new double[m];
             double ax = Double.MAX_VALUE, az = Double.MAX_VALUE, bx = -Double.MAX_VALUE, bz = -Double.MAX_VALUE;

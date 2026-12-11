@@ -12,10 +12,11 @@ public final class RoadMaterials {
         if (biome.contains("pale_garden")) return "pale_oak";
         if (biome.contains("dark_forest")) return "dark_oak";
         if (biome.contains("birch")) return "birch";
-        if (biome.contains("jungle") || biome.contains("bamboo")) return "jungle";
-        if (biome.contains("savanna")) return "acacia";
+        if (biome.contains("jungle") || biome.contains("bamboo") || biome.contains("monsoon") || biome.contains("cloud_forest")) return "jungle";
+        if (biome.contains("savanna") || biome.contains("dry_woodland")) return "acacia";
         if (biome.contains("taiga") || biome.contains("snowy") || biome.contains("grove") || biome.contains("frozen")
-                || biome.contains("ice") || biome.contains("peaks") || biome.contains("slopes")) return "spruce";
+                || biome.contains("ice") || biome.contains("peaks") || biome.contains("slopes")
+                || biome.contains("alpine_heath") || biome.contains("tundra") || biome.contains("mire")) return "spruce";
         return "oak";
     }
 

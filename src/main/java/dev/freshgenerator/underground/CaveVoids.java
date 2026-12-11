@@ -133,25 +133,11 @@ public final class CaveVoids {
         catch (RuntimeException e) { return null; }
     }
 
-    /** After the decoration of chunk (cx, cz): the voids of each chunk of its 3 x 3 whose every neighbour has been decorated
-     * as well are needed no more and are forgotten. The features of a chunk run one chunk at a time, and a chunk counts as
-     * decorated once its status reached FEATURES - a neighbour decorated at this moment still reads its voids. Only from
-     * chunks still being generated: a full chunk is not changed from here. */
-    static void release(WorldGenLevel level, int cx, int cz) {
-        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-            ChunkAccess n = chunk(level, cx + i, cz + j);
-            if (!(n instanceof ProtoChunk) || n instanceof ImposterProtoChunk || !((AttachmentTarget) n).hasAttached(Kept.TYPE)) continue;
-            if (decoratedRound(level, cx, cz, cx + i, cz + j)) ((AttachmentTarget) n).removeAttached(Kept.TYPE);
+    /** Drops the temporary voids attachment on this chunk itself once it enters LIGHT (after all 8 neighbours finished
+     * FEATURES) or FULL, avoiding unsynchronized cross-chunk ProtoChunk mutation during parallel/C2ME decoration. */
+    public static void releaseOwn(ChunkAccess chunk) {
+        if (chunk instanceof ProtoChunk && !(chunk instanceof ImposterProtoChunk) && ((AttachmentTarget) chunk).hasAttached(Kept.TYPE)) {
+            ((AttachmentTarget) chunk).removeAttached(Kept.TYPE);
         }
-    }
-    /** Whether every chunk of the 3 x 3 round (nx, nz) but the one being decorated (cx, cz) has been decorated. */
-    private static boolean decoratedRound(WorldGenLevel level, int cx, int cz, int nx, int nz) {
-        for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) {
-            int x = nx + a, z = nz + b;
-            if (x == cx && z == cz) continue;
-            ChunkAccess m = chunk(level, x, z);
-            if (m == null || !m.getPersistedStatus().isOrAfter(ChunkStatus.FEATURES)) return false;
-        }
-        return true;
     }
 }

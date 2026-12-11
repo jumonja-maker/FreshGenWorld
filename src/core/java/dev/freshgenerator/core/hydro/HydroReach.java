@@ -998,9 +998,14 @@ public final class HydroReach {
         java.util.ArrayList<HydroReach> receivers = new java.util.ArrayList<>();
         HydroReach downstream = m.reach(to);
         if (downstream != null && downstream.wet) receivers.add(downstream);
+        double myArea = m.area(from);
         for (long sib : m.wetSiblings(to, from)) {
             HydroReach r = m.reach(sib);
-            if (r != null && r.wet && m.area(sib) >= m.area(from)) receivers.add(r);
+            if (r == null || !r.wet) continue;
+            double sa = m.area(sib);
+            // Strict total order on siblings at the same confluence node: guarantees an acyclic DAG when reading a
+            // higher-priority sibling's actual water profile along its uphill length (iter53 A-5).
+            if (sa > myArea || (sa == myArea && sib < from)) receivers.add(r);
         }
         if (receivers.isEmpty()) return out;
         double[] pr = new double[2];
@@ -1015,11 +1020,16 @@ public final class HydroReach {
                     q.project(bx, bz, pr);
                     // The part of a receiver inside a sink (a rift floor) carves nothing outside it (HydroField.evaluate).
                     if (pr[1] >= q.sinkArc(m) && !m.inputs.sink((int) Math.floor(bx), (int) Math.floor(bz))) continue;
+                    // For the downstream reach (q.from == to), the water starts at bottom and falls away. For an uphill
+                    // sibling reach (q.to == to), its valley floor at arc pr[1] stands at q's own water level there, NOT
+                    // at bottom 30-50 blocks downhill (iter53 A-5, seed 374819264051 X1925 Z597: dragged an adjacent alpine
+                    // stream 65 blocks underground into a 76-block vertical slot canyon).
+                    double qLevel = q.to == to ? Math.max(bottom, q.core(m).waterAt(pr[1])) : bottom;
                     double qHalf = q.width(pr[1]) / 2, xb = pr[0] - qHalf, c;
-                    if (xb <= 0) c = bottom;
+                    if (xb <= 0) c = qLevel;
                     else {
                         double qfp = q.floodplainAt(pr[1]), qb = q.bankAt(pr[1]);
-                        double zq = xb <= qfp ? bottom + Math.min(0.4 + 1.6 * xb, qb + 0.4) : bottom + qb + 0.4 + q.riseAt(pr[1], xb - qfp);
+                        double zq = xb <= qfp ? qLevel + Math.min(0.4 + 1.6 * xb, qb + 0.4) : qLevel + qb + 0.4 + q.riseAt(pr[1], xb - qfp);
                         c = zq - 1 - 1e-6;
                     }
                     out[i] = Math.min(out[i], Math.max(bottom, c));

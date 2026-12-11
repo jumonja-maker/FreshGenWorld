@@ -106,15 +106,23 @@ public final class Strata {
     }
 
     /** Province weights of a place (each 0..1): the volcanic weight (Geology), the ancient massif (Craton), the karst margin,
-     * the hot zone, the ground height (mountains). */
+     * the hot dry zone (zoneT and regional moisture), the ground height (mountains). */
     public static double[] weights(double volcanic, double massif, double karst, double zoneT, double ground) {
+        return weights(volcanic, massif, karst, zoneT, -0.3, ground);
+    }
+    /** Province weights with regional moisture gating the arid red beds so humid warm coasts keep grey rock (iter51,
+     * seed -38291746501827 X2125 Z-536: orange terracotta and sandstone under green plains/sparse_jungle). */
+    public static double[] weights(double volcanic, double massif, double karst, double zoneT, double moisture, double ground) {
         double[] w = new double[PROVINCES];
         w[BACKGROUND] = 0.35;
         w[FOLDED] = smooth(112, 172, ground);
         w[MASSIF] = smooth(0.35, 0.75, massif) * 0.95;
         w[LIMESTONE] = smooth(Landforms.KARST - 0.02, Landforms.KARST + 0.12, karst) * (1 - smooth(150, 200, ground)) * 0.9;
         w[VOLCANIC] = smooth(0.15, 0.55, volcanic) * 1.1;
-        w[ARID] = smooth(0.42, 0.56, zoneT) * 1.05;
+        // Arid red beds appear in deserts/badlands (zoneT >= 0.55, where regional moisture is not the dryness signal)
+        // and warm dry climates (moisture < 0): never on humid tropical green coasts (iter51, S2 X2125 Z-536).
+        double aridDry = Math.max(smooth(0.55, 0.65, zoneT), 1 - smooth(-0.15, 0.02, moisture));
+        w[ARID] = smooth(0.42, 0.56, zoneT) * aridDry * 1.05;
         return w;
     }
     /** The province of a column from its weights, dithered by a smooth noise per province (winding contacts). */

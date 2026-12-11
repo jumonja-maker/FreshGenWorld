@@ -62,9 +62,28 @@ public final class FreshGenerator implements ModInitializer {
             net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.PLACED_FEATURE,dev.freshgenerator.landform.SurfaceDebris.ID));
         // Broken generation invariants go to the game log, once each (core Diagnostics; code audit 24.11 K-4).
         dev.freshgenerator.core.Diagnostics.sink=LOG::warn;
-        // Release per-thread Distant Horizons point-lookup memos when a world closes so closed worlds are never retained.
-        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPED.register(
-            server -> dev.freshgenerator.hydrology.HydroBiomes.clearPointMemos());
+        // Release cached world references and queued background work when a server stops so closed worlds are never retained.
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            dev.freshgenerator.hydrology.HydroBiomes.clearPointMemos();
+            dev.freshgenerator.hydrology.HydroIce.clearOnStop();
+            dev.freshgenerator.hydrology.FastChunkFill.clearCaches();
+            dev.freshgenerator.hydrology.HydrologyDensity.clearLast();
+            dev.freshgenerator.hydrology.SeaReach.clearLast();
+            dev.freshgenerator.landform.LandformDensity.clearLast();
+            dev.freshgenerator.landform.LandformHeat.clearOnStop();
+            dev.freshgenerator.landform.WarmForestBand.clearLast();
+            dev.freshgenerator.landform.CaveRoomDensity.clearLast();
+            dev.freshgenerator.landform.CaveHallDensity.clearLast();
+            dev.freshgenerator.landform.MaterialRuleOptimizer.clearLast();
+            dev.freshgenerator.landform.IslandBiomes.clearLast();
+            dev.freshgenerator.landform.SurfaceDebris.clearLast();
+            dev.freshgenerator.climate.SnowCover.clearLast();
+            dev.freshgenerator.forest.ForestWorldMemo.clearLast();
+            dev.freshgenerator.underground.CaveBiomes.clearLast();
+            dev.freshgenerator.underground.IceLavaCraters.clearLast();
+            dev.freshgenerator.underground.UnderLayers.clearLast();
+            dev.freshgenerator.road.RoadNetwork.clearOnStop();
+        });
         LOG.info("One world; regional biome climate, local habitats, drainage network and native snow authority.");
     }
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger("FreshGenerator");

@@ -24,12 +24,14 @@ public final class LandBiomeCompiler {
     public static final String OVERWORLD_TAG = UndergroundCompiler.OVERWORLD_TAG;
     /** Native biome tags the land biomes join (gameplay: animal variants, rabbits, mountains, forests). */
     public static final Map<String, List<String>> TAGS = new TreeMap<>(Map.of(
-            "spawns_warm_variant_farm_animals", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.SALT_FLAT, LandBiomeRules.CLOUD_FOREST, LandBiomeRules.VOLCANIC_FIELD),
-            "spawns_cold_variant_farm_animals", List.of(LandBiomeRules.COLD_STEPPE, LandBiomeRules.PARAMO, LandBiomeRules.TUNDRA, LandBiomeRules.MIRE, LandBiomeRules.ARID_HIGHLANDS),
-            "spawns_warm_variant_frogs", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.CLOUD_FOREST),
-            "spawns_gold_rabbits", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.SALT_FLAT),
-            "is_mountain", List.of(LandBiomeRules.ARID_HIGHLANDS, LandBiomeRules.PARAMO),
-            "is_forest", List.of(LandBiomeRules.CLOUD_FOREST)));
+            "spawns_warm_variant_farm_animals", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.SALT_FLAT, LandBiomeRules.CLOUD_FOREST, LandBiomeRules.VOLCANIC_FIELD,
+                    LandBiomeRules.DRY_WOODLAND, LandBiomeRules.MONSOON_FOREST),
+            "spawns_cold_variant_farm_animals", List.of(LandBiomeRules.COLD_STEPPE, LandBiomeRules.PARAMO, LandBiomeRules.TUNDRA, LandBiomeRules.MIRE, LandBiomeRules.ARID_HIGHLANDS,
+                    LandBiomeRules.ALPINE_HEATH),
+            "spawns_warm_variant_frogs", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.CLOUD_FOREST, LandBiomeRules.MONSOON_FOREST),
+            "spawns_gold_rabbits", List.of(LandBiomeRules.SEMI_DESERT, LandBiomeRules.SALT_FLAT, LandBiomeRules.DRY_WOODLAND),
+            "is_mountain", List.of(LandBiomeRules.ARID_HIGHLANDS, LandBiomeRules.PARAMO, LandBiomeRules.ALPINE_HEATH),
+            "is_forest", List.of(LandBiomeRules.CLOUD_FOREST, LandBiomeRules.DRY_WOODLAND, LandBiomeRules.MONSOON_FOREST)));
     public static final Set<String> FILES;
     static {
         Set<String> f = new TreeSet<>();
@@ -77,17 +79,55 @@ public final class LandBiomeCompiler {
                         "minecraft:patch_large_fern", "minecraft:patch_leaf_litter", "minecraft:brown_mushroom_normal", "minecraft:red_mushroom_normal",
                         "minecraft:vines")));
         // Tundra: the open cold edge next to the snow - no snow on it (the summer land), sparse vegetation, rabbits and foxes.
+        // Open sunlit biomes omit brown_mushroom_*: without tree canopy shade or podzol, mushrooms placed before sky light
+        // break into dropped items on first tick (audit of a36794bd: 145 popped in R1 mire, 70 in R5 mire, 21 in R1 alpine_heath).
         output.put(VanillaAssets.path("biome", LandBiomeRules.TUNDRA), biome(vanilla, "minecraft:taiga", order,
                 .18, .45, true, "#3d57d6", "#9aa05f", "#7f8a52", null, null,
                 creatures(e("minecraft:rabbit", 8, 2, 3), e("minecraft:fox", 6, 2, 4), e("minecraft:sheep", 4, 2, 4), e("minecraft:wolf", 2, 2, 4)),
-                List.of("minecraft:glow_lichen", "minecraft:trees_snowy", "minecraft:patch_grass_badlands", "minecraft:patch_berry_common",
-                        "minecraft:brown_mushroom_normal")));
-        // Mire: the boreal bog - dark peaty water, sparse spruce, ferns, berries, pools with lily pads (the pools: SurfaceDebris).
+                List.of("minecraft:glow_lichen", "minecraft:trees_snowy", "minecraft:patch_grass_badlands", "minecraft:patch_berry_common")));
+        // Mire: the boreal bog - dark peaty water, sparse spruce, ferns, berries (lily pads placed by HydroDecor only on
+        // unfrozen water: vanilla patch_waterlily had no ice check and left pads on solid ice in cold zones, iter53 A-3).
         output.put(VanillaAssets.path("biome", LandBiomeRules.MIRE), biome(vanilla, "minecraft:taiga", order,
                 .22, .9, true, "#4b5a3d", "#7f8f4f", "#6c7c45", null, null,
                 creatures(e("minecraft:rabbit", 4, 2, 3), e("minecraft:fox", 4, 2, 4), e("minecraft:frog", 6, 2, 4)),
                 List.of("minecraft:glow_lichen", "minecraft:patch_large_fern", "minecraft:trees_snowy", "minecraft:patch_grass_taiga_2",
-                        "minecraft:patch_waterlily", "minecraft:brown_mushroom_taiga", "minecraft:patch_berry_rare")));
+                        "minecraft:patch_berry_rare")));
+        // Alpine heath (Korner 2003 treeline ecotone: krummholz and dwarf-shrub heath above closed forest, below permanent snow;
+        // WRB Umbrisol/Cambisol). Exactly one tree feature (trees_snowy) so ForestWorldMemo joins it into ForestEcotone.
+        output.put(VanillaAssets.path("biome", LandBiomeRules.ALPINE_HEATH), biome(vanilla, "minecraft:taiga", order,
+                .22, .55, true, "#3f76e4", "#8a9a5b", "#6e8a4a", null, null,
+                creatures(e("minecraft:goat", 4, 1, 3), e("minecraft:sheep", 8, 2, 4), e("minecraft:rabbit", 6, 2, 3), e("minecraft:fox", 4, 2, 4)),
+                List.of("minecraft:glow_lichen", "minecraft:patch_large_fern", "minecraft:trees_snowy", "minecraft:flower_meadow",
+                        "minecraft:patch_grass_meadow", "minecraft:patch_bush", "minecraft:patch_berry_common")));
+        // Dry woodland (Olson 2001 Biome 12 / Holdridge: Mediterranean woodland/scrub ecotone between forest/plains and savanna;
+        // WRB Luvisol/Cambisol). One tree feature (trees_savanna) so ForestEcotone blends oaks from neighbouring forest seamlessly.
+        output.put(VanillaAssets.path("biome", LandBiomeRules.DRY_WOODLAND), biome(vanilla, "minecraft:savanna", order,
+                1.1, .25, true, "#3f76e4", "#a3b25a", "#8fa044", null, null,
+                creatures(e("minecraft:sheep", 8, 2, 4), e("minecraft:horse", 4, 2, 4), e("minecraft:cow", 4, 2, 4),
+                        e("minecraft:rabbit", 6, 2, 3), e("minecraft:armadillo", 4, 1, 2), e("minecraft:wolf", 2, 2, 3)),
+                List.of("minecraft:glow_lichen", "minecraft:patch_bush", "minecraft:trees_savanna", "minecraft:flower_warm",
+                        "minecraft:patch_grass_savanna", "minecraft:patch_dry_grass_badlands", "minecraft:patch_leaf_litter",
+                        "minecraft:patch_dead_bush", "minecraft:patch_sugar_cane")));
+        // Fen (Rydin & Jeglum, The Biology of Peatlands: minerotrophic lagg collar round swamps and mires; WRB Gleysol).
+        // Intermediate water colour bridges #3f76e4 and swamp/mire; one tree feature (trees_plains) for ecotone blending.
+        // Lily pads come from ice-aware HydroDecor instead of vanilla patch_waterlily (iter53 A-3, seed 548302917463).
+        output.put(VanillaAssets.path("biome", LandBiomeRules.FEN), biome(vanilla, "minecraft:plains", order,
+                .55, .85, true, "#507a78", "#6fa35a", "#5d8c46", null, null,
+                creatures(e("minecraft:frog", 8, 2, 5), e("minecraft:sheep", 6, 2, 4), e("minecraft:cow", 4, 2, 4),
+                        e("minecraft:rabbit", 4, 2, 3), e("minecraft:fox", 3, 2, 4)),
+                List.of("minecraft:glow_lichen", "minecraft:patch_tall_grass_2", "minecraft:patch_large_fern", "minecraft:trees_plains",
+                        "minecraft:flower_swamp", "minecraft:patch_grass_normal",
+                        "minecraft:patch_sugar_cane_swamp", "minecraft:patch_firefly_bush_near_water")));
+        // Monsoon / seasonal subtropical forest (Murphy & Lugo 1986; Holdridge; WRB Acrisol): bridges broadleaf forest and dry
+        // woodland/savanna into lowland rainforest below cloud forest. One tree feature (trees_sparse_jungle) without a vine wall.
+        output.put(VanillaAssets.path("biome", LandBiomeRules.MONSOON_FOREST), biome(vanilla, "minecraft:sparse_jungle", order,
+                .88, .85, true, "#3f76e4", "#6db84a", "#4f9a2e", null, null,
+                creatures(e("minecraft:parrot", 12, 1, 2), e("minecraft:frog", 4, 2, 4), e("minecraft:chicken", 8, 4, 4),
+                        e("minecraft:pig", 8, 4, 4), e("minecraft:cow", 4, 2, 4)),
+                List.of("minecraft:glow_lichen", "minecraft:bamboo_light", "minecraft:patch_large_fern", "minecraft:trees_sparse_jungle",
+                        "minecraft:patch_bush", "minecraft:flower_warm", "minecraft:patch_grass_jungle", "minecraft:patch_leaf_litter",
+                        "minecraft:brown_mushroom_normal", "minecraft:red_mushroom_normal", "minecraft:patch_sugar_cane",
+                        "minecraft:patch_firefly_bush_near_water", "minecraft:patch_melon_sparse")));
         // The overworld tag gains the land biomes; the gameplay tags each their members.
         JsonObject overworld = Objects.requireNonNull(output.get(OVERWORLD_TAG), "Missing overworld tag").getAsJsonObject().deepCopy();
         for (String id : LandBiomeRules.BIOMES) overworld.getAsJsonArray("values").add(id);
@@ -215,6 +255,10 @@ public final class LandBiomeCompiler {
         mine.add(biomeIs(LandBiomeRules.VOLCANIC_FIELD, volcanicField()));
         mine.add(biomeIs(LandBiomeRules.TUNDRA, tundra()));
         mine.add(biomeIs(LandBiomeRules.MIRE, mire()));
+        mine.add(biomeIs(LandBiomeRules.ALPINE_HEATH, alpineHeath()));
+        mine.add(biomeIs(LandBiomeRules.DRY_WOODLAND, dryWoodland()));
+        mine.add(biomeIs(LandBiomeRules.FEN, fen()));
+        mine.add(biomeIs(LandBiomeRules.MONSOON_FOREST, monsoonForest()));
         // After the two landform rules (top and below it), before every biome rule.
         JsonArray now = new JsonArray();
         for (int i = 0; i < seq.size(); i++) {
@@ -316,6 +360,50 @@ public final class LandBiomeCompiler {
                         noise("minecraft:surface", -9, -.3, block("minecraft:tuff")),
                         block("minecraft:grass_block")),
                 List.of(layer(2, block("minecraft:coarse_dirt")), layer(5, block("minecraft:tuff")), layer(8, block("minecraft:basalt"))));
+    }
+    /** Alpine heath (WRB Umbrisol / Cambisol, Korner 2003): muted mountain turf with podzol, moss cushions and coarse scree,
+     * dark acidic topsoil over rocky colluvium and weathered andesite. No polar permafrost gravel nets. */
+    private static JsonObject alpineHeath() {
+        return profile(sequence(steep(block("minecraft:stone"), loose("minecraft:gravel")),
+                        noise("minecraft:powder_snow", .48, 9, block("minecraft:moss_block")),
+                        noise("minecraft:surface", .36, 9, block("minecraft:podzol")),
+                        noise("minecraft:packed_ice", .52, 9, block("minecraft:coarse_dirt")),
+                        block("minecraft:grass_block")),
+                List.of(layer(2, block("minecraft:dirt")), layer(3, block("minecraft:coarse_dirt")),
+                        layer(6, sequence(noise("minecraft:gravel", -.15, 9, block("minecraft:andesite")), block("minecraft:stone")))));
+    }
+    /** Dry woodland (WRB Luvisol / Cambisol, Olson 2001 Biome 12): warm olive turf with coarse-soil patches on crests,
+     * clay/terracotta-enriched subsoil horizon (no zebra stripes) over weathered granite and stone. */
+    private static JsonObject dryWoodland() {
+        return profile(sequence(steep(block("minecraft:stone"), loose("minecraft:gravel")),
+                        noise("minecraft:surface", .28, 9, block("minecraft:coarse_dirt")),
+                        block("minecraft:grass_block")),
+                List.of(layer(2, block("minecraft:dirt")),
+                        layer(4, sequence(noise("minecraft:calcite", .35, 9, block("minecraft:clay")),
+                                noise("minecraft:gravel", .55, 9, block("minecraft:terracotta")), block("minecraft:coarse_dirt"))),
+                        layer(6, sequence(noise("minecraft:gravel", -.2, 9, block("minecraft:granite")), block("minecraft:stone")))));
+    }
+    /** Fen (WRB Gleysol / shallow Histosol, Rydin & Jeglum): lush sedge turf with mud only in small wet hollows and moss
+     * cushions, dark wet topsoil over a gleyed clay seal. */
+    private static JsonObject fen() {
+        return profile(sequence(steep(block("minecraft:dirt"), block("minecraft:coarse_dirt")),
+                        noise("minecraft:ice", -9, -.55, block("minecraft:mud")),
+                        noise("minecraft:powder_snow", .58, 9, block("minecraft:moss_block")),
+                        block("minecraft:grass_block")),
+                List.of(layer(2, sequence(noise("minecraft:ice", -9, -.25, block("minecraft:mud")), block("minecraft:dirt"))),
+                        layer(4, block("minecraft:clay")), layer(6, block("minecraft:dirt"))));
+    }
+    /** Monsoon forest (WRB Acrisol, Murphy & Lugo 1986): deep lush turf with podzol and rooted soil under the canopy,
+     * fertile topsoil over an argic clay/terracotta subsoil and weathered rock. */
+    private static JsonObject monsoonForest() {
+        return profile(sequence(steep(block("minecraft:stone"), block("minecraft:mossy_cobblestone")),
+                        noise("minecraft:surface", .42, 9, block("minecraft:podzol")),
+                        noise("minecraft:powder_snow", .52, 9, block("minecraft:rooted_dirt")),
+                        block("minecraft:grass_block")),
+                List.of(layer(2, block("minecraft:dirt")),
+                        layer(5, sequence(noise("minecraft:calcite", .20, 9, block("minecraft:clay")),
+                                noise("minecraft:gravel", .50, 9, block("minecraft:terracotta")), block("minecraft:dirt"))),
+                        layer(7, sequence(noise("minecraft:gravel", -.25, 9, block("minecraft:andesite")), block("minecraft:stone")))));
     }
 
     /** A ground profile: the top block (on the floor, not under water) and the layers below it (each to a depth). */

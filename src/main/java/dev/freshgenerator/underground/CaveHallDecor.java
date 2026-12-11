@@ -30,17 +30,20 @@ final class CaveHallDecor {
     static final int SITE = 7;
     static final double COLUMN_R = 1.0, COLUMN_R_VAR = 1.2;
 
+    private static final CaveHalls.Kind[] HALL_KINDS = {CaveHalls.Kind.ICE, CaveHalls.Kind.DEEP_ICE, CaveHalls.Kind.DRIP};
+
     /** boxes: the structure pieces round the chunk (CaveWater.structures, 20 blocks out). */
     static void dress(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, int minY, long seed, int[] kind, int cells,
                       CaveHallDensity.Model model, java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes,
-                      BlockPos.MutableBlockPos p) {
-        for (CaveHalls.Kind k : new CaveHalls.Kind[]{CaveHalls.Kind.ICE, CaveHalls.Kind.DRIP})
+                      IceDecor ice, BlockPos.MutableBlockPos p) {
+        for (CaveHalls.Kind k : HALL_KINDS)
             for (CaveHalls.Hall h : CaveGardenDecor.here(model, x0, z0, k))
-                new Room(level, chunk, x0, z0, minY, seed, kind, cells, h, boxes, p).dress();
+                new Room(level, chunk, x0, z0, minY, seed, kind, cells, h, boxes, ice, p).dress();
     }
 
     private static final class Room {
         final WorldGenLevel level; final ChunkAccess chunk; final int x0, z0, minY, cells; final long seed; final int[] kind;
+        final IceDecor iceDecor;
         final CaveHalls.Hall h; final BlockPos.MutableBlockPos p;
         final int yLo, yHi, biome;
         /** The boxes of the structure pieces round the chunk: nothing is set by them (a neighbour's corridor cut a column
@@ -49,12 +52,12 @@ final class CaveHallDecor {
         final int[][] runs = new int[256][];
 
         Room(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, int minY, long seed, int[] kind, int cells, CaveHalls.Hall h,
-             java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes, BlockPos.MutableBlockPos p) {
+             java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes, IceDecor iceDecor, BlockPos.MutableBlockPos p) {
             this.level = level; this.chunk = chunk; this.x0 = x0; this.z0 = z0; this.minY = minY; this.seed = seed; this.kind = kind; this.cells = cells;
-            this.h = h; this.p = p; this.boxes = boxes;
+            this.iceDecor = iceDecor; this.h = h; this.p = p; this.boxes = boxes;
             yLo = Math.max(minY + 1, (int) Math.floor(h.floor0) - 12);
             yHi = Math.min(minY + chunk.getHeight() - 2, (int) Math.ceil(h.top) + 4);
-            biome = h.kind == CaveHalls.Kind.ICE ? CaveDecor.ICE : CaveDecor.DRIP;
+            biome = h.kind == CaveHalls.Kind.DRIP ? CaveDecor.DRIP : CaveDecor.ICE;
         }
 
         void dress() {
@@ -66,7 +69,7 @@ final class CaveHallDecor {
                 any |= runs[dz << 4 | dx].length > 0;
             }
             if (!any) return;
-            if (h.kind == CaveHalls.Kind.ICE) ice(); else drip();
+            if (biome == CaveDecor.DRIP) drip(); else if (iceDecor != null) ice();
         }
 
         // ---- reading ---------------------------------------------------------------------------------------------------
@@ -77,7 +80,8 @@ final class CaveHallDecor {
             return level.getBlockState(p.set(x, y, z));
         }
         void set(int x, int y, int z, BlockState s) { if (inside(x, z)) level.setBlock(p.set(x, y, z), s, 2); }
-        boolean ours(int x, int y, int z) { return CaveDecor.kindAt(kind, cells, x0, z0, minY, x, y, z) == biome; }
+        boolean ours(int x, int y, int z) { if (biome == CaveDecor.ICE) return iceDecor != null && CaveDecor.isIce(iceDecor.kind(x, y, z));
+            return CaveDecor.kindAt(kind, cells, x0, z0, minY, x, y, z) == biome; }
         /** Rock, earth and the ice the dressing laid: what a column may stand on and hang from. */
         static boolean firm(BlockState s) {
             return s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(Blocks.PACKED_ICE) || s.is(Blocks.BLUE_ICE) || s.is(Blocks.ICE) || s.is(Blocks.SNOW_BLOCK)
@@ -130,9 +134,21 @@ final class CaveHallDecor {
         }
         double noise(int salt, double x, double z, double period) { return CaveDecor.noise(seed, salt, x, z, period); }
 
-        // ---- the ice hall ---------------------------------------------------------------------------------------------
+        // ---- the ice hall (varied per hall style so no two ice halls feel identical) ---------------------------------
         void ice() {
             BlockState ice = Blocks.ICE.defaultBlockState(), packed = Blocks.PACKED_ICE.defaultBlockState(), blue = Blocks.BLUE_ICE.defaultBlockState();
+            int style = h.style;
+            // Style-driven personality multipliers + continuous per-hall seed variation.
+            double mood = 0.75 + 0.50 * dev.freshgenerator.core.GradientNoise.unit(h.seed, 201, 0);
+            double colCutoff = switch (style) {
+                case 0 -> 0.55; // rift / colonnade: rarer dramatic columns so long sightlines stay open
+                case 1 -> 0.0;  // terraced grotto / rotunda: frequent ice columns in alcoves
+                case 2 -> 0.25; // alpine cavern / twin vault: thick columns near flanks
+                default -> 0.42; // minimalist basilica / split chamber: sparse monumental columns
+            };
+            double icicleScale = (style == 0 ? 1.35 : style == 1 ? 0.90 : style == 3 ? 0.75 : 1.15) * mood;
+            double moundScale = (style == 1 ? 1.55 : style == 0 ? 0.45 : style == 3 ? 0.55 : 0.95) * mood;
+            double fallThresh = style == 0 ? 0.16 : style == 2 ? 0.24 : style == 1 ? 0.42 : 0.48;
             for (int c = 0; c < 256; c++) {
                 int[] r = runs[c]; if (r == null) continue;
                 int x = x0 + (c & 15), z = z0 + (c >> 4);
@@ -140,50 +156,47 @@ final class CaveHallDecor {
                     int f = r[k], top = r[k + 1], air = top - f - 1;
                     if (air < 2 || !ours(x, f + 1, z) || artificialNear(x, f + 1, z)) continue;
                     boolean floor = firm(get(x, f, z)), roof = firm(get(x, top, z));
-                    // Where the dripping water froze: clusters of columns, icicles and figures (a field over the hall).
-                    double cluster = noise(31, x, z, 14), v = u(32, x, f, z);
+                    double cluster = noise(31, x, z, style == 1 ? 11 : 16), v = u(32, x, f, z);
                     double in = column(31, x, z);
-                    // Columns stand in the domes, not in the passages and the low edges (they would close them).
-                    if (floor && roof && air >= 6 && air <= COLUMN_MAX && h.outline(x, z) < 0.9 && in > 0
-                            && (boxes.isEmpty() || !CaveWater.nearPiece(boxes, x, f, top, z))) {
+                    if (floor && roof && air >= 6 && air <= COLUMN_MAX && h.outline(x, z) < 0.88 && in > colCutoff
+                            && iceDecor.clearAir(x, f + 1, top - 1, z)) {
                         // A column of ice from the floor to the roof, blue at its heart.
-                        for (int y = f + 1; y < top; y++) set(x, y, z, in > 1.0 ? blue : packed);
+                        for (int y = f + 1; y < top; y++) set(x, y, z, in > colCutoff + 0.9 ? blue : packed);
                         continue;
                     }
-                    if (roof && cluster > -0.15 && v < 0.14 + 0.35 * Math.max(0, cluster) && !artificialNear(x, top - 1, z)) {
-                        // An icicle: one to five blocks of ice hanging from the roof, clear of the floor (and of a structure
-                        // under the roof: the check at the floor alone let it hang into a shaft, code review 01.12).
-                        int len = 1 + (int) (u(33, x, top, z) * Math.min(5, Math.max(1, air / 4)));
-                        for (int i = 1; i <= len && top - i > f + 2; i++) set(x, top - i, z, i == len ? ice : packed);
+                    if (roof && cluster > -0.18 && v < (0.11 + 0.30 * Math.max(0, cluster)) * icicleScale && !artificialNear(x, top - 1, z)) {
+                        int maxLen = style == 0 ? 6 : style == 3 ? 3 : 5;
+                        int length = 1 + (int) (u(33, x, top, z) * Math.min(maxLen, Math.max(1, air / 4)));
+                        int root = air >= 14 ? (style == 0 ? 1 + (int) (v * 4) : 1 + (int) (v * 2.5)) : 0;
+                        iceDecor.icicle(x, top, z, root, Math.min(length, air - root - 2));
                     }
-                    if (floor && cluster > 0.0 && u(34, x, f, z) < 0.05 + 0.15 * cluster) {
-                        // An ice figure on the floor: a mound of ice one to four blocks high.
-                        int len = 1 + (int) (u(35, x, f, z) * Math.min(4, Math.max(1, air / 5)));
-                        for (int i = 1; i <= len && f + i < top - 2; i++) set(x, f + i, z, i == len ? ice : packed);
+                    if (floor && cluster > -0.05 && u(34, x, f, z) < (0.04 + 0.13 * Math.max(0, cluster)) * moundScale
+                            && h.outline(x, z) < 0.84) {
+                        // An ice hummock / stalagmite on the floor (clear of wall passage mouths).
+                        int len = 1 + (int) (u(35, x, f, z) * Math.min(style == 1 ? 5 : 4, Math.max(1, air / 5)));
+                        if (iceDecor.clearAir(x, f + 1, Math.min(f + len, top - 3), z))
+                            for (int i = 1; i <= len && f + i < top - 2; i++)
+                                set(x, f + i, z, i == len ? ice : (style == 2 && i == 1 ? blue : packed));
                     }
                 }
             }
-            // Frozen falls: where the water ran over a wall, a sheet of ice from high up down to the floor.
+            // Frozen waterfalls & wall draperies: dense curtains in rifts/caverns, sparse glazed sheets in minimalist halls.
             for (int c = 0; c < 256; c++) {
                 int[] r = runs[c]; if (r == null) continue;
                 int x = x0 + (c & 15), z = z0 + (c >> 4);
-                if (noise(36, x, z, 9) < 0.35) continue;
+                if (noise(36, x, z, style == 0 ? 11 : 9) < fallThresh) continue;
                 for (int k = 0; k < r.length; k += 2) {
                     int f = r[k], top = r[k + 1];
-                    // Not in or by a structure: a sheet of ice laid in the air of a shaft narrowed its corridor (code
-                    // review 01.12) - the blocks of a structure at the floor of the run, the boxes of the pieces at each height.
                     if (artificialNear(x, f + 1, z)) continue;
                     for (int y = top - 1; y > f; y--) {
-                        if (!get(x, y, z).isAir() || !ours(x, y, z) || pieceNear(x, y, z)) continue;
+                        if (!get(x, y, z).isAir() || !ours(x, y, z) || iceDecor.thermal(x, y, z) || artificialNear(x, y, z)) continue;
                         boolean wall = false;
                         for (Direction d : Direction.Plane.HORIZONTAL) {
                             int wx = x + d.getStepX(), wz = z + d.getStepZ();
-                            // A sheet of ice on the wall, where the air goes on for two blocks beyond it (it never closes a
-                            // narrow way).
                             if (inside(wx, wz) && firm(get(wx, y, wz)) && get(x - d.getStepX(), y, z - d.getStepZ()).isAir()
                                     && get(x - 2 * d.getStepX(), y, z - 2 * d.getStepZ()).isAir()) { wall = true; break; }
                         }
-                        if (wall) set(x, y, z, y % 3 == 0 ? ice : packed);
+                        if (wall) set(x, y, z, y % 4 == 0 ? blue : y % 3 == 0 ? ice : packed);
                     }
                 }
             }

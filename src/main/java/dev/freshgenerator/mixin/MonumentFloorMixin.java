@@ -26,7 +26,7 @@ abstract class MonumentFloorMixin {
     @Inject(method = "regeneratePiecesAfterLoad", at = @At("RETURN"), require = 1)
     private static void freshgenerator$savedHeight(ChunkPos pos, long seed, PiecesContainer saved, CallbackInfoReturnable<PiecesContainer> cir) {
         PiecesContainer rebuilt = cir.getReturnValue();
-        if (rebuilt == saved || saved.isEmpty() || rebuilt.isEmpty()) return;
+        if (rebuilt == saved || saved.pieces().isEmpty() || rebuilt.pieces().isEmpty()) return;
         int dy = saved.pieces().get(0).getBoundingBox().minY() - rebuilt.pieces().get(0).getBoundingBox().minY();
         if (dy != 0) for (StructurePiece p : rebuilt.pieces()) p.move(0, dy, 0);
     }

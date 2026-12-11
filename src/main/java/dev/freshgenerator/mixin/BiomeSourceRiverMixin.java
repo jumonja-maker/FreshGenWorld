@@ -12,7 +12,7 @@ import dev.freshgenerator.hydrology.HydrologyDensity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeResolver;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.levelgen.RandomState;
 import org.spongepowered.asm.mixin.Mixin;
@@ -31,12 +31,12 @@ abstract class BiomeSourceRiverMixin {
     @Unique private static final ThreadLocal<HydroBiomes.Search> freshgenerator$search = new ThreadLocal<>();
 
     @WrapOperation(method = "findClosestBiome3d", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/world/level/biome/BiomeSource;createCachingResolver(Lnet/minecraft/world/level/levelgen/RandomState;)Lnet/minecraft/world/level/biome/BiomeResolver;"), require = 1)
-    private BiomeResolver freshgenerator$rivers(BiomeSource self, RandomState state, Operation<BiomeResolver> original,
+            target = "Lnet/minecraft/world/level/biome/BiomeSource;createCachingResolver(Lnet/minecraft/world/level/levelgen/RandomState;)Lnet/minecraft/world/level/biome/NoiseBiomeResolver;"), require = 1)
+    private NoiseBiomeResolver freshgenerator$rivers(BiomeSource self, RandomState state, Operation<NoiseBiomeResolver> original,
                                                @Local(argsOnly = true, ordinal = 0) int radius,
                                                @Local(argsOnly = true) Predicate<Holder<Biome>> wanted, @Local(argsOnly = true) BlockPos origin,
                                                @Local(argsOnly = true) net.minecraft.world.level.LevelReader level) {
-        BiomeResolver resolver = original.call(self, state);
+        NoiseBiomeResolver resolver = original.call(self, state);
         // The noise of the world, for a place to stand in a cave biome (CaveSpot) and point lookups before the first chunk.
         net.minecraft.world.level.levelgen.NoiseGeneratorSettings settings = level instanceof net.minecraft.server.level.ServerLevel server
                 && server.getChunkSource().getGenerator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noise
@@ -54,11 +54,11 @@ abstract class BiomeSourceRiverMixin {
             return HydroBiomes.pointLookup(resolver, state, self, field, world, settings);
         }
         HydroField field = HydrologyDensity.boundField(state);
-        BiomeResolver search = field != null ? HydroBiomes.search(resolver, field, self, wanted, origin,
+        NoiseBiomeResolver search = field != null ? HydroBiomes.search(resolver, field, self, wanted, origin,
                 dev.freshgenerator.landform.IslandBiomes.of(state, dev.freshgenerator.landform.LandformDensity.boundWorld(state), self, settings),
                 dev.freshgenerator.hydrology.CoastBiomes.of(state, null, self, field),
                 dev.freshgenerator.underground.CaveBiomes.ofBound(state, self, field), state, settings) : resolver;
-        if (search instanceof HydroBiomes.Search s) s.level(level);
+        if (search instanceof HydroBiomes.Search s) s.level(level, radius);
         freshgenerator$search.set(search instanceof HydroBiomes.Search s ? s : null);
         return search;
     }
@@ -79,11 +79,15 @@ abstract class BiomeSourceRiverMixin {
                                                                    Predicate<Holder<Biome>> wanted, RandomState state,
                                                                    net.minecraft.world.level.LevelReader level,
                                                                    Operation<Pair<BlockPos, Holder<Biome>>> original) {
+        HydroBiomes.Search previous = freshgenerator$search.get();
+        if (previous != null) freshgenerator$search.set(null);
         try {
             return original.call(origin, radius, horizontalStep, verticalStep, wanted, state, level);
         } finally {
             HydroBiomes.Search left = freshgenerator$search.get();
-            if (left != null) { freshgenerator$search.remove(); left.finish(null); }
+            if (left != null) left.cancel();
+            if (previous != null) freshgenerator$search.set(previous);
+            else freshgenerator$search.remove();
         }
     }
 }

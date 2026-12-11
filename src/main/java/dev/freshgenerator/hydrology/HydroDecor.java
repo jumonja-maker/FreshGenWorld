@@ -26,8 +26,10 @@ public record HydroDecor() implements Feature {
 
     @Override public boolean place(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos origin) {
         if (!(generator instanceof NoiseBasedChunkGenerator noise)) return false;
-        HydroField field = HydrologyDensity.field(level.getLevel().getChunkSource().randomState(), noise.generatorSettings().value());
+        var state = level.getLevel().getChunkSource().randomState();
+        HydroField field = HydrologyDensity.field(state, noise.generatorSettings().value());
         if (field == null) return false;
+        var snow = dev.freshgenerator.climate.SnowCover.of(level.getLevel());
         int x0 = origin.getX() & ~15, z0 = origin.getZ() & ~15;
         HydroField.Column c = new HydroField.Column();
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
@@ -53,23 +55,31 @@ public record HydroDecor() implements Feature {
             if (c.kind == HydroField.LAKE) chance = 0.06;
             else if (c.kind == HydroField.RIVER && c.width >= 6) chance = 0.015;
             else continue;
-            if (s == HydroClimate.Setting.WETLAND) chance *= 1.8;
+            boolean wetlandBiome = false;
+            if (s == HydroClimate.Setting.BOREAL) {
+                var key = level.getBiome(at.set(x, c.water, z)).unwrapKey();
+                if (key.isPresent()) {
+                    String bid = key.get().identifier().toString();
+                    wetlandBiome = bid.equals(dev.freshgenerator.core.LandBiomeRules.FEN)
+                            || bid.equals(dev.freshgenerator.core.LandBiomeRules.MIRE);
+                }
+            }
+            if (s == HydroClimate.Setting.WETLAND || wetlandBiome) chance *= 1.8;
             else if (s != HydroClimate.Setting.TEMPERATE && s != HydroClimate.Setting.TROPICAL && s != HydroClimate.Setting.SAVANNA) continue;
             chance *= 6 * HydroClimate.smooth(0.55, 0.85, patch(salt, x / 14.0, z / 14.0));
             if (unit(salt, x, z) >= chance) continue;
             at.set(x, c.water, z);
-            // Never on water that freezes (code audit 24.11 F-10): a pad survives on the ice the next stage puts under
+            // Never on water that freezes (code audit 24.11 F-10; iter53 A-3): a pad survives on the ice the next stage puts under
             // it. A lake freezes as a whole (HydroIce), a river by the snow line (SnowCover; the native rule of its biome
             // without the zone climate).
             if (c.kind == HydroField.LAKE) {
                 HydroModel.Group lake = field.lakeAt(x, z);
                 if (lake != null && lake.lakeLevel() == c.water) {
                     int ice = lake.ice;
-                    if (ice == 0) lake.ice = ice = HydroIce.decide(lake, generator, level.getLevel().getChunkSource().randomState(), level.getSeaLevel());
+                    if (ice == 0) lake.ice = ice = HydroIce.decide(lake, generator, state, level.getSeaLevel());
                     if (ice == HydroModel.Group.ICE_FROZEN) continue;
-                }
+                } else if (snow != null && snow.cold(x, c.water, z)) continue;
             } else {
-                var snow = dev.freshgenerator.climate.SnowCover.of(level.getLevel());
                 if (snow != null ? snow.cold(x, c.water, z) : !level.getBiome(at).value().warmEnoughToRain(at, level.getSeaLevel())) continue;
             }
             if (!level.getBlockState(at).is(Blocks.WATER) || !level.getFluidState(at).isSource()) continue;

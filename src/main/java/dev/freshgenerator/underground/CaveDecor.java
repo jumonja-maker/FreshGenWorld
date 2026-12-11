@@ -44,7 +44,8 @@ import net.minecraft.world.level.levelgen.feature.Feature;
 public record CaveDecor() implements Feature {
     public static final Identifier ID = Identifier.parse("freshgenerator:cave_decor");
     public static final MapCodec<CaveDecor> CODEC = MapCodec.unit(new CaveDecor());
-    static final int NONE = 0, MAGMA = 1, ICE = 2, TUBES = 3, SULFUR = 4, DEEP = 5, LUSH = 6, DRIP = 7;
+    static final int NONE = 0, MAGMA = 1, ICE = 2, TUBES = 3, SULFUR = 4, DEEP = 5, LUSH = 6, DRIP = 7, UPPER_ICE = 8;
+    static boolean isIce(int k) { return k == ICE || k == UPPER_ICE; }
 
     @Override public MapCodec<CaveDecor> codec() { return CODEC; }
 
@@ -54,12 +55,7 @@ public record CaveDecor() implements Feature {
         HydroField field = HydrologyDensity.field(state, noise.generatorSettings().value());
         if (field == null) return false;
         int x0 = origin.getX() & ~15, z0 = origin.getZ() & ~15;
-        try {
-            decorate(level, generator, noise, state, field, x0, z0);
-        } finally {
-            // The voids of the chunks round this one whose neighbours are all decorated now are needed no more.
-            CaveVoids.release(level, x0 >> 4, z0 >> 4);
-        }
+        decorate(level, generator, noise, state, field, x0, z0);
         return true;
     }
 
@@ -69,11 +65,11 @@ public record CaveDecor() implements Feature {
         UnderLayers layers = UnderLayers.of(level.getSeed(), landforms);
         int minY = level.getMinY(), cells = level.getHeight() >> 2;
         long seed = level.getSeed();
-        // The biome kind of every cell of the chunk (4 x 4 x 4 blocks), as the chunk stores it.
+        // Quart samples for the existing rock and vegetation passes. Ice uses the block-resolution palette.
         int[] kind = new int[16 * cells];
         boolean any = false;
         for (int cz = 0; cz < 4; cz++) for (int cx = 0; cx < 4; cx++) for (int cy = 0; cy < cells; cy++) {
-            Holder<Biome> b = level.getNoiseBiome(QuartPos.fromBlock(x0) + cx, QuartPos.fromBlock(minY) + cy, QuartPos.fromBlock(z0) + cz);
+            Holder<Biome> b = level.getBiome(x0 + (cx << 2), minY + (cy << 2), z0 + (cz << 2));
             int k = kindOf(b);
             kind[(cy * 4 + cz) * 4 + cx] = k;
             any |= k != NONE;
@@ -90,6 +86,8 @@ public record CaveDecor() implements Feature {
             ground[dz << 4 | dx] = Geology.ground(level, field, column, x0 + dx, z0 + dz);
         }
         net.minecraft.world.level.chunk.ChunkAccess chunk = level.getChunk(x0 >> 4, z0 >> 4);
+        int[] iceSections = IceDecor.iceSections(chunk);
+        any |= iceSections != null;
         int lo = minY + DEEP_LAVA + 2, hi = lo;
         for (int c = 0; c < 256; c++) hi = Math.max(hi, Math.max(surface[c], ground[c]) + 1);
         hi = Math.min(hi, minY + level.getHeight() - 2);
@@ -98,20 +96,23 @@ public record CaveDecor() implements Feature {
         Cols cols = new Cols(field, layers, landforms, x0, z0, seed);
         // The pieces of the structures round the chunk, read once for the lakes and the halls (each read the starts of
         // 17 x 17 chunks: up to three times a chunk, code review 01.12).
-        java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes = CaveWater.structures(level, x0, z0, 16 + 4);
+        var craters = IceLavaCraters.inBounds(state, noise, field, landforms, x0 - 16, z0 - 16, x0 + 31, z0 + 31);
+        cols.craters = craters;
+        var boxes = CaveWater.structures(level, x0, z0, craters.isEmpty() ? 20 : 48);
         // Lakes first: the ice caves freeze them (dress), the special caves keep none.
         var halls = dev.freshgenerator.landform.CaveHallDensity.model(state, noise.generatorSettings().value());
         CaveWater.lakes(level, x0, z0, lo, surface, cols, seed, kind, cells, minY, field, layers, landforms, halls, boxes,
                 (cx, cz) -> CaveVoids.get(level, cx, cz), p);
         // The rivers of the karst before anything grows in the passages: their water stood on the plants of a garden hall and
         // leaned on them, and an update beside it broke the plant and let it run (code review 01.12).
-        rivers(level, kind, cells, field, landforms, layers, x0, z0, minY, p, q);
-        if (any) dress(level, chunk, kind, cells, x0, z0, minY, seed, surface, ground, p, q);
+        rivers(level, field, landforms, layers, x0, z0, p, q);
+        IceDecor ice = iceSections == null ? null : new IceDecor(level, chunk, x0, z0, boxes, craters, seed, iceSections);
+        if (any) dress(level, chunk, kind, cells, x0, z0, minY, seed, surface, ground, ice, p, q);
         // The halls of the cave biomes (after the lakes: their shores take clay and dripleaf, the ice halls freeze them):
         // the forest of the garden halls, the ice of the ice halls, the columns of the dripstone halls.
         if (any && halls != null) {
             CaveGardenDecor.dress(level, generator, chunk, x0, z0, minY, seed, kind, cells, ground, halls, boxes, p);
-            CaveHallDecor.dress(level, chunk, x0, z0, minY, seed, kind, cells, halls, boxes, p);
+            CaveHallDecor.dress(level, chunk, x0, z0, minY, seed, kind, cells, halls, boxes, ice, p);
         }
         boolean[] tubed = tubes(level, landforms, field, x0, z0, seed, surface, p, q);
         boolean[] throat = ponors(level, landforms, field, x0, z0, seed, surface, p, q);
@@ -121,12 +122,17 @@ public record CaveDecor() implements Feature {
         CaveDressing.dress(level, chunk, x0, z0, lo, hi, surface, ground, field, layers, cols, seed, kind, cells, minY, tubed, throat, p);
         if (any) hotRock(level, chunk, kind, cells, x0, z0, minY, seed, p);
         // The running water last: the seeps under the rivers and lakes of the surface, the springs of the wet rock.
-        CaveWater.seeps(level, chunk, x0, z0, field, seed, kind, cells, minY, p);
-        CaveWater.springs(level, chunk, x0, z0, lo, surface, cols, seed, kind, cells, minY, p);
+        CaveWater.seeps(level, chunk, x0, z0, field, seed, craters, p);
+        CaveWater.springs(level, chunk, x0, z0, lo, surface, cols, seed, p);
+        if (ice != null) ice.galleries(surface, halls, CaveVoids.get(level, x0 >> 4, z0 >> 4));
+        IceCraterDecor.dress(level, x0, z0, seed, craters, boxes);
+        // Run icicle heat and detached ice-scrap cleanup safely inside FEATURES (3x3 lock, before LIGHT).
+        if (iceSections != null) IcicleStability.finishInFeatures(level, chunk, x0, z0, boxes);
     }
 
     /** The place of the columns of a chunk for its cave water and dressing. */
     static final class Cols {
+        java.util.List<IceLavaCraters.Crater> craters = java.util.List.of();
         final HydroClimate.Setting[] setting = new HydroClimate.Setting[256];
         /** The wet field (CaveWater.LAKE_GATE) and the lowest height of the wet rock over the hot bottom. */
         final double[] wet = new double[256];
@@ -154,6 +160,7 @@ public record CaveDecor() implements Feature {
     static int kindOf(Holder<Biome> b) {
         if (b.is(CaveBiomes.MAGMA_CAVES)) return MAGMA;
         if (b.is(CaveBiomes.ICE_CAVES)) return ICE;
+        if (b.is(CaveBiomes.UPPER_ICE_CAVES)) return UPPER_ICE;
         if (b.is(CaveBiomes.LAVA_TUBES)) return TUBES;
         if (b.is(SULFUR_KEY)) return SULFUR;
         if (b.is(Biomes.DEEP_DARK)) return DEEP;
@@ -183,14 +190,14 @@ public record CaveDecor() implements Feature {
     }
 
     private static void dress(WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk, int[] kind, int cells, int x0, int z0, int minY,
-                              long seed, int[] surface, int[] ground, BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
+                              long seed, int[] surface, int[] ground, IceDecor iceDecor, BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
         // The air round the dressed cells, read once per block: dressing never makes or removes air (its blocks replace rock,
         // and water by ice), so the neighbour tests read this mask instead of the region up to seven times per block of the
         // hot bottom (about 40 000 reads a chunk - code review 30.11). The same blocks as before.
         boolean[][] air = new boolean[cells * 4 + 2][];
         for (int cy = 0; cy < cells; cy++) {
-            boolean dressed = false;
-            for (int c = 0; c < 16 && !dressed; c++) { int k = kind[cy * 16 + c]; dressed = k == MAGMA || k == ICE || k == SULFUR || k == DEEP; }
+            boolean dressed = iceDecor != null && iceDecor.icySection(cy >> 2);
+            for (int c = 0; c < 16 && !dressed; c++) { int k = kind[cy * 16 + c]; dressed = k == MAGMA || isIce(k) || k == SULFUR || k == DEEP; }
             if (!dressed) continue;
             for (int y = cy * 4 - 1; y <= cy * 4 + 4; y++) if (air[y + 1] == null) air[y + 1] = airLayer(level, chunk, x0, z0, minY + y, cells * 4, minY, p);
         }
@@ -201,38 +208,69 @@ public record CaveDecor() implements Feature {
             net.minecraft.world.level.chunk.LevelChunkSection s = chunk.getSection(i);
             wet[i] = !s.hasOnlyAir() && s.maybeHas(b -> b.is(Blocks.WATER));
         }
-        for (int cy = 0; cy < cells; cy++) for (int cz = 0; cz < 4; cz++) for (int cx = 0; cx < 4; cx++) {
-            int k = kind[(cy * 4 + cz) * 4 + cx];
-            // The tubes are dressed by their own model (tubes), not by the cells of their biome.
-            if (k == NONE || k == LUSH || k == DRIP || k == TUBES) continue;
-            boolean water = k == ICE && wet[chunk.getSectionIndex(minY + cy * 4)];
-            for (int dy = 0; dy < 4; dy++) for (int dz = 0; dz < 4; dz++) for (int dx = 0; dx < 4; dx++) {
-                int x = x0 + cx * 4 + dx, y = minY + cy * 4 + dy, z = z0 + cz * 4 + dz;
-                // Never the open surface or the soil just under it (packed ice strewn on cliffs, audit 30.11).
-                if (y >= surface[(z - z0) << 4 | (x - x0)] - SURFACE_KEEP) continue;
-                int ly = y - minY + 1, i = (z - z0 + 1) * 18 + (x - x0 + 1);
-                boolean up = air[ly + 1][i], down = air[ly - 1][i];
-                boolean side = air[ly][i + 1] || air[ly][i - 1] || air[ly][i + 18] || air[ly][i - 18];
-                // Without air beside it a block is left as it is (but the water of an ice cave, which freezes).
-                if (!water && !up && !down && !side) continue;
-                p.set(x, y, z);
-                BlockState s = level.getBlockState(p);
-                // The water itself freezes: a block standing in it with its water (a stalagmite, lichen, leaves) stays as it is
-                // - it was replaced by ice whole (code review 01.12).
-                if (k == ICE && s.is(Blocks.WATER) && s.getFluidState().isSource()) { level.setBlock(p, Blocks.ICE.defaultBlockState(), 2); continue; }
-                if (!up && !down && !side) continue;
-                // Rock of the cave and the soil the surface rules laid on shallow cave floors (grass in the dark).
-                if (!s.is(BlockTags.BASE_STONE_OVERWORLD) && !s.is(Blocks.DIRT) && !s.is(Blocks.GRAVEL) && !s.is(Blocks.GRASS_BLOCK)
-                        && !s.is(Blocks.COARSE_DIRT) && !s.is(Blocks.PODZOL) && !s.is(Blocks.ROOTED_DIRT)) continue;
-                double u = unit(seed, x, y, z);
-                BlockState now = switch (k) {
-                    case MAGMA -> hot(level, seed, x, y, z, up, down, u, q);
-                    case ICE -> ice(seed, x, y, z, up, down, u, ground[(z - z0) << 4 | (x - x0)]);
-                    case SULFUR -> sulfur(level, seed, x, y, z, up, u, q);
-                    case DEEP -> sculk(seed, x, y, z, up, down, side);
-                    default -> null;
-                };
-                if (now != null) level.setBlock(p, now, 2);
+        for (int cy = 0; cy < cells; cy++) {
+            int secIdx = cy >> 2;
+            net.minecraft.world.level.chunk.LevelChunkSection sec = chunk.getSection(secIdx);
+            boolean icy = iceDecor != null && iceDecor.icySection(secIdx);
+            boolean water = icy && wet[secIdx];
+            for (int cz = 0; cz < 4; cz++) for (int cx = 0; cx < 4; cx++) {
+                int sampled = kind[(cy * 4 + cz) * 4 + cx];
+                // The tubes are dressed by their own model (tubes), not by the cells of their biome.
+                if (!icy && (sampled == NONE || sampled == LUSH || sampled == DRIP || sampled == TUBES)) continue;
+                for (int dy = 0; dy < 4; dy++) for (int dz = 0; dz < 4; dz++) for (int dx = 0; dx < 4; dx++) {
+                    int lx = cx * 4 + dx, lz = cz * 4 + dz;
+                    int x = x0 + lx, y = minY + cy * 4 + dy, z = z0 + lz;
+                    // Never the open surface or the soil just under it (packed ice strewn on cliffs, audit 30.11).
+                    if (y >= surface[lz << 4 | lx] - SURFACE_KEEP) continue;
+                    int ly = y - minY + 1, i = (lz + 1) * 18 + (lx + 1);
+                    boolean up = air[ly + 1][i], down = air[ly - 1][i];
+                    boolean side = air[ly][i + 1] || air[ly][i - 1] || air[ly][i + 18] || air[ly][i - 18];
+                    // Fast path for buried blocks: only water blocks in icy sections need freezing.
+                    if (!up && !down && !side) {
+                        if (!water) continue;
+                        BlockState bs = sec.getBlockState(lx, y & 15, lz);
+                        if (!bs.is(Blocks.WATER) || !bs.getFluidState().isSource()) continue;
+                        int k = iceDecor.kind(x, y, z);
+                        if (isIce(k) && !iceDecor.thermal(x, y, z) && !IceDecor.brittleAbove(level, x, y, z, q))
+                            level.setBlock(p.set(x, y, z), Blocks.ICE.defaultBlockState(), 2);
+                        continue;
+                    }
+                    int k = icy ? iceDecor.kind(x, y, z) : sampled;
+                    if (k == NONE || k == LUSH || k == DRIP || k == TUBES) continue;
+                    BlockState s = sec.getBlockState(lx, y & 15, lz);
+                    // The water itself freezes: a block standing in it with its water (a stalagmite, lichen, leaves) stays as it is.
+                    if (isIce(k)) {
+                        if (iceDecor.thermal(x, y, z)) continue;
+                        if (s.is(Blocks.WATER) && s.getFluidState().isSource()) {
+                            if (!IceDecor.brittleAbove(level, x, y, z, q)) level.setBlock(p.set(x, y, z), Blocks.ICE.defaultBlockState(), 2);
+                            continue;
+                        }
+                        // Lateral and bottom permafrost feathering: gently break up vanilla 26.4 packed_ice right at
+                        // the biome margin into frosted rock & calcite so caves exit minecraft:ice_caves naturally.
+                        if (k == ICE && s.is(Blocks.PACKED_ICE)) {
+                            double edge = iceDecor.edgeBlend(x, y, z);
+                            if (edge > 0) {
+                                BlockState feathered = iceEdgeFeather(seed, x, y, z, edge, unit(seed, x, y, z));
+                                if (feathered != null) level.setBlock(p.set(x, y, z), feathered, 2);
+                            }
+                            continue;
+                        }
+                    }
+                    // Rock of the cave and the soil the surface rules laid on shallow cave floors (grass in the dark).
+                    if (!s.is(BlockTags.BASE_STONE_OVERWORLD) && !s.is(Blocks.DIRT) && !s.is(Blocks.GRAVEL) && !s.is(Blocks.GRASS_BLOCK)
+                            && !s.is(Blocks.COARSE_DIRT) && !s.is(Blocks.PODZOL) && !s.is(Blocks.ROOTED_DIRT)) continue;
+                    p.set(x, y, z);
+                    double u = unit(seed, x, y, z);
+                    BlockState now = switch (k) {
+                        case MAGMA -> hot(level, seed, x, y, z, up, down, u, q);
+                        case ICE, UPPER_ICE -> ice(seed, x, y, z, up, down, u, ground[lz << 4 | lx],
+                                k == UPPER_ICE ? iceDecor.splitAboveDeep(x, z) : minY);
+                        case SULFUR -> sulfur(level, seed, x, y, z, up, u, q);
+                        case DEEP -> sculk(seed, x, y, z, up, down, side);
+                        default -> null;
+                    };
+                    if (now != null) level.setBlock(p, now, 2);
+                }
             }
         }
     }
@@ -400,16 +438,40 @@ public record CaveDecor() implements Feature {
     }
     private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
-    /** Ice caves: the floor under ice and packed ice (snow near the mouth), walls and roof partly glazed, blue ice deep in. */
-    private static BlockState ice(long seed, int x, int y, int z, boolean floor, boolean roof, double u, int ground) {
-        double depth = ground - y, n = noise(seed, 21, x, z, 18) + 0.4 * noise(seed, 22, x + y, z - y, 9);
+    /** Ice caves: natural frosted alpine floor & walls high up, smoothly ramping packed_ice, blue_ice and inclined
+     * calcite seams over the 32 blocks approaching iceSplit so crossing into vanilla 26.4 minecraft:ice_caves is seamless. */
+    private static BlockState ice(long seed, int x, int y, int z, boolean floor, boolean roof, double u, int ground, int split) {
+        double depth = ground - y;
+        double n = noise(seed, 21, x, z, 18) + 0.4 * noise(seed, 22, x + y, z - y, 9);
+        // Smooth vertical transition over the bottom 32 blocks of the upper tier toward vanilla ice_cave_bands.
+        double prox = (y >= split && y < split + 32 && depth > 10) ? Math.clamp(1.0 - (y - split) / 32.0, 0, 1) : 0.0;
+        double bandField = Math.sin(0.062 * x + 0.10 * z + 0.52 * y + n * 1.15);
         if (floor) {
-            if (depth < 14 && u < 0.35) return Blocks.SNOW_BLOCK.defaultBlockState();
-            return u < 0.62 ? Blocks.PACKED_ICE.defaultBlockState() : u < 0.88 ? Blocks.ICE.defaultBlockState() : null;
+            if (depth < 14 && prox < 0.25 && u < 0.34) return Blocks.SNOW_BLOCK.defaultBlockState();
+            if (prox > 0.2 && Math.abs(bandField) < prox * 0.24) return Blocks.CALCITE.defaultBlockState();
+            if (prox > 0.5 && n > 0.34) return Blocks.BLUE_ICE.defaultBlockState();
+            double packCut = 0.64 + 0.30 * prox;
+            return u < packCut ? Blocks.PACKED_ICE.defaultBlockState() : u < 0.90 + 0.08 * prox ? Blocks.ICE.defaultBlockState() : null;
         }
-        if (depth > 18 && n > 0.42) return Blocks.BLUE_ICE.defaultBlockState();
-        if (n > (roof ? 0.1 : -0.05)) return Blocks.PACKED_ICE.defaultBlockState();
+        // Inclined calcite bands emerge smoothly across the 32-block transition zone, matching vanilla ice_cave_bands.
+        if (prox > 0 && Math.abs(bandField) < prox * 0.36) return Blocks.CALCITE.defaultBlockState();
+        // Occasional thin frost-calcite streaks even higher in deep alpine caves.
+        if (depth > 22 && Math.abs(bandField) < 0.07 && n > 0.22) return Blocks.CALCITE.defaultBlockState();
+        if (depth > 16 && n > 0.40 - 0.12 * prox) return Blocks.BLUE_ICE.defaultBlockState();
+        // Packed-ice wall/ceiling coverage ramps smoothly from ~55% high up to ~98% right at iceSplit.
+        double wallThreshold = (roof ? 0.06 : -0.08) - 1.15 * prox;
+        if (n + 0.18 * (u - 0.5) > wallThreshold) return Blocks.PACKED_ICE.defaultBlockState();
         return null;
+    }
+
+    /** Softens the outer lateral and lower margins of vanilla minecraft:ice_caves packed_ice walls so tunnels
+     * exiting the permafrost lens transition organically through frosted rock and calcite instead of a 1-block cliff. */
+    private static BlockState iceEdgeFeather(long seed, int x, int y, int z, double edge, double u) {
+        double n = noise(seed, 23, x + 0.45 * y, z - 0.45 * y, 10) + 0.22 * (u - 0.5);
+        double threshold = 0.62 - 0.85 * edge;
+        if (n > threshold) return null;
+        if (n > threshold - 0.16) return Blocks.CALCITE.defaultBlockState();
+        return (y < 0 ? Blocks.DEEPSLATE : Blocks.STONE).defaultBlockState();
     }
 
     /** Lava tubes from their model (LavaTubes): every rock face of the tube air - the walls, the roof, the floor and the
@@ -440,7 +502,12 @@ public record CaveDecor() implements Feature {
             // A column beside the tube holds its side wall: dressed over the span of its neighbour (the walls of the
             // tubes stayed plain stone, 366 blocks of stone against 33 of basalt on the walls, audit 01.12).
             boolean wall = t == null;
-            if (wall) for (int n : new int[]{i - 1, i + 1, i - 18, i + 18}) if (span[n] != null && (t == null || span[n][1] - span[n][0] > t[1] - t[0])) t = span[n];
+            if (wall) {
+                for (int d = 0; d < 4; d++) {
+                    int n = d == 0 ? i - 1 : d == 1 ? i + 1 : d == 2 ? i - 18 : i + 18;
+                    if (span[n] != null && (t == null || span[n][1] - span[n][0] > t[1] - t[0])) t = span[n];
+                }
+            }
             if (t == null) continue;
             int x = x0 + dx, z = z0 + dz, surface = surfaces[dz << 4 | dx];
             int lo = (int) Math.floor(t[0]) - 1, hi = (int) Math.min(Math.ceil(t[1]), surface) + 1;
@@ -636,6 +703,7 @@ public record CaveDecor() implements Feature {
                                      double ax, double ay, double az, double bx, double by, double bz, BlockPos.MutableBlockPos p) {
         double vx = bx - ax, vz = bz - az, l2 = vx * vx + vz * vz, len = Math.sqrt(l2);
         if (Math.max(ax, bx) + 3 < x0 || Math.min(ax, bx) - 3 > x0 + 15 || Math.max(az, bz) + 3 < z0 || Math.min(az, bz) - 3 > z0 + 15) return;
+        BlockPos.MutableBlockPos check = new BlockPos.MutableBlockPos();
         for (int z = z0; z < z0 + 16; z++) for (int x = x0; x < x0 + 16; x++) {
             double t = ((x + 0.5 - ax) * vx + (z + 0.5 - az) * vz) / l2;
             if (t < 0 || t > 1) continue;
@@ -656,7 +724,7 @@ public record CaveDecor() implements Feature {
                 // Rough walls: the edge blocks stay here and there.
                 if (d > 1.15 && unit(id, x, y, z) < 0.25) continue;
                 // Never open a pocket of water or lava of the aquifer: the rock next to a liquid stays.
-                if ((s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(Blocks.DIRT) || s.is(Blocks.GRAVEL) || s.is(BlockTags.ORES)) && !nextToLiquid(level, x, y, z)) {
+                if ((s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(Blocks.DIRT) || s.is(Blocks.GRAVEL) || s.is(BlockTags.ORES)) && !nextToLiquid(level, x, y, z, check)) {
                     double u = unit(id ^ 77, x, y, z);
                     BlockState air = Blocks.CAVE_AIR.defaultBlockState();
                     if (y == floor && u < 0.05) air = Blocks.COBBLED_DEEPSLATE.defaultBlockState();
@@ -684,8 +752,8 @@ public record CaveDecor() implements Feature {
     /** Deepest water a river or lake of the karst stands over its floor at the water table. */
     static final int RIVER_DEPTH = 5;
 
-    private static void rivers(WorldGenLevel level, int[] kind, int cells, HydroField field, LandformDensity.World landforms, UnderLayers layers,
-                               int x0, int z0, int minY, BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
+    private static void rivers(WorldGenLevel level, HydroField field, LandformDensity.World landforms, UnderLayers layers,
+                               int x0, int z0, BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
         BaseTerrain terrain = field.model().terrain();
         BlockState water = Blocks.WATER.defaultBlockState();
         // The water of every column of the chunk and of the two rings round it (surface w, floor), then held: a column keeps
@@ -712,9 +780,8 @@ public record CaveDecor() implements Feature {
             int w = (int) Math.floor(layers.table(terrain, x, z));
             if (w < UnderLayers.KARST_FLOOR || w > ground - 14) continue;
             boolean own = dx >= 0 && dx < 16 && dz >= 0 && dz < 16;
-            int k = own ? kindAt(kind, cells, x0, z0, minY, x, w, z)
-                    : kindOf(level.getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock(w), QuartPos.fromBlock(z)));
-            if (k == DEEP || k == MAGMA || k == ICE) continue;
+            int k = kindOf(level.getBiome(x, w, z));
+            if (k == DEEP || k == MAGMA || isIce(k)) continue;
             // The water surface lies in the open passage; below it, the floor within RIVER_DEPTH blocks - a block that holds
             // water (a plant on the floor is no floor: the water stood on it and ran out when it broke).
             if (!open(level.getBlockState(p.set(x, w, z)), own)) continue;
@@ -811,8 +878,7 @@ public record CaveDecor() implements Feature {
     // ---- helpers -------------------------------------------------------------------------------------------------------
 
     private static boolean air(WorldGenLevel level, BlockPos p) { return level.getBlockState(p).isAir(); }
-    private static boolean nextToLiquid(WorldGenLevel level, int x, int y, int z) {
-        BlockPos.MutableBlockPos n = new BlockPos.MutableBlockPos();
+    private static boolean nextToLiquid(WorldGenLevel level, int x, int y, int z, BlockPos.MutableBlockPos n) {
         for (int d = 0; d < 6; d++) {
             n.set(x + (d == 0 ? 1 : d == 1 ? -1 : 0), y + (d == 2 ? 1 : d == 3 ? -1 : 0), z + (d == 4 ? 1 : d == 5 ? -1 : 0));
             if (!level.getFluidState(n).isEmpty()) return true;

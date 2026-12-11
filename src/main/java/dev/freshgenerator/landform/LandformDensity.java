@@ -84,28 +84,30 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
     /** The landform model of a world with its site memo and site ground sampler. */
     public static final class World implements Landforms.SiteCache, Landforms.Ground {
         public final Landforms model;
-        private final DensitySampler ground;
+        private final dev.freshgenerator.hydrology.Flat2DSamplerCompiler.Float2D ground;
         /** Aridity of the climate (escarpment aridity), or null: no dry plateaus. */
-        private final DensitySampler arid;
+        private final dev.freshgenerator.hydrology.Flat2DSamplerCompiler.Float2D arid;
         private final Map<Long, Object> sites = new ConcurrentHashMap<>();
         private final Map<Long, Double> bases = new ConcurrentHashMap<>();
         private final Map<Landforms.Volcano, Double> lava = new ConcurrentHashMap<>();
         private static final Object NONE = new Object();
         World(Landforms model, DensitySampler ground) { this(model, ground, null); }
-        World(Landforms model, DensitySampler ground, DensitySampler arid) { this.model = model; this.ground = ground; this.arid = arid; }
+        World(Landforms model, DensitySampler ground, DensitySampler arid) {
+            this.model = model;
+            this.ground = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(ground);
+            this.arid = arid == null ? null : dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(arid);
+        }
         /** The coast forms over this landform ground (CoastFormDensity binds them when it compiles), or null. */
         private volatile dev.freshgenerator.core.CoastForms coastForms;
         void coastForms(dev.freshgenerator.core.CoastForms f) { coastForms = f; }
         public dev.freshgenerator.core.CoastForms coastForms() { return coastForms; }
-        /** Aridity at a rift site (read once per rift candidate; a caching context per call, as the ground). */
+        /** Aridity at a rift site (compiled flat 2D evaluator). */
         @Override public double aridity(int x, int z) {
-            return arid == null ? 0 : arid.sampleValue(SamplerContext.builder().enableCaches().build(), x, 0, z);
+            return arid == null ? 0 : arid.sample(x, z);
         }
 
-        /** The base ground at a point. A caching context per call: no thread-local (code audit 26.11 KO-07: a context held
-         * in the worker threads kept the samplers of a closed world). The ground is read rarely - site centres, rift lines,
-         * crater rims - and memoized. */
-        @Override public double at(int x, int z) { return ground.sampleValue(SamplerContext.builder().enableCaches().build(), x, 0, z); }
+        /** The base ground at a point (compiled flat 2D evaluator). */
+        @Override public double at(int x, int z) { return ground.sample(x, z); }
         /** Volcano cells memoized in front of the site map: a direct-mapped table over the low bits of both cell indices
          * (32 x 32 km without conflicts). The geothermal weight of every column reads nine cells (Geology.volcanic), and the
          * map boxed a key on each read (code review 30.11). A replaced entry is the same site again. */
@@ -399,6 +401,7 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
         private final DensitySampler height;
         Sampler(World world, DensitySampler height) { this.world = world; this.height = height; }
         public World world() { return world; }
+        public DensitySampler height() { return height; }
         @Override public float sampleValue(SamplerContext context, int x, int y, int z) {
             // A grid node asked for again in the same surface pass and sampling context (LandformSurfaceScope.Corners).
             if (y == 0 && ((x | z) & 3) == 0) {
@@ -457,8 +460,15 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
 
     /** The landform model already bound to a world state (null when none was looked up yet or there is none). */
     public static World boundWorld(RandomState state) {
+        Last l = last;
+        if (l != null && l.state.get() == state) {
+            if (l.none) return null;
+            World w = l.world.get();
+            if (w != null) return w;
+        }
         synchronized (BOUND) { return BOUND.get(state); }
     }
+    public static void clearLast() { last = null; }
 
     /** The landform model behind a compiled sampler, through the cache and slice wrappers the compiler puts round it
      * (the surface rule saw YSampler -> CachingDensitySampler -> YSampler -> Sampler and gave up at the first YSampler:
