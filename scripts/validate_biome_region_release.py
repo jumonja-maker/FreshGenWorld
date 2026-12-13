@@ -2,7 +2,8 @@
 import gzip,hashlib,json,os,pathlib,shutil,zipfile
 import xml.etree.ElementTree as E
 from biome_region_metrics import family
-P=pathlib.Path;version='0.3.2-alpha.1';sha=os.environ['GITHUB_SHA'];root='data/freshgenerator/worldgen/'
+from release_identity import release_sha
+P=pathlib.Path;version='0.3.2-alpha.1';sha=release_sha();root='data/freshgenerator/worldgen/'
 jar=P(f'build/libs/FreshGenerator-Fabric-26.3-{version}.jar');sources=jar.with_name(jar.stem+'-sources.jar')
 changed=[];unchanged=classes=0;allowed={root+'noise_settings/highlands_v2.json',root+'density_function/highlands_v2/temperature.json',root+'density_function/highlands_v2/vegetation.json'}
 with zipfile.ZipFile(jar) as z,zipfile.ZipFile('dist/FreshGenerator-Fabric-26.3-0.3.1-alpha.1.jar') as a:

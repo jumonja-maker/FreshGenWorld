@@ -10,7 +10,8 @@ for seed in seeds:
         r=json.loads((p/f'{label}.json').read_text())
         assert r['completed'] is True and r['seed']==seed and r['structure_generation_enabled']
         props=(p/f'{label}.properties').read_text().replace(chr(92)+':', ':')
-        expected='freshgenerator:world' if mode=='fg' else 'minecraft:normal'
+        expected='freshgenerator:world' if mode=='fg' else 'freshgenerator_audit:vanilla_control'
+        assert r['settings'] == ('freshgenerator:highlands_v2' if mode=='fg' else 'minecraft:overworld')
         assert f'level-type={expected}\n' in props
         assert len(r['regions'])==4 and r['villages_examined']>=1
         assert r['spawn']['dry_supported_two_block_spaces']>0

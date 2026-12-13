@@ -40,6 +40,8 @@ class KarstCaveTest {
         SurfaceOnlyCompiler.apply(before); LandscapeTerrainCompiler.apply(before); LandscapeBiomeCompiler.apply(before);
         LandscapeSurfaceCompiler.apply(before); TerrainRealismCompiler.apply(before); BiomeReliefCompiler.apply(before); ClimateNicheCompiler.apply(before);
         TerrainRepairCompiler.apply(before); HighlandClimateCompiler.apply(before); SnowMassifCompiler.apply(before); SnowLandsCompiler.apply(before); MountainRangeCompiler.apply(before); DesertCompiler.applyRelief(before); ReliefShapeCompiler.apply(before); OceanFloorCompiler.apply(before); OceanStructureCompiler.apply(before, new VanillaAssets()); VillageStructureCompiler.apply(before, new VanillaAssets()); VolcanicVentCompiler.apply(before); DryLandCompiler.apply(before); LandformCompiler.apply(before); StrataCompiler.apply(before); ClimateShapeCompiler.apply(before); DesertCompiler.applyClimate(before); EcotoneBorderCompiler.apply(before); HydrologyCompiler.apply(before); DeepWorldCompiler.apply(before, new VanillaAssets()); UndergroundCompiler.apply(before, new VanillaAssets()); LandBiomeCompiler.apply(before, new VanillaAssets()); DefaultWorldCompiler.apply(before);
+        // Compare the same non-karst catalog on both sides, including additive wood tags.
+        TreePackCompiler.apply(before);
         var changed = new TreeSet<String>();
         before.forEach((k, val) -> { if (!val.equals(pack.get(k))) changed.add(k); });
         // The speleo layer adds the debug labels of the chamber density and of the halls of the cave biomes to the noise

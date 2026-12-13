@@ -93,7 +93,56 @@ final class RoadPainter {
                     });
                 }
         }
+        // Module F1: humble 2-block trail cairn ONLY at rare high rocky mountain passes (Y > 125, >= 480 blocks apart).
+        if (mountainPassCairn(level, road, line, x0, z0, at)) placed[0] = true;
         return placed[0];
+    }
+
+    /** Spacing along a road between candidate mountain-pass cairns (blocks) and minimum altitude. */
+    static final int CAIRN_STRIDE = 480, CAIRN_MIN_Y = 125;
+
+    /** Places at most one humble 2-block stone cairn beside a high rocky pass where the dirt path naturally fades out. */
+    private static boolean mountainPassCairn(WorldGenLevel level, RoadNetwork.Road road, RoadLine line,
+                                             int x0, int z0, BlockPos.MutableBlockPos at) {
+        if (line.length() < 120) return false;
+        boolean any = false;
+        // Deterministic candidate indices every CAIRN_STRIDE points along the road, staying well away from villages.
+        for (int i = 60; i < line.length() - 60; i += CAIRN_STRIDE) {
+            int px = (int) Math.floor(line.x[i]), pz = (int) Math.floor(line.z[i]);
+            if (px < x0 - 6 || px > x0 + 21 || pz < z0 - 6 || pz > z0 + 21) continue;
+            if (road.inVillage(px, pz)) continue;
+            boolean onBridge = false;
+            for (Bridge br : line.bridges) if (br.contains(px, pz)) { onBridge = true; break; }
+            if (onBridge) continue;
+            // Tangent perpendicular offset (~3 blocks to one side of the path, never obstructing travel).
+            double tx = line.x[Math.min(line.length() - 1, i + 2)] - line.x[Math.max(0, i - 2)];
+            double tz = line.z[Math.min(line.length() - 1, i + 2)] - line.z[Math.max(0, i - 2)];
+            double tl = Math.hypot(tx, tz);
+            if (tl < 1e-6) continue;
+            double side = RoadHash.unit(line.id ^ 0xCA12L, i, 1) < 0.5 ? 1.0 : -1.0;
+            int cx = (int) Math.floor(line.x[i] - (tz / tl) * side * (line.half[i] + 2.2));
+            int cz = (int) Math.floor(line.z[i] + (tx / tl) * side * (line.half[i] + 2.2));
+            if (cx < x0 || cx > x0 + 15 || cz < z0 || cz > z0 + 15) continue;
+            if (road.inVillage(cx, cz)) continue;
+            int top = groundTop(level, cx, cz, at);
+            if (top < CAIRN_MIN_Y) continue;
+            BlockState base = level.getBlockState(at.set(cx, top, cz));
+            // Strictly on high rocky/alpine pass ground (stone, andesite, gravel, coarse dirt, snow).
+            if (!(base.is(Blocks.STONE) || base.is(Blocks.ANDESITE) || base.is(Blocks.GRAVEL)
+                    || base.is(Blocks.COARSE_DIRT) || base.is(Blocks.SNOW_BLOCK))) continue;
+            if (glacier(level, cx, top, cz, at)) continue;
+            BlockState a1 = level.getBlockState(at.set(cx, top + 1, cz));
+            BlockState a2 = level.getBlockState(at.set(cx, top + 2, cz));
+            if (!(a1.isAir() || a1.is(Blocks.SNOW)) || !a2.isAir()) continue;
+            Block baseStone = RoadHash.unit(line.id ^ 0xCA13L, cx, cz) < 0.35 ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE;
+            level.setBlock(at.set(cx, top + 1, cz), baseStone.defaultBlockState(), 2);
+            level.setBlock(at.set(cx, top + 2, cz), Blocks.COBBLESTONE_WALL.defaultBlockState()
+                    .setValue(WallBlock.UP, true)
+                    .setValue(WallBlock.NORTH, WallSide.NONE).setValue(WallBlock.SOUTH, WallSide.NONE)
+                    .setValue(WallBlock.EAST, WallSide.NONE).setValue(WallBlock.WEST, WallSide.NONE), 2);
+            any = true;
+        }
+        return any;
     }
 
     /** Roles of a column across the path: the axis, the band inside the half width, the fringe. */
@@ -164,7 +213,7 @@ final class RoadPainter {
         // it); plants and snow layers on it go, the upper half of a tall plant with them.
         at.set(x, top + 1, z);
         BlockState above = level.getBlockState(at);
-        if (!above.isAir() && (!above.getFluidState().isEmpty() || !above.getCollisionShape(level, at).isEmpty() && !above.is(Blocks.SNOW))) return false;
+        if (!above.isAir() && (!above.getFluidState().isEmpty() || above.is(BlockTags.LOGS) || !above.getCollisionShape(level, at).isEmpty() && !above.is(Blocks.SNOW))) return false;
         for (int y = top + 1; y <= top + 4; y++) {
             at.set(x, y, z);
             BlockState s = level.getBlockState(at);

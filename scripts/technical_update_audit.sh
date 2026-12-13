@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Same current-climate observer, three controls, candidate and saved-world reload.
 set -euo pipefail
+# These frozen comparisons splice 26.3 sources and need the original history.
+if ! grep -q '^minecraft_version=26\.3$' "$(dirname "$0")/../gradle.properties"; then
+  echo "Archived MC 26.3 comparison. Use its original checkout. For 26.4 see scripts/README.md." >&2
+  exit 2
+fi
 cd "$(dirname "$0")/.."
 python3 scripts/test_technical_observer.py
 seed=${1:-42};scope=${2:-fresh}

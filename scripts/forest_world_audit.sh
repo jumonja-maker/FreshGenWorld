@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Same observer, separate unmodified production trees. Limits are for isolated test processes only.
 set -euo pipefail
+# These frozen comparisons splice 26.3 sources and need the original history.
+if ! grep -q '^minecraft_version=26\.3$' "$(dirname "$0")/../gradle.properties"; then
+  echo "Archived MC 26.3 comparison. Use its original checkout. For 26.4 see scripts/README.md." >&2
+  exit 2
+fi
 cd "$(dirname "$0")/.."
 seed=${1:-42};scope=${2:-fresh};[[ "$seed" =~ ^-?[0-9]+$ ]]
 root=$PWD;reference=75f7c44d515257edfd821b0f607f02af39e73ade;candidate=$(git rev-parse HEAD)

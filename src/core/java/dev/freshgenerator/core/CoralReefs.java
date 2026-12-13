@@ -205,7 +205,7 @@ public final class CoralReefs {
         long h = GradientNoise.mix(seed ^ 0x41L ^ (ci * 0x9E3779B97F4A7C15L + cj * 0xC2B2AE3D27D4EB4FL));
         if (unit(h, 1) >= ATOLL_CHANCE) return null;
         double ring = RING_MIN + RING_SPREAD * unit(h, 2), width = WIDTH_MIN + WIDTH_SPREAD * unit(h, 3);
-        double margin = (ring + width) * 1.3 + 90;
+        double margin = (ring + width) * 1.35 + 115;
         double x = ci * ATOLL_CELL + margin + unit(h, 4) * (ATOLL_CELL - 2 * margin), z = cj * ATOLL_CELL + margin + unit(h, 5) * (ATOLL_CELL - 2 * margin);
         int ix = (int) Math.round(x), iz = (int) Math.round(z);
         if (in.zone(ix, iz) < ATOLL_WARM || in.shore(ix, iz) > -160) return null;

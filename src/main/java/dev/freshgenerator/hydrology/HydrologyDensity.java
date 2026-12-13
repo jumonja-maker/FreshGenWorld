@@ -113,6 +113,7 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
             this.erosion = Flat2DSamplerCompiler.compileEmptyContext(erosion);
             this.landforms = landforms;
         }
+        @Override public boolean wetlandRelief() { return true; }
         void bindSea(SeaReach sea) { this.sea = sea; }
         @Override public boolean seaNear(int x, int z) {
             SeaReach s = this.sea;

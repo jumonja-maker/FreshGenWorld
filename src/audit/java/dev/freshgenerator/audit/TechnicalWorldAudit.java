@@ -86,8 +86,8 @@ public final class TechnicalWorldAudit implements ModInitializer {
         if(!(level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator g))throw new AssertionError("Not native noise generator");
         generator=g;
         String expected=Objects.requireNonNull(System.getenv("FG_AUDIT_SETTINGS"));
-        String actual=generator.generatorSettings().unwrapKey().orElseThrow().toString();
-        if(!actual.contains(expected))throw new AssertionError("World preset silently fell back: "+actual);
+        String actual=generator.generatorSettings().unwrapKey().orElseThrow().identifier().toString();
+        if(!actual.equals(expected))throw new AssertionError("World preset silently fell back: "+actual);
         report.addProperty("case",System.getenv("FG_AUDIT_CASE"));report.addProperty("seed",level.getSeed());
         report.addProperty("settings",actual);
         boolean enabled=structuresEnabled();report.addProperty("structure_generation_enabled",enabled);
@@ -147,8 +147,12 @@ public final class TechnicalWorldAudit implements ModInitializer {
             if(!actual.equals(original))throw new AssertionError("Structure rules changed: "+name);
             definitions.add(name,actual);structureCount++;
         }
+        // The registry contains both native and adapted sets. Validate the native
+        // definitions below, but verify each actual start against the active set only.
+        for(var active:level.getChunkSource().getGeneratorState().possibleStructureSets())
+            sets.put(id(active),active.value());
         for(var holder:server.registryAccess().lookupOrThrow(Registries.STRUCTURE_SET).listElements().toList()) {
-            String name=id(holder);sets.put(name,holder.value());if(!name.startsWith("minecraft:"))continue;
+            String name=id(holder);if(!name.startsWith("minecraft:"))continue;
             var reference=StructureSet.DIRECT_CODEC.parse(ops,nativeJson("structure_set",name)).getOrThrow();
             var actual=StructureSet.DIRECT_CODEC.encodeStart(ops,holder.value()).getOrThrow();
             var original=StructureSet.DIRECT_CODEC.encodeStart(ops,reference).getOrThrow();
@@ -198,7 +202,7 @@ public final class TechnicalWorldAudit implements ModInitializer {
     }
     private boolean passable(BlockPos p){var b=level.getBlockState(p);return b.getFluidState().isEmpty()&&b.getCollisionShape(level,p).isEmpty();}
     private JsonObject scanRegion(String label,int cx,int cz,int side){
-        int half=side/2,minCX=cx-half,minCZ=cz-half,width=side*16,depth=width,minY=48,height=272;
+        int half=side/2,minCX=cx-half,minCZ=cz-half,width=side*16,depth=width,minY=level.getMinY(),height=level.getHeight();
         for(int x=minCX-1;x<=minCX+side;x++)for(int z=minCZ-1;z<=minCZ+side;z++)full(x,z);
         Set<BoundingBox> protectedBoxes=new HashSet<>();
         for(int x=minCX;x<minCX+side;x++)for(int z=minCZ;z<minCZ+side;z++) {
@@ -246,19 +250,19 @@ public final class TechnicalWorldAudit implements ModInitializer {
         }
         JsonObject r=new JsonObject();r.addProperty("label",label);r.addProperty("min_chunk_x",minCX);r.addProperty("min_chunk_z",minCZ);
         r.addProperty("full_chunks_scanned",side*side);r.addProperty("scanned_block_positions",cells.length);
-        r.addProperty("y_min",minY);r.addProperty("y_max",319);r.addProperty("occupied_blocks",components.occupiedBlocks());
+        r.addProperty("y_min",minY);r.addProperty("y_max",level.getMaxY());r.addProperty("occupied_blocks",components.occupiedBlocks());
         r.addProperty("grounded_components",components.groundedComponents());r.addProperty("boundary_unknown_components",components.boundaryUnknownComponents());
         r.addProperty("sky_exposed_detached_terrain_components",sky);r.addProperty("detached_natural_blocks",naturalBlocks);
         r.addProperty("water_supported_ice_components",floatingIce.size());
         r.add("water_supported_ice_evidence",floatingIce);
         r.addProperty("isolated_single_blocks",singletons);r.addProperty("structure_components_excluded",protectedCount);
         r.addProperty("below_sea_components_excluded",belowSea);r.addProperty("non_sky_cave_components",cave);r.add("detached_candidates",candidates);
-        int min=320,max=-64;Set<Integer> heights=new HashSet<>();Set<String> biomes=new TreeSet<>();
+        int min=level.getMaxY()+1,max=minY;Set<Integer> heights=new HashSet<>();Set<String> biomes=new TreeSet<>();
         for(int x=-4;x<=4;x++)for(int z=-4;z<=4;z++){
             int wx=cx*16+x*16,wz=cz*16+z*16,h=generator.getFirstFreeHeight(wx,wz,Heightmap.Types.WORLD_SURFACE_WG,level,state);
-            if(h < -64||h>320)throw new AssertionError("Height outside dimension");
+            if(h < minY||h>level.getMaxY()+1)throw new AssertionError("Height outside dimension");
             min=Math.min(min,h);max=Math.max(max,h);heights.add(h);
-            biomes.add(id(level.getUncachedBiome(wx,h,wz)));
+            biomes.add(id(level.getUncachedBiome(wx,Math.min(h,level.getMaxY()),wz)));
         }
         r.addProperty("height_columns",81);r.addProperty("min_base_height",min);r.addProperty("max_base_height",max);r.addProperty("distinct_base_heights",heights.size());r.add("sample_biomes",GSON.toJsonTree(biomes));
         if(sky>0)warnings.add(label+": "+sky+" sky-exposed detached natural components; inspect coordinates, no automatic deletion");
@@ -295,7 +299,7 @@ public final class TechnicalWorldAudit implements ModInitializer {
         r.addProperty("random_spread_start_positions_verified",validPositions);r.addProperty("terrain_adaptation",structure.terrainAdaptation().toString());
         int eligible=0;Set<String> biomeSamples=new TreeSet<>();
         for(var piece:start.getPieces()){
-            BlockPos p=piece.getLocatorPosition();var b=level.getUncachedBiome(p.getX(),p.getY(),p.getZ());
+            BlockPos p=piece.getLocatorPosition();var b=level.getUncachedBiome(p.getX(),Math.clamp(p.getY(),level.getMinY(),level.getMaxY()),p.getZ());
             biomeSamples.add(id(b));if(structure.biomes().contains(b))eligible++;
         }
         r.addProperty("piece_locator_biome_samples_allowed",eligible);r.add("piece_locator_biomes",GSON.toJsonTree(biomeSamples));
@@ -312,14 +316,14 @@ public final class TechnicalWorldAudit implements ModInitializer {
             int floorTop=Math.min(box.maxY(),box.minY()+Math.max(4,pool.getGroundLevelDelta()+2));
             for(int x=box.minX();x<=box.maxX();x++)for(int z=box.minZ();z<=box.maxZ();z++){
                 int lowest=Integer.MIN_VALUE;
-                for(int y=Math.max(-64,box.minY());y<=Math.min(319,floorTop);y++){
+                for(int y=Math.max(level.getMinY(),box.minY());y<=Math.min(level.getMaxY(),floorTop);y++){
                     var s=level.getBlockState(new BlockPos(x,y,z));if(s.isSolid()){lowest=y;break;}
                 }
                 if(lowest==Integer.MIN_VALUE)continue;int gap=0;
-                for(int y=lowest-1;y>=-64&&gap<=32;y--){var b=level.getBlockState(new BlockPos(x,y,z));if(b.isSolid()||!b.getFluidState().isEmpty())break;gap++;}
+                for(int y=lowest-1;y>=level.getMinY()&&gap<=32;y--){var b=level.getBlockState(new BlockPos(x,y,z));if(b.isSolid()||!b.getFluidState().isEmpty())break;gap++;}
                 pieceCols++;if(gap>8)deep++;maxGap=Math.max(maxGap,gap);
             }
-            for(int x=box.minX();x<=box.maxX();x++)for(int z=box.minZ();z<=box.maxZ();z++)for(int y=Math.max(-64,box.minY());y<=Math.min(319,box.maxY());y++){
+            for(int x=box.minX();x<=box.maxX();x++)for(int z=box.minZ();z<=box.maxZ();z++)for(int y=Math.max(level.getMinY(),box.minY());y<=Math.min(level.getMaxY(),box.maxY());y++){
                 BlockPos p=new BlockPos(x,y,z);var b=level.getBlockState(p);String name=blockId(b);
                 if(name.endsWith("_bed")&&checkedBeds.add(p.asLong()))bedBlocks++;
                 if(name.endsWith("_door")&&b.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)

@@ -4,6 +4,7 @@ Unrelated generated resources and pre-existing gameplay classes stay byte-identi
 import gzip,hashlib,json,os,pathlib,shutil,subprocess,sys,zipfile
 import xml.etree.ElementTree as ET
 from village_checks import BASE,compare,require
+from release_identity import release_sha
 P=pathlib.Path
 VERSION='0.3.5-alpha.1'
 PUBLISHED_VERSION='0.3.4-alpha.1'
@@ -60,7 +61,7 @@ def package_check(jar,baseline=None):
          'worldgen_resources_byte_identical':344,'previous_runtime_classes_byte_identical':28,
   'added_runtime_classes':sorted(ADDED),'one_public_world':'freshgenerator:world','native_structure_tables_unchanged':True}
 def build():
- sha=os.environ['GITHUB_SHA'];jar=P('build/libs')/JAR;sources=P('build/libs')/SOURCES
+ sha=release_sha(publish=False);jar=P('build/libs')/JAR;sources=P('build/libs')/SOURCES
  evidence=package_check(jar)
  suites=[ET.parse(p).getroot() for p in P('build/test-results/test').glob('TEST-*.xml')]
  require(bool(suites),'No native-class unit tests');require(all(int(s.get(k,0))==0 for s in suites for k in ('failures','errors','skipped')),'Java test failure/skip')
@@ -82,7 +83,7 @@ def totals(pairs,field):
   'protected_path_air_or_lava_columns','protected_farm_air_or_lava_columns','protected_floor_lava_columns')
  return {k:sum(row[k] for r in pairs.values() for row in r[field]) for k in keys}
 def publish():
- sha=os.environ['GITHUB_SHA'];root=P('ci-evidence');unit=root/'technical-build'
+ sha=release_sha();root=P('ci-evidence');unit=root/'technical-build'
  b=read(unit/'reports/village-release/build.json');require(b['source_commit']==sha and b['version']==VERSION,'Stale package evidence')
  jar=unit/'libs'/JAR;sources=unit/'libs'/SOURCES
  require(checksum(jar)==b['jar_sha256'] and checksum(sources)==b['sources_sha256'],'Package digest mismatch')

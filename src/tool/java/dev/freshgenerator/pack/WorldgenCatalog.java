@@ -63,6 +63,7 @@ public final class WorldgenCatalog {
   // salt flats, the belts of warm mountains (LandBiomeRules).
   LandBiomeCompiler.apply(out, vanilla);
   DefaultWorldCompiler.apply(out);
+  TreePackCompiler.apply(out);
   return Collections.unmodifiableMap(out);
  }
  /** Original 0.3.6 terrain, before the current cave opt-out. */

@@ -90,6 +90,7 @@ class IceSpringsTest {
         var level = (WorldGenLevel)Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{WorldGenLevel.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getChunk" -> chunk;
+                    case "hasChunk" -> true;
                     case "getMinY" -> 0;
                     case "getMaxY" -> 15;
                     default -> throw new AssertionError(method.getName());

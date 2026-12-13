@@ -36,8 +36,10 @@ public class ForestSupplementalCheck {
             }
             require(openingMaps.add(HexFormat.of().formatHex(digest.digest())),"repeated opening map among tested seeds");
             double mean=seedSum/perSeed;minMean=Math.min(minMean,mean);maxMean=Math.max(maxMean,mean);
-            require(mean>.7&&mean<.99,"unreasonable mean on unstressed flat test site");
+            // Match ForestEcologyTest.moderateMosaicDoesNotTurnOrdinaryForestIntoSparseIslands.
+            require(mean>.65&&mean<.92,"flat-site mean outside model bounds for seed "+seed+": "+mean);
         }
+        require(sum/count>.70 && sum/count<.90,"unexpected ensemble retention");
         // Coordinate range, signed chunk boundaries, deterministic parallel execution.
         var points=IntStream.range(0,10000).mapToObj(i->new int[]{
             (i%2==0?1:-1)*(29_900_000+(i*17)%100000),
@@ -60,8 +62,7 @@ public class ForestSupplementalCheck {
         String report=String.format(Locale.ROOT,"""
           {
             "status": "passed",
-            "source_commit": "3aea3dacefdf23a3c5d2327d2b5a7685f53564d1",
-            "core_git_blob_sha1": "374f9ab1f1181c608030f95e8bb987c5940c1a70",
+            "core_git_blob_sha1": "%s",
             "scope": "Independent pure-Java model check; not Minecraft world, not ecological fit or visual validation",
             "runtime": "%s",
             "seed_count": 64,
@@ -77,7 +78,7 @@ public class ForestSupplementalCheck {
             "stress_and_signed_chunk_checks": %d,
             "assumptions": "Test environment height=100, slope=0.15, temperature=0, moisture=0.2; not measured forest data"
           }
-          """,System.getProperty("java.version"),count,sum/count,trop/count,minMean,maxMean,
+          """,args[1],System.getProperty("java.version"),count,sum/count,trop/count,minMean,maxMean,
           open/(double)count,kept/(double)count,tropicalKept/(double)count,stressChecks);
         Path out=Path.of(args[0]);Files.writeString(out,report);System.out.print(report);
     }

@@ -7,10 +7,6 @@ import dev.freshgenerator.core.Skerries;
 import dev.freshgenerator.core.TowerKarst;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.Identifier;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -33,10 +29,11 @@ import java.util.List;
  * the reef flat and in the lagoon;</li>
  * <li>the motu of an atoll: groves of jungle trees and bushes on the coral sand.</li></ul>
  * Only the own columns of the chunk are written; every decision is a pure function of the forms (sites) and the place. */
-final class CoastFormDressing {
+public final class CoastFormDressing {
     private CoastFormDressing() { }
     private record SeededNoise(long seed, GradientNoise noise) { }
     private static volatile SeededNoise lastPatch;
+    public static void clearLast() { lastPatch = null; }
 
     private static GradientNoise patchOf(long seed) {
         SeededNoise lp = lastPatch;
@@ -53,9 +50,11 @@ final class CoastFormDressing {
         List<Skerries.Islet> islets = f.skerries.near(x0, z0, x0 + 15, z0 + 15, in);
         List<TowerKarst.Tower> towers = f.towers.near(x0, z0, x0 + 15, z0 + 15, in);
         long seed = level.getSeed() ^ 0x636f617374L;
-        // A fjord round the chunk (its corners and middle inside a trough): only then the walls are looked at per column.
+        // 9-point fjord probe (corners, edge midpoints, center) eliminates 16-block border grass strips on fjord walls.
         boolean fjordNear = f.fjords.across(x0, z0, in) >= 0 || f.fjords.across(x0 + 15, z0, in) >= 0 || f.fjords.across(x0, z0 + 15, in) >= 0
-                || f.fjords.across(x0 + 15, z0 + 15, in) >= 0 || f.fjords.across(x0 + 8, z0 + 8, in) >= 0;
+                || f.fjords.across(x0 + 15, z0 + 15, in) >= 0 || f.fjords.across(x0 + 8, z0 + 8, in) >= 0
+                || f.fjords.across(x0 + 8, z0, in) >= 0 || f.fjords.across(x0 + 8, z0 + 15, in) >= 0
+                || f.fjords.across(x0, z0 + 8, in) >= 0 || f.fjords.across(x0 + 15, z0 + 8, in) >= 0;
         GradientNoise patch = patchOf(seed);
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         boolean any = false;
@@ -76,11 +75,14 @@ final class CoastFormDressing {
     private static BlockState get(WorldGenLevel l, BlockPos.MutableBlockPos at, int x, int y, int z) { return l.getBlockState(at.set(x, y, z)); }
     private static void set(WorldGenLevel l, BlockPos.MutableBlockPos at, int x, int y, int z, BlockState s) { l.setBlock(at.set(x, y, z), s, 2); }
     /** The top solid block of a column under plants, snow layers and water (the floor under the sea), or MIN_VALUE. */
-    private static int floor(WorldGenLevel l, BlockPos.MutableBlockPos at, int x, int z) {
-        int y = l.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z) - 1;
-        for (int n = 0; n < 6 && y > l.getMinY(); n++, y--) {
+    static int floor(WorldGenLevel l, BlockPos.MutableBlockPos at, int x, int z) {
+        int top = l.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z) - 1;
+        int minY = Math.max(l.getMinY(), top - 80);
+        for (int y = top; y >= minY; y--) {
             BlockState s = get(l, at, x, y, z);
-            if (s.isAir() || s.canBeReplaced() || s.is(net.minecraft.tags.BlockTags.LEAVES) || s.is(net.minecraft.tags.BlockTags.LOGS)) continue;
+            if (s.isAir() || s.canBeReplaced() || s.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock
+                    || s.getBlock() instanceof dev.freshgenerator.tree.DynamicBranchBlock
+                    || s.is(net.minecraft.tags.BlockTags.LEAVES) || s.is(net.minecraft.tags.BlockTags.LOGS)) continue;
             return y;
         }
         return Integer.MIN_VALUE;
@@ -270,9 +272,10 @@ final class CoastFormDressing {
         if (y == Integer.MIN_VALUE || y < CoralReefs.SEA) return false;
         if (!get(l, at, x, y, z).is(Blocks.SAND) || !get(l, at, x, y + 1, z).isAir()) return false;
         set(l, at, x, y, z, Blocks.GRASS_BLOCK.defaultBlockState());
-        String id = u < 0.02 ? "minecraft:jungle_tree_no_vine" : "minecraft:jungle_bush";
-        var feature = l.registryAccess().lookupOrThrow(Registries.FEATURE).get(ResourceKey.create(Registries.FEATURE, Identifier.parse(id)));
-        feature.ifPresent(f -> f.value().place(l, noise, RandomSource.create(GradientNoise.mix(seed + x * 31L + z)), new BlockPos(x, y + 1, z)));
+        var base=new BlockPos(x,y+1,z);
+        if(u<.02)dev.freshgenerator.tree.DynamicTreeWorldgen.placeSpecies(l,base,dev.freshgenerator.core.tree.TreeSpecies.JUNGLE,true);
+        else dev.freshgenerator.tree.DynamicTreeWorldgen.placeSpecies(l,base,dev.freshgenerator.core.tree.TreeSpecies.JUNGLE,true,
+                3+(int)(GradientNoise.unit(seed,x,z)*3));
         return true;
     }
 }

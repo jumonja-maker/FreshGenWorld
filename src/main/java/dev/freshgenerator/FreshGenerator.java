@@ -9,6 +9,13 @@ import net.minecraft.resources.Identifier;
 /** Standalone native registry-driven generator. No third-party generator dependency. */
 public final class FreshGenerator implements ModInitializer {
     @Override public void onInitialize() {
+        dev.freshgenerator.tree.TreeBlocks.register();
+        dev.freshgenerator.tree.PlantedCohorts.initialize();
+        dev.freshgenerator.tree.TreeVitality.initialize();
+        dev.freshgenerator.tree.CrownMemory.initialize();
+        dev.freshgenerator.tree.DeadwoodDecay.initialize();
+        dev.freshgenerator.tree.CharredWood.initialize();
+        dev.freshgenerator.tree.TreeDynamicsScheduler.register();
         Registry.register(BuiltInRegistries.MATERIAL_RULE_TYPE,Identifier.parse("freshgenerator:ecotone_surface"),EcotoneSurfaceRule.CODEC);
         Registry.register(BuiltInRegistries.MATERIAL_RULE_TYPE,dev.freshgenerator.landform.LandformSurfaceRule.ID,dev.freshgenerator.landform.LandformSurfaceRule.CODEC);
         Registry.register(BuiltInRegistries.MATERIAL_RULE_TYPE,dev.freshgenerator.landform.StrataRule.ID,dev.freshgenerator.landform.StrataRule.CODEC);
@@ -62,29 +69,55 @@ public final class FreshGenerator implements ModInitializer {
             net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.PLACED_FEATURE,dev.freshgenerator.landform.SurfaceDebris.ID));
         // Broken generation invariants go to the game log, once each (core Diagnostics; code audit 24.11 K-4).
         dev.freshgenerator.core.Diagnostics.sink=LOG::warn;
-        // Release cached world references and queued background work when a server stops so closed worlds are never retained.
-        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
-            dev.freshgenerator.hydrology.HydroBiomes.clearPointMemos();
-            dev.freshgenerator.hydrology.HydroIce.clearOnStop();
-            dev.freshgenerator.hydrology.FastChunkFill.clearCaches();
-            dev.freshgenerator.hydrology.HydrologyDensity.clearLast();
-            dev.freshgenerator.hydrology.SeaReach.clearLast();
-            dev.freshgenerator.landform.LandformDensity.clearLast();
-            dev.freshgenerator.landform.LandformHeat.clearOnStop();
-            dev.freshgenerator.landform.WarmForestBand.clearLast();
-            dev.freshgenerator.landform.CaveRoomDensity.clearLast();
-            dev.freshgenerator.landform.CaveHallDensity.clearLast();
-            dev.freshgenerator.landform.MaterialRuleOptimizer.clearLast();
-            dev.freshgenerator.landform.IslandBiomes.clearLast();
-            dev.freshgenerator.landform.SurfaceDebris.clearLast();
-            dev.freshgenerator.climate.SnowCover.clearLast();
-            dev.freshgenerator.forest.ForestWorldMemo.clearLast();
-            dev.freshgenerator.underground.CaveBiomes.clearLast();
-            dev.freshgenerator.underground.IceLavaCraters.clearLast();
-            dev.freshgenerator.underground.UnderLayers.clearLast();
-            dev.freshgenerator.road.RoadNetwork.clearOnStop();
+        // The first structure start must see the same network as the road planner, including at spawn.
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents.LOAD.register((server, level) -> {
+            var chunks = level.getChunkSource();
+            if (chunks.getGenerator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noise
+                    && dev.freshgenerator.underground.FreshWorld.is(noise) && level.structureManager().shouldGenerateStructures())
+                dev.freshgenerator.road.RoadNetwork.of(level, noise, chunks.randomState());
         });
+        // Release cached world references and queued background work when a server stops so closed worlds are never retained.
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPED.register(server -> clearAllStaticCaches());
         LOG.info("One world; regional biome climate, local habitats, drainage network and native snow authority.");
+    }
+
+    /** Clears all static per-world/MRU caches across FreshGenerator so closed worlds are never retained in memory. */
+    public static void clearAllStaticCaches() {
+        dev.freshgenerator.hydrology.HydroBiomes.clearPointMemos();
+        dev.freshgenerator.hydrology.HydroIce.clearOnStop();
+        dev.freshgenerator.hydrology.FastChunkFill.clearCaches();
+        dev.freshgenerator.hydrology.Flat2DSamplerCompiler.clearOnStop();
+        dev.freshgenerator.hydrology.HydrologyDensity.clearLast();
+        dev.freshgenerator.hydrology.HydroDecor.clearLast();
+        dev.freshgenerator.hydrology.DecorClearance.clearLast();
+        dev.freshgenerator.hydrology.SeaReach.clearLast();
+        dev.freshgenerator.landform.LandformDensity.clearLast();
+        dev.freshgenerator.landform.CoastFormDressing.clearLast();
+        dev.freshgenerator.landform.LandformHeat.clearOnStop();
+        dev.freshgenerator.landform.WarmForestBand.clearLast();
+        dev.freshgenerator.landform.CaveRoomDensity.clearLast();
+        dev.freshgenerator.landform.CaveHallDensity.clearLast();
+        dev.freshgenerator.landform.MaterialRuleOptimizer.clearLast();
+        dev.freshgenerator.landform.StrataRule.clearLast();
+        dev.freshgenerator.landform.IslandBiomes.clearLast();
+        dev.freshgenerator.landform.SurfaceDebris.clearLast();
+        dev.freshgenerator.climate.SnowCover.clearLast();
+        dev.freshgenerator.forest.ForestWorldMemo.clearLast();
+        dev.freshgenerator.tree.TreeSiteSampler.clearOnStop();
+        dev.freshgenerator.tree.DynamicTreeWorldgen.clearOnStop();
+        dev.freshgenerator.tree.TreeFeller.clearCache();
+        dev.freshgenerator.tree.TreeDynamicsScheduler.clearOnStop();
+        dev.freshgenerator.underground.FreshWorld.clearLast();
+        dev.freshgenerator.underground.CaveDecor.clearLast();
+        dev.freshgenerator.underground.CaveBiomes.clearLast();
+        dev.freshgenerator.underground.GeologyOres.clearLast();
+        dev.freshgenerator.underground.IceSprings.clearLast();
+        dev.freshgenerator.underground.IceLavaCraters.clearLast();
+        dev.freshgenerator.underground.UnderLayers.clearLast();
+        dev.freshgenerator.surface.EcotoneSurfaceRule.clearOnStop();
+        dev.freshgenerator.road.RoadLanterns.clearOnStop();
+        dev.freshgenerator.road.RoadNetwork.clearOnStop();
+        dev.freshgenerator.core.Diagnostics.clearSeen();
     }
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger("FreshGenerator");
 }

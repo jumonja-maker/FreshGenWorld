@@ -37,6 +37,7 @@ public final class ForestComposition {
         double vigor=(1-ecology.stress())*(.55+.45*ecology.stand());
         double size=unit(seed^0x91BC4A1DL,x,z),species=unit(seed^0x62C31E7FL,x,z);
         boolean big=size<.10+.55*vigor&&site.slope()<.55&&site.convexity()<1.8;
+        boolean interiorMega=big&&site.edge()<.42;
         // A neighbouring old-growth palette contributes its species, not its
         // giant stand architecture. Keep mega conifers inside native old growth.
         boolean oldGrowthConifer=biome.equals("minecraft:old_growth_pine_taiga")
@@ -50,9 +51,9 @@ public final class ForestComposition {
             case "minecraft:old_growth_birch_forest" -> big
                 ?"super_birch_bees_0002":"birch_bees_0002_leaf_litter";
             case "minecraft:taiga","minecraft:snowy_taiga" -> species<.15+.65*stand?"pine_checked":"spruce_checked";
-            case "minecraft:old_growth_pine_taiga" -> big&&oldGrowthConifer?"mega_pine_checked":species<.65?"pine_checked":"spruce_checked";
-            case "minecraft:old_growth_spruce_taiga" -> big&&oldGrowthConifer?"mega_spruce_checked":species<.25?"pine_checked":"spruce_checked";
-            case "minecraft:jungle" -> ecology.opening()>.35||vigor<.30?"jungle_bush":big?"mega_jungle_tree_checked":"jungle_tree";
+            case "minecraft:old_growth_pine_taiga" -> interiorMega&&oldGrowthConifer?"mega_pine_checked":species<.65?"pine_checked":"spruce_checked";
+            case "minecraft:old_growth_spruce_taiga" -> interiorMega&&oldGrowthConifer?"mega_spruce_checked":species<.25?"pine_checked":"spruce_checked";
+            case "minecraft:jungle" -> ecology.opening()>.35||vigor<.30?"jungle_bush":interiorMega?"mega_jungle_tree_checked":"jungle_tree";
             case "minecraft:sparse_jungle" -> ecology.opening()>.30||vigor<.40?"jungle_bush":"jungle_tree";
             case "minecraft:savanna","minecraft:savanna_plateau","minecraft:windswept_savanna" -> species<.75+.20*(1-stand)?"acacia_checked":"oak_checked";
             default -> null;

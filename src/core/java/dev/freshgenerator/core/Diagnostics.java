@@ -14,6 +14,9 @@ public final class Diagnostics {
     public static final boolean STRICT = Boolean.getBoolean("freshgenerator.strict");
     private static final Set<String> SEEN = ConcurrentHashMap.newKeySet();
 
+    /** Clears deduplication keys when a server stops so warnings are not suppressed across worlds. */
+    public static void clearSeen() { SEEN.clear(); }
+
     /** Reports a message once per key. */
     public static void warnOnce(String key, String message) {
         if (SEEN.add(key)) sink.accept(message);

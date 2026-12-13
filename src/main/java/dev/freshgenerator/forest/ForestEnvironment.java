@@ -21,6 +21,8 @@ import net.minecraft.world.level.levelgen.densityfunction.*;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
+import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.*;
 
 /** Read-only environment scoped to ONE native FeaturePlacer. No neighbouring chunk requests, no post-load edits,
@@ -47,7 +49,7 @@ public final class ForestEnvironment {
     private Map<String,ForestEcotone.Pool> biomePools;
     private Map<PlacedFeature,List<String>> featureOwners;
     private final Map<PlacedFeature,Integer> proposalBudgets=new IdentityHashMap<>();
-    private final Map<Long,ForestEcotone.Pool> poolSamples=new HashMap<>();
+    private final Long2ObjectOpenHashMap<ForestEcotone.Pool> poolSamples=new Long2ObjectOpenHashMap<>();
     // Audit 0.9.2 XYZ-C01: the mix depends on the candidate's own biome, so it is part of the key
     // (one X/Z can hold two forest biomes at different Y; the X/Z-only key returned the other one's mix).
     private record MixKey(long xz,String biome){}
@@ -62,44 +64,30 @@ public final class ForestEnvironment {
     private final ForestWorldMemo memo;
     private final long seed;
     private final int sea;
-    private final Map<Long,Float> heights=new HashMap<>();
-    private final Map<Long,ForestEcology.Site> sites=new HashMap<>();
-    private final Map<Long,String[]> neighbours=new HashMap<>();
-    private final Map<Long,double[]> proximity=new HashMap<>();
+    // Per-placer lookup only. Packed coordinates collide on x ^ z with boxed Long keys.
+    // Non-finite heights are replaced with sea level before insertion, so NaN denotes a miss.
+    private final Long2FloatOpenHashMap heights=new Long2FloatOpenHashMap();
+    private final Long2ObjectOpenHashMap<ForestEcology.Site> sites=new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<String[]> neighbours=new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<double[]> proximity=new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<dev.freshgenerator.core.ForestStandModel.State> standStates=new Long2ObjectOpenHashMap<>();
     private final WorldGenRegion region;
+    private final NoiseBasedChunkGenerator generator;
+    private final RandomState randomState;
 
     private ForestEnvironment(WorldGenRegion region,NoiseBasedChunkGenerator generator) {
+        heights.defaultReturnValue(Float.NaN);
         this.region=region;
+        this.generator=generator;
         var level=region.getLevel();var registry=level.registryAccess();var state=level.getChunkSource().randomState();
+        this.randomState=state;
         registries=registry;
         memo=ForestWorldMemo.of(state);
         if(!memo.catalogReady)memo.ensureCatalog(registry,state);
         height=memo.heightSampler;temperature=memo.temperatureSampler;moisture=memo.moistureSampler;
         features=memo.features;understory=memo.understory;variants=memo.variants;
         hydrology=dev.freshgenerator.hydrology.HydrologyDensity.field(state,generator.generatorSettings().value());
-        var raw=generator.getBiomeSource().createCachingResolver(state);
-        // The warm edge of the temperate forests as the chunks store it (landform.WarmForestBand): the forest model reads the
-        // same broadleaf forest and open jungle edge, not the source's jungle against birch.
-        net.minecraft.world.level.biome.NoiseBiomeResolver source=raw;
-        if(generator.getBiomeSource() instanceof net.minecraft.world.level.biome.MultiNoiseBiomeSource multi){
-            // Mod land biomes (LandBiomeRules, WarmForestBand, SnowLine): the forest model reads the actual stored
-            // land biome (alpine_heath, dry_woodland, fen, monsoon_forest, cloud_forest, mire, tundra, cold_steppe...)
-            // so ecotones blend across them and bogs/steppes/tundra are not overgrown with source forest density.
-            var islands=dev.freshgenerator.landform.IslandBiomes.of(state,generator.generatorSettings().value(),multi);
-            var ground=hydrology==null?null:hydrology.model().terrain();
-            if(islands!=null&&ground!=null){
-                source=(qx,qy,qz)->{var b=raw.getNoiseBiome(qx,qy,qz);
-                    int bx=(qx<<2)+2,bz=(qz<<2)+2;
-                    return islands.mayReplace(b,bx,bz)?islands.land(b,qx,qy,qz,ground.at(bx,bz)):b;};
-            }else{
-                var band=dev.freshgenerator.landform.WarmForestBand.of(multi);
-                var climate=state.createClimateSampler(SamplerContext.builder().enableCaches().build());
-                source=(qx,qy,qz)->{var b=raw.getNoiseBiome(qx,qy,qz);
-                    return dev.freshgenerator.landform.WarmForestBand.concerns(memo.biomeId(b))
-                        ?band.apply(multi,b,climate.sample(qx,qy,qz),(qx<<2)+2,(qz<<2)+2):b;};
-            }
-        }
-        var resolver=source;
+        var resolver=memo.resolver(state,generator,hydrology);
         biomes=new BiomeManager((qx,qy,qz)->memo.biome(qx,qy,qz,resolver), BiomeManager.obfuscateSeed(level.getSeed()));
         seed=region.getSeed()^0x6F7265737445434FL;sea=region.getSeaLevel();
     }
@@ -166,7 +154,35 @@ public final class ForestEnvironment {
             // Interpolate cached environmental corners; individual herbs retain
             // their native positions and do not reveal 16-block cell boundaries.
             String name=understory.get(feature);
-            double p=understoryProbability(x,z,family,name.contains("fern")||name.contains("bush")||name.contains("bamboo"),ForestHabitat.forBiome(id));
+            boolean fern=name.contains("fern")||name.contains("bush")||name.contains("bamboo");
+            var hab=ForestHabitat.forBiome(id);
+            double p=understoryProbability(x,z,family,fern,hab);
+            var site=cachedSite(x,z,h);
+            var stand=standAt(x,z,h,id,site);
+            if(fern){
+                p=Math.min(1.0,p*dev.freshgenerator.core.ForestStandModel.understoryEnrichment(stand.maturity()));
+            }
+            if(hab==ForestHabitat.WOODLAND||hab==ForestHabitat.CLOSED_FOREST||hab==ForestHabitat.TROPICAL_CANOPY){
+                double coniferShade=0.0, broadleafShade=0.0;
+                int topY=Math.min(region.getMaxY()-1,at.getY()+32);
+                var scan=new BlockPos.MutableBlockPos(x,at.getY()+2,z);
+                for(int sy=at.getY()+2;sy<=topY;sy++){
+                    scan.setY(sy);
+                    var bs=region.getBlockState(scan);
+                    if(bs.is(net.minecraft.tags.BlockTags.LEAVES)){
+                        if(bs.is(net.minecraft.world.level.block.Blocks.SPRUCE_LEAVES)
+                                ||bs.is(net.minecraft.world.level.block.Blocks.PALE_OAK_LEAVES)){
+                            coniferShade=1.0;
+                        }else{
+                            broadleafShade=1.0;
+                        }
+                        break;
+                    }
+                }
+                double gap=dev.freshgenerator.core.ForestStandModel.canopyGap(seed,x,z,stand.interiority());
+                p=Math.clamp(p*dev.freshgenerator.core.ForestStandModel.canopyUnderstoryFactor(
+                        coniferShade,broadleafShade,gap,stand.maturity(),fern),0.0,1.0);
+            }
             boolean kept=ForestComposition.retainUnderstory(seed,x,z,p);
             ForestTelemetry.understory(kept);return kept;
         }
@@ -174,9 +190,26 @@ public final class ForestEnvironment {
         var fields=proposalBudgets.containsKey(feature)&&biomePools.containsKey(id)
             ?ForestEcotone.recruitment(seed,x,z,site,mix(x,z,id,site),proposalBudgets.get(feature))
             :ForestEcology.sample(seed,x,z,family,site,ForestHabitat.forBiome(id));
+        var hab=ForestHabitat.forBiome(id);
+        if(hab==ForestHabitat.WOODLAND||hab==ForestHabitat.CLOSED_FOREST||hab==ForestHabitat.TROPICAL_CANOPY){
+            double maturity=standAt(x,z,h,id,site).maturity();
+            double thin=dev.freshgenerator.core.ForestStandModel.oldGrowthThinning(maturity);
+            if(thin<0.999)fields=new ForestEcology.Fields(fields.retention()*thin,fields.opening(),fields.stand(),fields.stress());
+        }
         boolean retain=ForestEcology.retain(seed,x,z,fields);
         if(budget&&!biomePools.containsKey(id))retain=retain&&compensate(feature,x,z);
         ForestTelemetry.record(family,retain,fields.opening());return retain;
+    }
+    private dev.freshgenerator.core.ForestStandModel.State standAt(int x,int z,float h,String id,ForestEcology.Site site) {
+        int qx=x>>2, qz=z>>2;
+        long key=((long)qx<<32)^(qz&0xffffffffL);
+        var cached=standStates.get(key);
+        if(cached!=null)return cached;
+        var st=dev.freshgenerator.tree.TreeSiteSampler.sampleStand(
+                region.getLevel(),(qx<<2)+2,(int)Math.round(h),(qz<<2)+2,id,site.slope(),site.convexity());
+        if(standStates.size()>=512)standStates.clear();
+        standStates.put(key,st);
+        return st;
     }
     public PlacedFeature replacement(PlacedFeature feature,BlockPos at) {
         if(!features.contains(feature))return null;
@@ -367,7 +400,7 @@ public final class ForestEnvironment {
             &&!id.equals(dev.freshgenerator.core.LandBiomeRules.ALPINE_HEATH)
             &&!id.equals(dev.freshgenerator.core.LandBiomeRules.FEN);
     }
-    private float height(int x,int z){long k=packed(x,z);Float h=heights.get(k);if(h!=null)return h;
+    private float height(int x,int z){long k=packed(x,z);float h=heights.get(k);if(!Float.isNaN(h))return h;
         float value=memo.height(k);
         if(Float.isNaN(value)){value=height.sampleValue(context,x,0,z);
             // A non-finite ground height leaves the site to the native forest (code audit 24.11 K-4): no crash.

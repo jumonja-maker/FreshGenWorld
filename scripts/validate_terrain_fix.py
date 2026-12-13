@@ -2,6 +2,8 @@
 import hashlib,json,os,shutil,zipfile
 from pathlib import Path
 import xml.etree.ElementTree as ET
+from release_identity import release_sha
+sha=release_sha()
 version='0.2.3-alpha.1'
 jar=Path(f'build/libs/FreshGenerator-Fabric-26.3-{version}.jar')
 sources=Path(f'build/libs/FreshGenerator-Fabric-26.3-{version}-sources.jar')
@@ -50,7 +52,7 @@ for label in ['world-new','world-reload']:
 legacy=json.loads((p/'legacy-comparison.json').read_text())
 assert legacy['full_block_differences']==0 and legacy['full_blocks_compared']==491520
 q=Path('build/reports/technical');audit=json.loads((q/'technical-audit.json').read_text())
-assert audit['source_commit']==os.environ['GITHUB_SHA'],'Outdated audit'
+assert audit['source_commit']==sha,'Outdated audit'
 assert audit['server_runs']==6 and audit['placement_rules_equal_to_vanilla_controls'] is True
 # Preserve raw findings, including unknown border components and door warnings.
 audit['generation_or_block_cleanup_changes']=True
@@ -67,7 +69,7 @@ for seed in [42,1337,-20261111]:
     assert r['detached_sky_terrain_components']==0,'Detached exterior terrain remains in sampled regions: '+label
     summary[label]={'before':before['summary'][label],'after':r}
 report={
-    'version':version,'source_commit':os.environ['GITHUB_SHA'],
+    'version':version,'source_commit':sha,
     'run_url':f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
     'unit_tests_passed':count,'actual_server_runs':len(reports)+1+audit['server_runs'],
     'one_public_world':'freshgenerator:world','current_graph_replaced_resources':changed,

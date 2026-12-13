@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Same historical production source twice: distinguish regressions from control nondeterminism.
 set -euo pipefail
+# These frozen comparisons splice 26.3 sources and need the original history.
+if ! grep -q '^minecraft_version=26\.3$' "$(dirname "$0")/../gradle.properties"; then
+  echo "Archived MC 26.3 comparison. Use its original checkout. For 26.4 see scripts/README.md." >&2
+  exit 2
+fi
 root="$PWD"; reference="$root/build/reference-legacy-v1"
 commit=043ed9d749cf5efff8555d0516ab11b2b3867a89
 git fetch --no-tags --depth=1 origin "$commit"

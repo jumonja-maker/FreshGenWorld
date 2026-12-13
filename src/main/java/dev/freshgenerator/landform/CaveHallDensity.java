@@ -182,11 +182,8 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
         private final DensitySampler[] levels, galleries;
         private final UnderLayers layers;
         private final WeakReference<RandomState> state;
-        private final ThreadLocal<NoiseBiomeResolver> frostSurface = new ThreadLocal<>();
         private final boolean deepAvailable;
         final LandformDensity.World landforms;
-        private final ThreadLocal<SamplerContext> context = ThreadLocal.withInitial(() -> SamplerContext.builder().enableCaches().build());
-        private final ThreadLocal<HydroField.Column> column = ThreadLocal.withInitial(HydroField.Column::new);
         /** The parts of the density of the halls round the last column a thread sampled (the noise fill samples a column
          * of cell corners in a row): the halls that reach it and their columns. */
         private static final class Columns {
@@ -195,7 +192,55 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
             final CaveHalls.Hall[] halls = new CaveHalls.Hall[9];
             final double[][] values = new double[9][4];
         }
-        private final ThreadLocal<Columns> columns = ThreadLocal.withInitial(Columns::new);
+        /** Instance-owned lock-free per-thread worker slot (replaces 4 instance ThreadLocals so closed worlds
+         * are never retained in long-lived worker ThreadLocalMaps across singleplayer reloads). */
+        private static final class WorkerSlot {
+            final long tid;
+            final WeakReference<Thread> thread;
+            final SamplerContext context = SamplerContext.builder().enableCaches().build();
+            final HydroField.Column column = new HydroField.Column();
+            final Columns columns = new Columns();
+            NoiseBiomeResolver frostSurface;
+            WorkerSlot(long tid, Thread t) { this.tid = tid; this.thread = new WeakReference<>(t); }
+        }
+        private static final int WORKER_SLOTS = 64, WORKER_MASK = WORKER_SLOTS - 1;
+        private final java.util.concurrent.atomic.AtomicReferenceArray<WorkerSlot> workers =
+                new java.util.concurrent.atomic.AtomicReferenceArray<>(WORKER_SLOTS);
+
+        private WorkerSlot worker() {
+            Thread cur = Thread.currentThread();
+            long tid = cur.threadId();
+            int idx = (int) tid & WORKER_MASK;
+            WorkerSlot s = workers.getAcquire(idx);
+            if (s != null && s.tid == tid) return s;
+            return slowWorker(cur, tid, idx, s);
+        }
+
+        private WorkerSlot slowWorker(Thread cur, long tid, int idx, WorkerSlot s) {
+            if (reclaimable(s)) {
+                WorkerSlot next = new WorkerSlot(tid, cur);
+                if (workers.compareAndSet(idx, s, next)) return next;
+                WorkerSlot now = workers.getAcquire(idx);
+                if (now != null && now.tid == tid) return now;
+            }
+            int idx2 = ((int) (tid >>> 6) * 17 + 1) & WORKER_MASK;
+            if (idx2 == idx) idx2 = (idx + 17) & WORKER_MASK;
+            WorkerSlot s2 = workers.getAcquire(idx2);
+            if (s2 != null && s2.tid == tid) return s2;
+            if (reclaimable(s2)) {
+                WorkerSlot next = new WorkerSlot(tid, cur);
+                if (workers.compareAndSet(idx2, s2, next)) return next;
+                WorkerSlot now = workers.getAcquire(idx2);
+                if (now != null && now.tid == tid) return now;
+            }
+            return new WorkerSlot(tid, cur);
+        }
+
+        private static boolean reclaimable(WorkerSlot s) {
+            if (s == null) return true;
+            Thread t = s.thread.get();
+            return t == null || !t.isAlive();
+        }
         /** Halls by cell, direct-mapped on the low CELL_BITS of both cell indices (as CaveRoomDensity.Model): a pure memo,
          * a replaced entry is the same hall computed again. */
         private static final int CELL_BITS = 6, CELL_MASK = (1 << CELL_BITS) - 1;
@@ -288,7 +333,7 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
          * the lobes cut off the end of the way to a gallery found on the last rings of the search (up to LINK_REACH past the
          * outline) - a hall without its way in (code review 01.12). The values are the same where the margin held. */
         float value(int x, int y, int z) {
-            Columns c = columns.get();
+            Columns c = worker().columns;
             if (c.x != x || c.z != z) {
                 c.x = frostGenerator() == null ? Integer.MIN_VALUE : x; c.z = z; c.n = 0;
                 double lo = Double.POSITIVE_INFINITY, hi = Double.NEGATIVE_INFINITY;
@@ -312,7 +357,7 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
         // ---- the land over a hall -------------------------------------------------------------------------------------
         @Override public double ground(int x, int z) { return ground.at(x, z); }
         @Override public boolean wet(int x, int z) {
-            HydroField.Column c = column.get();
+            HydroField.Column c = worker().column;
             field.column(x, z, c);
             return c.wet();
         }
@@ -322,12 +367,12 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
          * cave layer reads its arctic here (CaveBiomes): from the model it was read only where a tile happened to be built,
          * and the biome the structure checks saw depended on the order of generation (code review 01.12). */
         public HydroClimate.Setting setting(int x, int z) {
-            SamplerContext ctx = context.get();
+            SamplerContext ctx = worker().context;
             return HydroClimate.setting(temperature.sampleValue(ctx, x, 0, z), moisture.sampleValue(ctx, x, 0, z),
                     erosion.sampleValue(ctx, x, 0, z), ground.at(x, z));
         }
         @Override public double favour(CaveHalls.Kind kind, int x, int z) {
-            SamplerContext ctx = context.get();
+            SamplerContext ctx = worker().context;
             double h = ground.at(x, z), t = temperature.sampleValue(ctx, x, 0, z), m = moisture.sampleValue(ctx, x, 0, z);
             HydroClimate.Setting s = HydroClimate.setting(t, m, erosion.sampleValue(ctx, x, 0, z), h);
             double f = favour(kind, s, HydroClimate.cooled(t, h), m, h, x, z);
@@ -359,10 +404,10 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
             };
         }
         @Override public double level(CaveHalls.Level level, int x, int z) {
-            return levels[level.ordinal()].sampleValue(context.get(), x, 0, z);
+            return levels[level.ordinal()].sampleValue(worker().context, x, 0, z);
         }
         @Override public double gallery(CaveHalls.Level level, int x, int y, int z) {
-            return galleries[level.ordinal()].sampleValue(context.get(), x, y, z);
+            return galleries[level.ordinal()].sampleValue(worker().context, x, y, z);
         }
         private NoiseBasedChunkGenerator frostGenerator() {
             return (Object)state.get() instanceof FrostSource s ? s.freshgenerator$frostGenerator() : null;
@@ -380,11 +425,12 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
             int slot = ((x >> 2) * 73 + (z >> 2) * 151) & 1023;
             var known = frostColumns.getAcquire(slot);
             if (known != null && known.x == x && known.z == z) return known.band;
-            NoiseBiomeResolver surface = frostSurface.get();
+            WorkerSlot ws = worker();
+            NoiseBiomeResolver surface = ws.frostSurface;
             if (surface == null) {
                 var generator = s.freshgenerator$frostGenerator();
                 surface = CaveBiomes.iceSurface(generator.getBiomeSource(), worldState, generator.generatorSettings().value(), field, landforms);
-                frostSurface.set(surface);
+                ws.frostSurface = surface;
             }
             double base = ground.at(x, z);
             var biome = surface.getNoiseBiome(x >> 2, Math.min((int)Math.floor(base) + 2, 312) >> 2, z >> 2);

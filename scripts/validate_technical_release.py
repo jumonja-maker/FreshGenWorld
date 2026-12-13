@@ -2,11 +2,11 @@
 import gzip,hashlib,json,os,pathlib,shutil,subprocess,sys,zipfile
 import xml.etree.ElementTree as E
 from technical_update_checks import BASE_COMMIT,SCENARIOS,compare_folder,require
+from release_identity import release_sha
 
 P=pathlib.Path
 VERSION='0.3.3-alpha.1'
 BASE_VERSION='0.3.2-alpha.1'
-SHA=os.environ['GITHUB_SHA']
 JAR=f'FreshGenerator-Fabric-26.3-{VERSION}.jar'
 SOURCES=JAR.replace('.jar','-sources.jar')
 
@@ -40,6 +40,7 @@ def package_check(jar):
          'mixins_and_dependency_contract_unchanged':True}
 
 def build():
+ SHA=release_sha(publish=False)
  props=dict(line.split('=',1) for line in P('gradle.properties').read_text().splitlines() if '=' in line and not line.startswith('#'))
  require(props['version']==VERSION,'Wrong source version')
  jar=P('build/libs')/JAR;sources=P('build/libs')/SOURCES
@@ -60,6 +61,7 @@ def build():
  save('build/reports/technical-update/build.json',result);print('FRESHGENERATOR_TECH_BUILD_PASS '+json.dumps(result))
 
 def publish():
+ SHA=release_sha()
  root=P('ci-evidence');unit=root/'technical-build';b=read(unit/'reports/technical-update/build.json')
  require(b['source_commit']==SHA and b['version']==VERSION,'Stale build evidence')
  jar=unit/'libs'/JAR;sources=unit/'libs'/SOURCES

@@ -43,9 +43,11 @@ class CaveWaterLakesTest {
     /** The cave the noise left: a pit (Y7) in the middle of a room (Y8) under a wider level (Y9) and a great hall over it
      * (Y10-12). The window of the chunk at x 0 (x -15..30) holds the room but not the level Y9 (x 5..40); the window of the
      * chunk at x 16 (x 1..46) holds that level too: the first fills the basin to Y8, the second to Y9. */
-    /** 0: the cave above; 1: a shaft with sheer walls, 25 x 25 blocks, from Y7 up to Y20. */
+    /** 0: the cave above; 1: a shaft with sheer walls, 25 x 25 blocks, from Y7 up to Y20;
+     * 2: an isolated 1-block rock bubble at (8, 12, 8) with no open cave headroom. */
     static int shape = 0;
     static boolean cave(int x, int y, int z) {
+        if (shape == 2) return (x == 8 && y == 12 && z == 8) || y > 100;
         if (shape == 1) return x >= 0 && x <= 24 && z >= 0 && z <= 24 && y >= 7 && y <= 20 || y > 100;
         if (y == 7) return x >= 14 && x <= 17 && z >= 6 && z <= 9;
         if (y == 8) return x >= 10 && x <= 21 && z >= 5 && z <= 10;
@@ -197,5 +199,14 @@ class CaveWaterLakesTest {
         CaveWater.lakes(level, 0, 0, MIN_Y + CaveDecor.DEEP_LAVA + 2, surface, cols, SEED, new int[16 * CELLS], CELLS, MIN_Y,
                 FIELD, layers, null, null, List.of(), (cx, cz) -> cx == 1 ? null : voids(cx, cz), new BlockPos.MutableBlockPos());
         assertTrue(w.changed.isEmpty(), "a lake into a chunk whose voids are not known");
+    }
+
+    @Test void isolatedRockBubbleIsNeverFilledWithWater() {
+        shape = 2;
+        try {
+            World w = new World();
+            decorate(w, 0);
+            assertTrue(w.changed.isEmpty(), "sealed 1-block rock cavity must never receive trapped water");
+        } finally { shape = 0; }
     }
 }

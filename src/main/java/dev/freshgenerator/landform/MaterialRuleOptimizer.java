@@ -4,10 +4,13 @@ import dev.freshgenerator.mixin.MaterialRuleContextAccessor;
 import dev.freshgenerator.mixin.MaterialRuleContextExtAccessor;
 import net.minecraft.SharedConstants;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.Xoroshiro128PlusPlus;
+import net.minecraft.world.level.levelgen.XoroshiroRandomSource.XoroshiroPositionalRandomFactory;
 import net.minecraft.world.level.levelgen.densityfunction.DensityBuffer;
 import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
 import net.minecraft.world.level.levelgen.densityfunction.DensityFunctions;
@@ -21,10 +24,13 @@ import net.minecraft.world.level.levelgen.material.MaterialRuleContext;
 import net.minecraft.world.level.levelgen.material.MaterialRules;
 import net.minecraft.world.level.levelgen.material.condition.ConditionEvaluator;
 import net.minecraft.world.level.levelgen.material.condition.MaterialCondition;
+import net.minecraft.world.level.levelgen.material.condition.VerticalGradientCondition;
 import net.minecraft.world.level.levelgen.material.rule.MaterialRule;
 import net.minecraft.world.level.levelgen.material.rule.OreVeinRule;
 import net.minecraft.world.level.levelgen.material.rule.RuleEvaluator;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -55,8 +61,62 @@ public final class MaterialRuleOptimizer {
         return () -> !child.test();
     }
 
+    /** A vertical gradient uses only the first float at a position. Use the same 26.4 generator directly,
+     * avoiding a RandomSource wrapper and its Gaussian cache for each block in the transition band. */
+    static final class Gradient extends MaterialRuleContext.LazyYCondition {
+        private static final VarHandle LO = seedField("seedLo"), HI = seedField("seedHi");
+        private final long lo, hi;
+        private final int bottom, top;
+
+        private static VarHandle seedField(String name) {
+            try {
+                var type = XoroshiroPositionalRandomFactory.class;
+                return MethodHandles.privateLookupIn(type, MethodHandles.lookup()).findVarHandle(type, name, long.class);
+            } catch (ReflectiveOperationException | SecurityException inaccessible) {
+                return null;
+            }
+        }
+
+        static Gradient create(MaterialRuleContext c, int bottom, int top, PositionalRandomFactory factory) {
+            // Keep custom RNGs (including subclasses overriding at) and unknown mappings on the vanilla path.
+            if (LO == null || HI == null || factory.getClass() != XoroshiroPositionalRandomFactory.class) return null;
+            return new Gradient(c, bottom, top, (long) LO.get(factory), (long) HI.get(factory));
+        }
+
+        private Gradient(MaterialRuleContext c, int bottom, int top, long lo, long hi) {
+            super(c);
+            this.bottom = bottom;
+            this.top = top;
+            this.lo = lo;
+            this.hi = hi;
+        }
+
+        @SuppressWarnings("deprecation") // Exact coordinate hash used by XoroshiroPositionalRandomFactory.at.
+        float firstFloat(int x, int y, int z) {
+            var rng = new Xoroshiro128PlusPlus(Mth.getSeed(x, y, z) ^ lo, hi);
+            return (rng.nextLong() >>> 40) * 0x1p-24f;
+        }
+
+        @Override protected boolean compute() {
+            int y = context.blockY();
+            if (y <= bottom) return true;
+            if (y >= top) return false;
+            double chance = Mth.map(y, (double) bottom, top, 1.0, 0.0);
+            return firstFloat(context.blockX(), y, context.blockZ()) < chance;
+        }
+    }
+
+    private static ConditionEvaluator compileTest(MaterialCondition condition, MaterialRuleContext c) {
+        if (condition instanceof VerticalGradientCondition gradient) {
+            var fast = Gradient.create(c, c.resolveAnchorY(gradient.trueAtAndBelow()),
+                    c.resolveAnchorY(gradient.falseAtAndAbove()), c.getOrCreateRandomFactory(gradient.randomName()));
+            if (fast != null) return fast;
+        }
+        return condition.compile(c);
+    }
+
     public static RuleEvaluator compileCondition(MaterialCondition ifTrue, MaterialRule thenRun, MaterialRuleContext c) {
-        ConditionEvaluator cond = ifTrue.compile(c);
+        ConditionEvaluator cond = compileTest(ifTrue, c);
         if (cond == ALWAYS_FALSE) return NEVER_RULE;
         RuleEvaluator rule = thenRun.compile(c);
         if (rule == NEVER_RULE) return NEVER_RULE;

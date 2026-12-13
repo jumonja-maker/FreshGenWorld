@@ -54,14 +54,16 @@ public final class HydroBiomes {
         final Holder<Biome>[] rivers;
         final dev.freshgenerator.landform.IslandBiomes islands;
         final CoastBiomes coast;
+        final dev.freshgenerator.underground.CaveBiomes caves;
         final HydroField.Column column = new HydroField.Column();
         PointMemo(net.minecraft.world.level.levelgen.RandomState state, BiomeSource source, HydroField field,
                   dev.freshgenerator.landform.LandformDensity.World landforms, Holder<Biome>[] rivers,
-                  dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast) {
+                  dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast,
+                  dev.freshgenerator.underground.CaveBiomes caves) {
             this.state = new java.lang.ref.WeakReference<>(state);
             this.source = new java.lang.ref.WeakReference<>(source);
             this.field = field; this.landforms = landforms; this.rivers = rivers;
-            this.islands = islands; this.coast = coast;
+            this.islands = islands; this.coast = coast; this.caves = caves;
         }
         boolean matches(net.minecraft.world.level.levelgen.RandomState s, BiomeSource b, HydroField f) {
             return state.get() == s && source.get() == b && field == f;
@@ -70,11 +72,19 @@ public final class HydroBiomes {
             int bx = (qx << 2) + 2, bz = (qz << 2) + 2;
             if (readable(field, bx, bz)) {
                 field.column(bx, bz, column);
-                return fromColumn(original, column, qx, qy, qz, rivers, Integer.MAX_VALUE, islands, coast);
+                Holder<Biome> b = fromColumn(original, column, qx, qy, qz, rivers, Integer.MAX_VALUE, islands, coast);
+                if (caves != null) {
+                    b = caves.on(b, original, (x2, y2, z2) -> fromColumn(original, column, x2, y2, z2, null, Integer.MAX_VALUE, islands, coast), qx, qy, qz);
+                }
+                return b;
             }
             double base = field.model().terrain().at(bx, bz);
             boolean seaFree = landforms != null && landforms.seaFree(bx, bz);
-            return landAbove(original, qx, qy, qz, base, seaFree, islands, coast);
+            Holder<Biome> b = landAbove(original, qx, qy, qz, base, seaFree, islands, coast);
+            if (caves != null) {
+                b = caves.on(b, original, (x2, y2, z2) -> landAbove(original, x2, y2, z2, base, seaFree, islands, coast), qx, qy, qz);
+            }
+            return b;
         }
     }
     private static final java.util.concurrent.ConcurrentHashMap<Thread, PointMemo> POINT_MEMOS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -94,9 +104,12 @@ public final class HydroBiomes {
         if (memo == null || !memo.matches(state, source, field)) {
             Holder<Biome>[] rivers = rivers(source);
             if (rivers == null) return original;
+            dev.freshgenerator.underground.CaveBiomes caves = settings != null
+                    ? dev.freshgenerator.underground.CaveBiomes.of(state, settings, source, field, true)
+                    : dev.freshgenerator.underground.CaveBiomes.ofBound(state, source, field);
             memo = new PointMemo(state, source, field, landforms, rivers,
                     dev.freshgenerator.landform.IslandBiomes.of(state, landforms, source, settings),
-                    CoastBiomes.of(state, null, source, field));
+                    CoastBiomes.of(state, null, source, field, true), caves);
             if (POINT_MEMOS.size() > 4) POINT_MEMOS.keySet().removeIf(t -> !t.isAlive());
             POINT_MEMOS.put(self, memo);
         }

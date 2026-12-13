@@ -275,11 +275,9 @@ final class CaveGardenDecor {
                     if (top == OPEN || air < 3 || !lush(x, top - 1, z)) continue;
                     BlockState roof = get(x, top, z);
                     if (!rock(roof) || nearArtificial(x, top - 1, z)) continue;
-                    boolean roots = ground[c] - top < ROOT_DEPTH && noise(4, x, z, 11) > -0.05;
-                    if (roots) {
-                        set(x, top, z, Blocks.ROOTED_DIRT.defaultBlockState());
-                        if (u(5, x, top, z) < 0.45 && get(x, top - 1, z).isAir()) { set(x, top - 1, z, Blocks.HANGING_ROOTS.defaultBlockState()); continue; }
-                    } else if (noise(6, x, z, 9) > -0.15) set(x, top, z, Blocks.MOSS_BLOCK.defaultBlockState());
+                    // Real ceiling roots come strictly top-down from living surface trees (UndergroundRootSolver);
+                    // lush cave halls clothe their roofs with moss, cave vines, and spore blossoms.
+                    if (noise(6, x, z, 9) > -0.15) set(x, top, z, Blocks.MOSS_BLOCK.defaultBlockState());
                     if (!get(x, top - 1, z).isAir()) continue;
                     // Curtains of cave vines: thick in bands, a few strands elsewhere; deep into the hall, clear of the floor.
                     double curtain = noise(7, x, z, 13);

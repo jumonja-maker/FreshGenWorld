@@ -255,9 +255,10 @@ public final class Landforms {
             for (int c = 0; c < coneX.length; c++) if (Math.hypot(px - coneX[c], pz - coneZ[c]) < coneR[c]) return true;
             return false;
         }
-        /** Largest distance from the centre the volcano changes the ground. */
+        /** Largest distance from the centre the volcano changes the ground (includes thermal cascade runout +42 m). */
         public double reach() {
             double r = Math.max(radius, flowReach);
+            if (!ocean && stage != Stage.ACTIVE && kind != Kind.CINDER && radius > 0) r = Math.max(r, radius + 42.0);
             for (int i = 0; i < coneX.length; i++) r = Math.max(r, Math.hypot(coneX[i] - x, coneZ[i] - z) + coneR[i]);
             return r;
         }

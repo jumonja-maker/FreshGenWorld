@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * 1-block {@code WATER} directly above global {@code LAVA} layer). Caching slab uniformity lazily per chunk skips
  * the 12-cell Voronoi search across every uniform ocean water slab and uniform underground slab while remaining
  * 100% bit-exact (including {@code shouldScheduleFluidUpdate}). */
-@Mixin(Aquifer.NoiseBasedAquifer.class)
+@Mixin(value = Aquifer.NoiseBasedAquifer.class, priority = 1100)
 abstract class NoiseBasedAquiferMixin {
     @Shadow @Final private PositionalRandomFactory positionalRandomFactory;
     @Shadow @Final private Aquifer.FluidStatus[] aquiferCache;

@@ -31,33 +31,42 @@ import java.util.Map;
  * Uses an O(1) identity map per RegistryAccess so common features (grass/flowers) pay a single pointer lookup. */
 public final class IceSprings {
     private static final Direction[] SPRING_SIDES = {Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
-    private static final int K_SNOW_OR_CRYSTAL = 1, K_ICICLE_CLUSTER = 2, K_ICE_CREVASSE = 3, K_LARGE_ICICLE = 4,
+    static final int K_SNOW_OR_CRYSTAL = 1, K_ICICLE_CLUSTER = 2, K_ICE_CREVASSE = 3, K_LARGE_ICICLE = 4,
             K_LAVA_LAKE = 5, K_SPRING_WATER = 6, K_SPRING_LAVA = 7, K_GLOW_LICHEN = 8;
 
-    private record Lookup(RegistryAccess access, IdentityHashMap<PlacedFeature, Integer> map) { }
-    private static volatile WeakReference<Lookup> lookup = new WeakReference<>(null);
+    private static final Map<RegistryAccess, IdentityHashMap<PlacedFeature, Integer>> LOOKUPS = new java.util.WeakHashMap<>();
+    private record LookupSlot(WeakReference<RegistryAccess> access, WeakReference<IdentityHashMap<PlacedFeature, Integer>> map) { }
+    private static volatile LookupSlot lookup;
+    public static void clearLast() { lookup = null; }
 
     private IceSprings() { }
 
-    private static int kindOf(RegistryAccess access, PlacedFeature placement) {
-        Lookup l = lookup.get();
-        if (l == null || l.access != access) {
-            IdentityHashMap<PlacedFeature, Integer> map = new IdentityHashMap<>(16);
-            Registry<PlacedFeature> reg = access.lookupOrThrow(Registries.PLACED_FEATURE);
-            put(reg, map, "snow_layers", K_SNOW_OR_CRYSTAL);
-            put(reg, map, "ice_crystals", K_SNOW_OR_CRYSTAL);
-            put(reg, map, "icicle_cluster", K_ICICLE_CLUSTER);
-            put(reg, map, "ice_crevasse", K_ICE_CREVASSE);
-            put(reg, map, "large_icicle", K_LARGE_ICICLE);
-            put(reg, map, "lake_lava_surface", K_LAVA_LAKE);
-            put(reg, map, "lake_lava_underground", K_LAVA_LAKE);
-            put(reg, map, "spring_water", K_SPRING_WATER);
-            put(reg, map, "spring_lava", K_SPRING_LAVA);
-            put(reg, map, "glow_lichen", K_GLOW_LICHEN);
-            l = new Lookup(access, map);
-            lookup = new WeakReference<>(l);
+    static int kindOf(RegistryAccess access, PlacedFeature placement) {
+        LookupSlot l = lookup;
+        IdentityHashMap<PlacedFeature, Integer> map = (l != null && l.access.get() == access) ? l.map.get() : null;
+        if (map == null) {
+            synchronized (LOOKUPS) {
+                map = LOOKUPS.get(access);
+                if (map == null) {
+                    map = new IdentityHashMap<>(16);
+                    Registry<PlacedFeature> reg = access.lookupOrThrow(Registries.PLACED_FEATURE);
+                    put(reg, map, "snow_layers", K_SNOW_OR_CRYSTAL);
+                    put(reg, map, "ice_crystals", K_SNOW_OR_CRYSTAL);
+                    put(reg, map, "icicle_cluster", K_ICICLE_CLUSTER);
+                    put(reg, map, "ice_crevasse", K_ICE_CREVASSE);
+                    put(reg, map, "large_icicle", K_LARGE_ICICLE);
+                    put(reg, map, "lake_lava_surface", K_LAVA_LAKE);
+                    put(reg, map, "lake_lava_underground", K_LAVA_LAKE);
+                    put(reg, map, "spring_water", K_SPRING_WATER);
+                    put(reg, map, "spring_lava", K_SPRING_LAVA);
+                    put(reg, map, "spring_lava_frozen", K_SPRING_LAVA);
+                    put(reg, map, "glow_lichen", K_GLOW_LICHEN);
+                    LOOKUPS.put(access, map);
+                }
+            }
+            lookup = new LookupSlot(new WeakReference<>(access), new WeakReference<>(map));
         }
-        Integer k = l.map.get(placement);
+        Integer k = map.get(placement);
         return k == null ? 0 : k;
     }
 
@@ -106,30 +115,39 @@ public final class IceSprings {
         };
     }
 
-    /** Deep ice cathedrals stay dark except for rare ice_crystal floes; glow_lichen also keeps >= 3 blocks from
-     * existing icicles so cross-chunk spread never raises block light above 4 on an icicle. */
+    /** Deep ice cathedrals stay dark except for rare ice_crystal floes; glow_lichen also keeps >= 6 blocks from
+     * existing icicles (including across biome/chunk borders) so multiface spread never melts icicles (light 7 > 4). */
     private static boolean glowLichenBlocked(WorldGenRegion region, NoiseBasedChunkGenerator noise, BlockPos at) {
         int x = at.getX(), y = at.getY(), z = at.getZ();
         var biome = region.getBiome(x, y, z);
-        if (!ice(biome)) {
-            // Check if right beside a deep ice cathedral (multiface spreads up to ~4 blocks).
-            if (y < -70 || y > 10) return false;
-        }
+        boolean inIce = ice(biome);
         var settings = noise.generatorSettings().value();
         var state = region.getLevel().getChunkSource().randomState();
         var halls = CaveHallDensity.model(state, settings);
-        if (halls != null) {
+        if (halls != null && (inIce || (y >= -70 && y <= 10))) {
             for (var h : halls.all(x, z, 12)) {
                 if (h.kind == CaveHalls.Kind.DEEP_ICE && y >= h.floor0 - 10 && y <= h.top + 8 && h.outline(x, z) < 1.18)
                     return true;
             }
         }
-        if (!ice(biome)) return false;
-        // Keep glow_lichen away from already-placed icicles within melting reach (Manhattan <= 3 for light 7).
+        return glowLichenNearIcicle(region, at, inIce);
+    }
+
+    /** Blocks glow_lichen within 6 Manhattan blocks of existing icicles, including across ice_caves biome borders. */
+    static boolean glowLichenNearIcicle(WorldGenLevel region, BlockPos at, boolean inIce) {
+        int x = at.getX(), y = at.getY(), z = at.getZ();
+        if (!inIce && !nearbySectionHasIce(region, x, y, z, 6)) return false;
+        // Keep glow_lichen away from already-placed icicles within multiface growth + light reach (radius 6).
         var p = new BlockPos.MutableBlockPos();
-        for (int dy = -2; dy <= 2; dy++) for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++) {
-            if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 2) continue;
-            if (region.getBlockState(p.set(x + dx, y + dy, z + dz)).is(Blocks.ICICLE)) return true;
+        for (int dy = -6; dy <= 6; dy++) {
+            int yy = y + dy;
+            if (yy < region.getMinY() || yy > region.getMaxY()) continue;
+            for (int dz = -6; dz <= 6; dz++) for (int dx = -6; dx <= 6; dx++) {
+                if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 6) continue;
+                p.set(x + dx, yy, z + dz);
+                if (!dev.freshgenerator.tree.DynamicTreeWorldgen.canReadTerrain(region, p)) continue;
+                if (region.getBlockState(p).is(Blocks.ICICLE)) return true;
+            }
         }
         return false;
     }
@@ -149,6 +167,7 @@ public final class IceSprings {
         int x0 = at.getX() - 8, z0 = at.getZ() - 8, x1 = x0 + 15, z1 = z0 + 15;
         int y0 = Math.max(at.getY() - 4, region.getMinY()), y1 = Math.min(at.getY() + 3, region.getMaxY());
         for (int cx = x0 >> 4; cx <= x1 >> 4; cx++) for (int cz = z0 >> 4; cz <= z1 >> 4; cz++) {
+            if (!dev.freshgenerator.tree.DynamicTreeWorldgen.canReadTerrain(region, cx, cz)) continue;
             var chunk = region.getChunk(cx, cz);
             for (int sy = y0 >> 4; sy <= y1 >> 4; sy++) {
                 var section = chunk.getSection(chunk.getSectionIndex(sy << 4));
@@ -162,11 +181,12 @@ public final class IceSprings {
         return false;
     }
 
-    private static boolean nearbySectionHasIce(WorldGenRegion region, int x, int y, int z, int reach) {
+    private static boolean nearbySectionHasIce(WorldGenLevel region, int x, int y, int z, int reach) {
         int minY = region.getMinY(), maxY = region.getMaxY();
         int y0 = Math.max(minY, y - reach), y1 = Math.min(maxY, y + reach);
         for (int cx = (x - reach) >> 4; cx <= (x + reach) >> 4; cx++)
             for (int cz = (z - reach) >> 4; cz <= (z + reach) >> 4; cz++) {
+                if (!dev.freshgenerator.tree.DynamicTreeWorldgen.canReadTerrain(region, cx, cz)) continue;
                 var chunk = region.getChunk(cx, cz);
                 for (int sy = y0 >> 4; sy <= y1 >> 4; sy++) {
                     if (chunk.getSection(chunk.getSectionIndex(sy << 4)).getBiomes().maybeHas(IceSprings::ice)) return true;
@@ -193,7 +213,9 @@ public final class IceSprings {
                 if (h2 > 121) continue;
                 for (int dy = -11; dy <= 11; dy++) {
                     if (h2 + dy * dy > 121) continue;
-                    if (frozen(region.getBlockState(scan.set(x + dx, y + dy, z + dz)))) return true;
+                    scan.set(x + dx, y + dy, z + dz);
+                    if (!dev.freshgenerator.tree.DynamicTreeWorldgen.canReadTerrain(region, scan)) continue;
+                    if (frozen(region.getBlockState(scan))) return true;
                 }
             }
             return false;
@@ -214,7 +236,9 @@ public final class IceSprings {
             for (int dy = -radius; dy <= radius; dy++) {
                 int distance = horizontal + dy * dy;
                 if (distance > radius * radius) continue;
-                BlockState block = region.getBlockState(scan.set(x + dx, y + dy, z + dz));
+                scan.set(x + dx, y + dy, z + dz);
+                if (!dev.freshgenerator.tree.DynamicTreeWorldgen.canReadTerrain(region, scan)) continue;
+                BlockState block = region.getBlockState(scan);
                 if (lava && (frozen(block) || block.getFluidState().is(FluidTags.WATER))) return true;
                 if (!lava && (block.getFluidState().is(FluidTags.LAVA) || distance <= 16 && dy <= 0
                         && (block.is(Blocks.BRITTLE_ICE) || block.is(Blocks.POWDER_SNOW)))) return true;

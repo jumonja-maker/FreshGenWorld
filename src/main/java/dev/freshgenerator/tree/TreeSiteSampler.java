@@ -1,0 +1,344 @@
+package dev.freshgenerator.tree;
+
+import dev.freshgenerator.climate.SnowCover;
+import dev.freshgenerator.core.*;
+import dev.freshgenerator.core.hydro.*;
+import dev.freshgenerator.core.tree.*;
+import dev.freshgenerator.forest.ForestWorldMemo;
+import dev.freshgenerator.hydrology.HydrologyDensity;
+import dev.freshgenerator.landform.LandformDensity;
+import dev.freshgenerator.road.RoadNetwork;
+import dev.freshgenerator.underground.FreshWorld;
+import java.util.Set;
+import java.util.WeakHashMap;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.densityfunction.*;
+
+/** Climate, geology, hydrology and macro-interiority from the world's shared samplers.
+ * Slope and lateral light come from the actual rooting site. No chunk is created per tree.
+ * Only a live world owns mutable sampler contexts. */
+public final class TreeSiteSampler {
+    private TreeSiteSampler() {}
+    private static final int[][] DIR = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    private static final int[][] LIGHT_PAIRS = {{1, 0}, {0, 1}, {1, 1}, {1, -1}};
+    private static final int[] LIGHT_HEIGHTS = {4, 10};
+    private static final int[] SKY_GRADIENT_HEIGHTS = {3, 8};
+    private static volatile Fields last;
+
+    private record Fields(RandomState state, NoiseBasedChunkGenerator generator, DensitySampler height,
+                          DensitySampler temp, DensitySampler moisture, HydroField water,
+                          SnowCover.ServerField snow, LandformDensity.World landforms,
+                          ForestWorldMemo memo, Craton craton, WeakHashMap<Thread, SamplerContext> workers) {
+        SamplerContext context() {
+            synchronized (workers) {
+                return workers.computeIfAbsent(Thread.currentThread(),
+                        unused -> SamplerContext.builder().enableCaches().build());
+            }
+        }
+    }
+
+    public static void clearOnStop() { last = null; }
+
+    public record Climate(double temperature, double moisture) {}
+
+    /** Live physiology and decomposition use the forest's own island-corrected climate.
+     * Sample only two fields, without invoking the stand, road, or hydrology planners. */
+    public static Climate climate(ServerLevel level, BlockPos soil) {
+        if (!FreshWorld.is(level.getChunkSource().getGenerator())) return new Climate(0, 0);
+        var f = fields(level);
+        var ctx = f.context();
+        double t = f.temp.sampleValue(ctx, soil.getX(), 0, soil.getZ());
+        double m = f.moisture.sampleValue(ctx, soil.getX(), 0, soil.getZ());
+        return new Climate(Double.isFinite(t) ? SnowLine.effective(t, soil.getY()) : 0,
+                Double.isFinite(m) ? Math.clamp(m, -1, 1) : 0);
+    }
+
+    private static Fields fields(ServerLevel world) {
+        var source = world.getChunkSource();
+        var state = source.randomState();
+        var f = last;
+        if (f != null && f.state == state) return f;
+        var noise = (NoiseBasedChunkGenerator) source.getGenerator();
+        var settings = noise.generatorSettings().value();
+        var df = world.registryAccess().lookupOrThrow(Registries.DENSITY_FUNCTION);
+        var hKey = ResourceKey.create(Registries.DENSITY_FUNCTION, Identifier.parse("freshgenerator:highlands_v2/coherent/terrain"));
+        var hFn = df.get(hKey).orElseGet(() -> df.getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION,
+                Identifier.parse("freshgenerator:highlands_v2/coherent/height")))).value();
+        var h = state.getSampler(hFn);
+        String prefix = "freshgenerator:highlands_v2/landscape/climate/forest_";
+        var t = state.getSampler(df.getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION, Identifier.parse(prefix + "temperature"))).value());
+        var m = state.getSampler(df.getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION, Identifier.parse(prefix + "moisture"))).value());
+        f = new Fields(state, noise, h, t, m, HydrologyDensity.field(state, settings),
+                SnowCover.of(state, settings), LandformDensity.world(state, settings),
+                ForestWorldMemo.of(state), FreshWorld.models(world.getSeed()).craton(), new WeakHashMap<>());
+        last = f;
+        return f;
+    }
+
+    private static boolean supportsGround(net.minecraft.world.level.block.state.BlockState s) {
+        return !s.isAir() && !s.canBeReplaced() && !s.is(BlockTags.LOGS) && !s.is(BlockTags.LEAVES)
+                && !s.is(Blocks.SNOW) && !s.is(Blocks.CREAKING_HEART) && s.getFluidState().isEmpty();
+    }
+
+    /** Local slope rather than heightmap tops: a giant crown above a sapling is not a hill,
+     * and steep mountainsides above y+5 must scan up out of rock rather than clamping inside it. */
+    private static int ground(WorldGenLevel l, BlockPos.MutableBlockPos p, int x, int y, int z) {
+        int hi = Math.min(l.getMaxY() - 1, y + 10), lo = Math.max(l.getMinY(), y - 9);
+        int top = y + 5;
+        while (top < hi && supportsGround(l.getBlockState(p.set(x, top, z)))) top++;
+        for (int h = Math.min(hi, top); h >= lo; h--) {
+            var s = l.getBlockState(p.set(x, h, z));
+            if (supportsGround(s) && s.isFaceSturdy(l, p, Direction.UP) && !supportsGround(l.getBlockState(p.set(x, h + 1, z)))) return h;
+        }
+        return y - 9;
+    }
+
+    private static double dist(HydroField water, HydroField.Column c, int x, int z) {
+        water.column(x, z, c);
+        return c.wet() ? 0 : Math.min(32, c.wetDistance);
+    }
+
+    private static double snowMargin(double t, int x, int y, int z, int lo, int hi) {
+        if (!Double.isFinite(t)) return 96;
+        // Same predicate as SnowLine.cold, with the horizontal noise sampled once for the search.
+        double off = SnowLine.EDGE * SnowLine.edge(x, z), patch = SnowLine.PATCH * SnowLine.patch(x, z);
+        if (SnowLine.effective(t, hi + off) + patch >= SnowLine.threshold(t, hi + off)) return hi + 96 - y;
+        while (lo < hi) {
+            int mid = lo + ((hi - lo) >>> 1);
+            double h = mid + off;
+            if (SnowLine.effective(t, h) + patch < SnowLine.threshold(t, h)) hi = mid;
+            else lo = mid + 1;
+        }
+        return lo - y;
+    }
+
+    private static double roadProximity(ServerLevel server, Fields f, int x, int z) {
+        if (f.water == null || !server.structureManager().shouldGenerateStructures() || RoadNetwork.isPlanning()) return 0.0;
+        RoadNetwork net = RoadNetwork.of(server, f.generator, f.state);
+        if (net == null) return 0.0;
+        var roads = net.roadsAt(f.state, f.water, x >> 4, z >> 4);
+        if (roads.isEmpty()) return 0.0;
+        double minDist2 = 24.0 * 24.0;
+        for (var road : roads) {
+            var line = road.line();
+            if (!line.touches(x - 24, z - 24, x + 24, z + 24)) continue;
+            for (int i = 0; i < line.x.length; i += 2) {
+                double dx = line.x[i] - x, dz = line.z[i] - z;
+                double d2 = dx * dx + dz * dz;
+                if (d2 < minDist2) minDist2 = d2;
+            }
+        }
+        if (minDist2 >= 24.0 * 24.0) return 0.0;
+        double d = Math.sqrt(minDist2);
+        double t = Math.clamp((24.0 - d) / 18.0, 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+    /** Fast ecosystem stand query for BiomeMicroDecor, DynamicDeadwood, and diagnostics without chunk reads. */
+    public static ForestStandModel.State sampleStand(ServerLevel server, int x, int y, int z, String biome,
+                                                     double slope, double convexity) {
+        var f = fields(server);
+        var ctx = f.context();
+        double t = f.temp.sampleValue(ctx, x, 0, z), m = f.moisture.sampleValue(ctx, x, 0, z);
+        if (!Double.isFinite(t)) t = 0;
+        if (!Double.isFinite(m)) m = 0;
+        double wd = Double.POSITIVE_INFINITY, above = Double.POSITIVE_INFINITY;
+        if (f.water != null) {
+            var c = new HydroField.Column();
+            f.water.column(x, z, c);
+            wd = c.wet() ? 0 : c.wetDistance;
+            int wy = c.wet() ? c.water : c.nearWater;
+            if (wy != HydroModel.NO_WATER) above = y - wy;
+        }
+        double margin = f.snow == null ? 96 : snowMargin(f.snow.temperature(x, z), x, y, z, server.getMinY(), server.getMaxY());
+        double cratonW = f.craton.weight(x, z);
+        double karstW = f.landforms == null ? 0.0 : Math.clamp((f.landforms.karst(x, z) - Landforms.KARST) / 0.45, 0.0, 1.0);
+        double disturb = f.landforms == null ? 0.0 : f.landforms.ecologicalDisturbance(x, z);
+        double interior = f.memo.macroInteriority(f.state, f.generator, f.water, x, z);
+        double road = roadProximity(server, f, x, z);
+        return ForestStandModel.evaluate(new ForestStandModel.Inputs(server.getSeed(), x, y, z, biome,
+                Math.max(0.0, slope), convexity, t, m, margin, wd, above, 0.0, cratonW, karstW, disturb, interior, road));
+    }
+
+    public static TreeSiteForces sample(WorldGenLevel world, BlockPos origin, TreeSpecies species, boolean giant) {
+        return sample(world, origin, species, giant, Set.of(), Set.of());
+    }
+
+    /** Do not mistake the tree being replayed for an environmental competitor at its own site. */
+    public static TreeSiteForces sample(WorldGenLevel world, BlockPos origin, TreeSpecies species, boolean giant,
+                                        Set<BlockPos> ownWood, Set<BlockPos> ownLeaves) {
+        var server = world.getLevel();
+        var f = fields(server);
+        var ctx = f.context();
+        var p = new BlockPos.MutableBlockPos();
+        int x = origin.getX(), y = origin.getY() - 1, z = origin.getZ();
+        long seed = world.getSeed();
+        var biome = world.getBiome(origin).unwrapKey().map(k -> k.identifier().toString()).orElse("minecraft:plains");
+        double t = f.temp.sampleValue(ctx, x, 0, z), m = f.moisture.sampleValue(ctx, x, 0, z);
+        if (!Double.isFinite(t)) t = 0;
+        if (!Double.isFinite(m)) m = 0;
+        double wd = Double.POSITIVE_INFINITY, above = Double.POSITIVE_INFINITY, wx = 0, wz = 0;
+        var c = new HydroField.Column();
+        if (f.water != null) {
+            f.water.column(x, z, c);
+            wd = c.wet() ? 0 : c.wetDistance;
+            int wy = c.wet() ? c.water : c.nearWater;
+            if (wy != HydroModel.NO_WATER) above = y - wy;
+            if (wd <= 10) {
+                wx = dist(f.water, c, x - 4, z) - dist(f.water, c, x + 4, z);
+                wz = dist(f.water, c, x, z - 4) - dist(f.water, c, x, z + 4);
+            }
+        }
+        // The sea and the shallow channels in its fringe are native water, not river columns.
+        if (species == TreeSpecies.MANGROVE && biome.equals("minecraft:mangrove_swamp")) {
+            int depth = 0;
+            while (depth < 4 && world.getBlockState(p.set(x, y + depth + 1, z)).getFluidState().is(FluidTags.WATER)) depth++;
+            if (depth > 0) { wd = 0; above = -depth; }
+        }
+        int[] ground = new int[4];
+        double skyX = 0, skyZ = 0, covered = 0;
+        boolean worldgen = world instanceof net.minecraft.server.level.WorldGenRegion;
+        int originCx = x >> 4, originCz = z >> 4;
+        for (int i = 0; i < 4; i++) {
+            int dx = DIR[i][0], dz = DIR[i][1], sx = x + 4 * dx, sz = z + 4 * dz;
+            if (!DynamicTreeWorldgen.canReadTerrain(world, sx >> 4, sz >> 4)) { ground[i] = y; continue; }
+            int g = ground[i] = ground(world, p, sx, y, sz);
+            var surface = world.getBlockState(p.set(sx, g + 1, sz));
+            if (surface.getFluidState().is(FluidTags.WATER) && g + 1 >= y - 6 && wd > 4) {
+                wd = 4;
+                int w = g + 1;
+                while (w < y + 2 && world.getBlockState(p.set(sx, w + 1, sz)).getFluidState().is(FluidTags.WATER)) w++;
+                above = y - w;
+                wx = dx;
+                wz = dz;
+            }
+            // During chunk decoration, skip reading mutable neighbour-chunk canopies so chunk generation order
+            // never flips border-tree ecotypes; live ServerLevel saplings sample all four neighbours freely.
+            if (worldgen && ((sx >> 4) != originCx || (sz >> 4) != originCz)) continue;
+            // Two canopy heights find both understory and high crown. Open directions attract the stem.
+            double shade = 0;
+            for (int h : LIGHT_HEIGHTS) {
+                p.set(sx, Math.min(world.getMaxY(), y + h), sz);
+                if (ownWood.contains(p) || ownLeaves.contains(p)) continue;
+                var canopy = world.getBlockState(p);
+                if (canopy.is(BlockTags.LEAVES) || canopy.is(BlockTags.LOGS) || !canopy.canBeReplaced() && !canopy.isAir()) shade += .5;
+            }
+            covered += shade;
+            skyX -= shade * dx;
+            skyZ -= shade * dz;
+        }
+        // Real-time phototropism on live ServerLevel: sample signed opposite LightLayer.SKY gradients
+        // so growing saplings visibly lean toward forest canopy gaps, cliff clearings, or windows.
+        // On a flat open platform both sides read SKY=15, producing an exact 0.0 delta.
+        if (!worldgen && world instanceof ServerLevel liveServer) {
+            double lightX = 0, lightZ = 0;
+            var qPos = new BlockPos.MutableBlockPos();
+            var qNeg = new BlockPos.MutableBlockPos();
+            for (int[] pair : LIGHT_PAIRS) {
+                int dx = pair[0], dz = pair[1];
+                boolean diag = dx != 0 && dz != 0;
+                int dist = diag ? 4 : 5;
+                double invLen = diag ? 0.70710678 : 1.0;
+                double w = diag ? 0.28 : 0.42;
+                int px = x + dx * dist, pz = z + dz * dist;
+                int nx = x - dx * dist, nz = z - dz * dist;
+                if (!liveServer.hasChunkAt(qPos.set(px, y, pz)) || !liveServer.hasChunkAt(qNeg.set(nx, y, nz))) continue;
+                for (int h : SKY_GRADIENT_HEIGHTS) {
+                    int sy = Math.min(liveServer.getMaxY() - 1, y + h);
+                    qPos.set(px, sy, pz);
+                    qNeg.set(nx, sy, nz);
+                    if (ownWood.contains(qPos) || ownLeaves.contains(qPos) || ownWood.contains(qNeg) || ownLeaves.contains(qNeg)) continue;
+                    int lp = liveServer.getBrightness(LightLayer.SKY, qPos);
+                    int ln = liveServer.getBrightness(LightLayer.SKY, qNeg);
+                    double diff = (lp - ln) / 15.0;
+                    lightX += diff * dx * invLen * w;
+                    lightZ += diff * dz * invLen * w;
+                }
+            }
+            skyX += lightX;
+            skyZ += lightZ;
+        }
+        double gx = (ground[0] - ground[1]) / 8., gz = (ground[2] - ground[3]) / 8.;
+        // Macro-relief convexity from the continuous terrain envelope at ±16 blocks (matching ForestEnvironment),
+        // so a single 1-block grass bump on a flat plain never misclassifies a tree as an exposed ridge crest.
+        double h0 = f.height.sampleValue(ctx, x, 0, z);
+        double hAvg = (f.height.sampleValue(ctx, x + 16, 0, z) + f.height.sampleValue(ctx, x - 16, 0, z)
+                + f.height.sampleValue(ctx, x, 0, z + 16) + f.height.sampleValue(ctx, x, 0, z - 16)) * .25;
+        double rawConvex = Double.isFinite(h0) && Double.isFinite(hAvg) ? h0 - hAvg
+                : y - (ground[0] + ground[1] + ground[2] + ground[3]) * .25;
+        double convex = Math.clamp(rawConvex / 5.5, -2.0, 2.0);
+        double aquifer = 0;
+        if (wd > 6 && (convex < -.15 || m < -.23)) {
+            for (int h = 2; h <= 9 && y - h >= world.getMinY(); h++) {
+                var s = world.getBlockState(p.set(x, y - h, z));
+                if (s.getFluidState().is(FluidTags.WATER)) {
+                    aquifer = .45 + .5 * (9 - h) / 7.;
+                    break;
+                }
+            }
+        }
+        double waterRef = Double.isFinite(above) ? y - above : world.getSeaLevel();
+        var habitat = ForestHabitat.forBiome(biome);
+        var fam = ForestHabitat.familyForBiome(biome);
+        if (habitat == null) habitat = ForestHabitat.WOODLAND;
+        if (fam == null) fam = switch (species) {
+            case SPRUCE, PINE -> ForestEcology.Family.CONIFER;
+            case JUNGLE, MANGROVE -> ForestEcology.Family.TROPICAL;
+            case ACACIA -> ForestEcology.Family.DRY_WOODLAND;
+            default -> ForestEcology.Family.TEMPERATE;
+        };
+        double cratonW = f.craton.weight(x, z);
+        double karstW = f.landforms == null ? 0.0 : Math.clamp((f.landforms.karst(x, z) - Landforms.KARST) / 0.45, 0.0, 1.0);
+        double disturb = f.landforms == null ? 0.0 : f.landforms.ecologicalDisturbance(x, z);
+        double interior = f.memo.macroInteriority(f.state, f.generator, f.water, x, z);
+        double road = roadProximity(server, f, x, z);
+
+        double shore = Math.max(0, 1 - Math.min(28, wd) / 28);
+        // Couple continuous macro forest-edge distance with local canopy-gap light vector so borders ramp cleanly.
+        double edge = Math.clamp(Math.max(0.85 * (1.0 - interior), Math.hypot(skyX, skyZ)), 0.0, 1.0);
+        double slopeMag = Math.hypot(gx, gz);
+        var site = new ForestEcology.Site(y, waterRef, slopeMag, rawConvex, t, m, shore, edge);
+        var prof = ForestGrowth.sample(seed ^ 0x6F7265737445434FL, x, z, fam, site, habitat);
+        double competition = Math.clamp(prof.competition() * .72 + .28 * covered / 4, 0, 1);
+        double margin = f.snow == null ? 96 : snowMargin(f.snow.temperature(x, z), x, y, z, world.getMinY(), world.getMaxY());
+
+        ForestStandModel.State stand = ForestStandModel.evaluate(new ForestStandModel.Inputs(
+                seed, x, y, z, biome, slopeMag, convex, t, m, margin, wd, above, aquifer,
+                cratonW, karstW, disturb, interior, road));
+
+        return TreeSiteForces.of(new TreeSiteForces.Site(seed, x, y, z, biome, gx, gz, convex, t, m, margin, wd, above,
+                aquifer, competition, prof.exposure(), skyX, skyZ, wx, wz, giant ? 1 : prof.cohort(), stand), giant);
+    }
+
+    /** External sky light reaching just above a living tree's own growing shoot apex (ignoring own wood/leaves). */
+    public static int crownApexSkyLight(ServerLevel level, BlockPos origin, Set<BlockPos> ownWood, Set<BlockPos> ownLeaves) {
+        int maxY = origin.getY();
+        int apexX = origin.getX(), apexZ = origin.getZ();
+        for (BlockPos p : ownWood) {
+            if (p.getY() > maxY) {
+                maxY = p.getY();
+                apexX = p.getX();
+                apexZ = p.getZ();
+            }
+        }
+        var probe = new BlockPos.MutableBlockPos(apexX, Math.min(level.getMaxY() - 1, maxY + 1), apexZ);
+        int limit = Math.min(level.getMaxY() - 1, maxY + 6);
+        while (probe.getY() < limit && (ownWood.contains(probe) || ownLeaves.contains(probe))) {
+            probe.move(Direction.UP);
+        }
+        if (!level.hasChunkAt(probe)) return 15;
+        return level.getBrightness(LightLayer.SKY, probe);
+    }
+}

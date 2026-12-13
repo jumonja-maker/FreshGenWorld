@@ -34,7 +34,7 @@ class SeaReachTest {
         assertFalse(r.open(600 + 125, 0), "pond shore (next water cell)");
         assertTrue(r.open(-3000, 0), "sea");
         assertTrue(r.open(-1300, 2000), "small bay open through its strait");
-        assertTrue(r.open(3000, 3000), "dry land far from water: unchanged");
+        assertFalse(r.open(3000, 3000), "dry land far from water is not open sea");
         // A beach keeps its sand only by the water (user screenshots 04.12): dry land tells "no water" from the sea.
         assertEquals(SeaReach.NO_WATER, r.reach(3000, 3000), "dry land far from water");
         assertEquals(SeaReach.SEA, r.reach(-2010, 0), "the sea shore");

@@ -231,7 +231,7 @@ public final class HydroModel {
 
     byte receiver(long key) {
         Tile t = tile(key); int k = idx(key);
-        byte r = t.recv[k];
+        byte r = (byte) BYTES.getOpaque(t.recv, k);
         if (r != UNKNOWN) return r;
         if (ocean(key)) r = OCEAN;
         else {
@@ -247,7 +247,7 @@ public final class HydroModel {
             // Exactly level ground drains toward the smaller key: one pit per flat, never two touching pits.
             r = bd >= 0 ? (byte) bd : flat >= 0 ? (byte) flat : PIT;
         }
-        t.recv[k] = r;
+        BYTES.setOpaque(t.recv, k, r);
         return r;
     }
 
@@ -259,11 +259,11 @@ public final class HydroModel {
         long cur = key, result;
         while (true) {
             Tile t = tile(cur); int k = idx(cur);
-            long known = t.term[k];
+            long known = (long) LONGS.getOpaque(t.term, k);
             if (known != NONE) { result = known; break; }
             byte r = receiver(cur);
-            if (r == OCEAN) { result = OCEAN_ID; t.term[k] = OCEAN_ID; break; }
-            if (r == PIT) { result = cur; t.term[k] = cur; break; }
+            if (r == OCEAN) { result = OCEAN_ID; LONGS.setOpaque(t.term, k, OCEAN_ID); break; }
+            if (r == PIT) { result = cur; LONGS.setOpaque(t.term, k, cur); break; }
             if (path == null) {
                 if (pathLen == 0) p0 = cur;
                 else if (pathLen == 1) p1 = cur;
@@ -287,12 +287,12 @@ public final class HydroModel {
             }
         }
         if (path != null) {
-            for (int i = 0; i < pathLen; i++) { long p = path[i]; tile(p).term[idx(p)] = result; }
+            for (int i = 0; i < pathLen; i++) { long p = path[i]; LONGS.setOpaque(tile(p).term, idx(p), result); }
         } else {
-            if (pathLen > 0) tile(p0).term[idx(p0)] = result;
-            if (pathLen > 1) tile(p1).term[idx(p1)] = result;
-            if (pathLen > 2) tile(p2).term[idx(p2)] = result;
-            if (pathLen > 3) tile(p3).term[idx(p3)] = result;
+            if (pathLen > 0) LONGS.setOpaque(tile(p0).term, idx(p0), result);
+            if (pathLen > 1) LONGS.setOpaque(tile(p1).term, idx(p1), result);
+            if (pathLen > 2) LONGS.setOpaque(tile(p2).term, idx(p2), result);
+            if (pathLen > 3) LONGS.setOpaque(tile(p3).term, idx(p3), result);
         }
         return result;
     }
@@ -709,6 +709,9 @@ public final class HydroModel {
     }
 
     private static final java.lang.invoke.VarHandle GROUPS = java.lang.invoke.MethodHandles.arrayElementVarHandle(Group[].class);
+    private static final java.lang.invoke.VarHandle LONGS = java.lang.invoke.MethodHandles.arrayElementVarHandle(long[].class);
+    private static final java.lang.invoke.VarHandle BYTES = java.lang.invoke.MethodHandles.arrayElementVarHandle(byte[].class);
+    private static final java.lang.invoke.VarHandle SHORTS = java.lang.invoke.MethodHandles.arrayElementVarHandle(short[].class);
     private final ConcurrentHashMap<Long, java.util.concurrent.CompletableFuture<Group>> buildingGroupPit = new ConcurrentHashMap<>();
 
     private Group cachedGroup(long pit) {
@@ -720,8 +723,9 @@ public final class HydroModel {
         return g;
     }
     private Group publishGroup(long pit, Group g) {
-        Group prior = groups.putIfAbsent(hashed(pit), g);
-        Group kept = prior != null ? prior : g;
+        Group kept = groups.compute(hashed(pit), (k, prior) ->
+                prior != null && (prior.flood.level > g.flood.level
+                        || (prior.flood.level == g.flood.level && prior.pits.length >= g.pits.length)) ? prior : g);
         Tile t = tile(pit);
         GROUPS.setRelease(t.group, idx(pit), kept);
         return kept;
@@ -788,13 +792,18 @@ public final class HydroModel {
             if (known != null) { stopAt = known; break; }
             chain.add(rawFlood(q));
         }
-        // Fill-spill nesting: a depression whose pit lies inside the next depression's flood is submerged by it
-        // and belongs to it (its own routing would run through the outer one and back).
+        // Fill-spill nesting: a depression whose pit lies inside ANY later depression's flood in the chain (or stopAt)
+        // is submerged by it and belongs to it (multi-step nesting pitA -> pitX -> pitB must not leave pitA at pitA's lower level).
         for (int i = 0; i < chain.size(); i++) {
             Flood f = chain.get(i);
-            Flood next = i + 1 < chain.size() ? chain.get(i + 1) : stopAt != null ? stopAt.flood : null;
             boolean nested = false;
-            if (next != null) for (long p : f.pits) if (next.contains(p)) { nested = true; break; }
+            for (int j = i + 1; j < chain.size() && !nested; j++) {
+                Flood later = chain.get(j);
+                for (long p : f.pits) if (later.contains(p)) { nested = true; break; }
+            }
+            if (!nested && stopAt != null) {
+                for (long p : f.pits) if (stopAt.flood.contains(p)) { nested = true; break; }
+            }
             if (nested) continue; // its pits are registered with the outer depression
             long[] pits = pitsIn(f);
             PitSet id = new PitSet(pits);
@@ -1151,10 +1160,10 @@ public final class HydroModel {
     /** Downstream target: a lattice node, OCEAN_ID, NONE, or BASIN_FLAG (into the basin of terminal(key)). */
     long down(long key) {
         Tile tile = tile(key); int k = idx(key);
-        long known = tile.down[k];
+        long known = (long) LONGS.getOpaque(tile.down, k);
         if (known != DOWN_UNKNOWN) return known;
         long d = computeDown(key);
-        tile.down[k] = d;
+        LONGS.setOpaque(tile.down, k, d);
         return d;
     }
     private long computeDown(long key) {
@@ -1199,13 +1208,13 @@ public final class HydroModel {
 
     private short donorMask(long key) {
         Tile tile = tile(key); int k = idx(key);
-        short bits = tile.donorBits[k];
+        short bits = (short) SHORTS.getAcquire(tile.donorBits, k);
         if (bits < 0) {
             bits = 0;
             for (int d = 0; d < 8; d++) if (down(nb(key, d)) == key) bits |= (short) (1 << d);
             Group[] lakes = rimLakes(key);
             if (lakes.length > 0) { rimDonors.put(hashed(key), lakes); bits |= 0x100; }
-            tile.donorBits[k] = bits;
+            SHORTS.setRelease(tile.donorBits, k, bits);
         }
         return bits;
     }
@@ -1270,9 +1279,12 @@ public final class HydroModel {
         // the computation and the read (the new tile starts empty) - audit 22.11 FG3-01.
         for (int attempt = 0; ; attempt++) {
             accumulate(key);
-            float v = tile(key).area[idx(key)];
-            if (!Float.isNaN(v)) return v;
-            if (attempt >= RETRIES) { retriesExhausted(key); return v; }
+            Tile t = tile(key); int k = idx(key);
+            if (!Float.isNaN((float) FLOATS.getAcquire(t.flow, k))) {
+                float v = (float) FLOATS.getOpaque(t.area, k);
+                if (!Float.isNaN(v)) return v;
+            }
+            if (attempt >= RETRIES) { retriesExhausted(key); return (float) FLOATS.getOpaque(t.area, k); }
         }
     }
     static final int RETRIES = 16;
@@ -1285,7 +1297,7 @@ public final class HydroModel {
     public double flow(long key) {
         for (int attempt = 0; ; attempt++) {
             accumulate(key);
-            float v = tile(key).flow[idx(key)];
+            float v = (float) FLOATS.getAcquire(tile(key).flow, idx(key));
             if (!Float.isNaN(v)) return v;
             if (attempt >= RETRIES) { retriesExhausted(key); return v; }
         }
@@ -1319,8 +1331,8 @@ public final class HydroModel {
                     long dk = gd[nxt];
                     if (computedNode(dk)) {
                         Tile t = tile(dk); int idx = idx(dk);
-                        sArea[sp] += t.area[idx];
-                        sFlow[sp] += t.flow[idx];
+                        sArea[sp] += (float) FLOATS.getOpaque(t.area, idx);
+                        sFlow[sp] += (float) FLOATS.getAcquire(t.flow, idx);
                         nxt++;
                         continue;
                     }
@@ -1372,9 +1384,9 @@ public final class HydroModel {
                     long dk = nb(fk, nxt);
                     if (computedNode(dk)) {
                         Tile t = tile(dk); int idx = idx(dk);
-                        sArea[sp] += t.area[idx];
+                        sArea[sp] += (float) FLOATS.getOpaque(t.area, idx);
                         // Transmission losses of dry land (the donor's own aridity over the link to this node).
-                        sFlow[sp] += t.flow[idx] * HydroClimate.transmission(t.runoff[idx], dist(dk, fk));
+                        sFlow[sp] += (float) FLOATS.getAcquire(t.flow, idx) * HydroClimate.transmission(t.runoff[idx], dist(dk, fk));
                         nxt++;
                         continue;
                     }
@@ -1440,7 +1452,7 @@ public final class HydroModel {
                 if (onNodes != null) onNodes.remove(fk);
                 sp--;
                 Tile t = tile(fk); int k = idx(fk);
-                t.area[k] = (float) area;
+                FLOATS.setOpaque(t.area, k, (float) area);
                 FLOATS.setRelease(t.flow, k, (float) flow);
             }
         }
@@ -1558,8 +1570,8 @@ public final class HydroModel {
      * down to it. A pure function of the base channel states of the spring and its donors (any query order). */
     private boolean hollow(long key) {
         Tile t = tile(key); int k = idx(key);
-        byte v = t.hollow[k];
-        if (v == UNKNOWN) { v = (byte) (hollowOf(key) ? 1 : 0); t.hollow[k] = v; }
+        byte v = (byte) BYTES.getOpaque(t.hollow, k);
+        if (v == UNKNOWN) { v = (byte) (hollowOf(key) ? 1 : 0); BYTES.setOpaque(t.hollow, k, v); }
         return v == 1;
     }
     private boolean hollowOf(long key) {
@@ -1582,7 +1594,7 @@ public final class HydroModel {
     }
     private int channelOnce(long key) {
         Tile t = tile(key); int k = idx(key);
-        byte c = t.chan[k];
+        byte c = (byte) BYTES.getOpaque(t.chan, k);
         if (c != UNKNOWN) return c;
         long[] stack = new long[32];
         int sp = 0;
@@ -1591,15 +1603,15 @@ public final class HydroModel {
         while (sp >= 0) {
             long n = stack[sp];
             Tile tn = tile(n); int kn = idx(n);
-            if (tn.chan[kn] != UNKNOWN) { if (onStack != null) onStack.remove(n); sp--; continue; }
+            if ((byte) BYTES.getOpaque(tn.chan, kn) != UNKNOWN) { if (onStack != null) onStack.remove(n); sp--; continue; }
             double a = area(n);
-            if (a < HydroClimate.MIN_CHANNEL_AREA) { tn.chan[kn] = 0; if (onStack != null) onStack.remove(n); sp--; continue; }
+            if (a < HydroClimate.MIN_CHANNEL_AREA) { BYTES.setOpaque(tn.chan, kn, (byte) 0); if (onStack != null) onStack.remove(n); sp--; continue; }
             short mask = donorMask(n);
             boolean pending = false;
             for (int d = 0; d < 8; d++) {
                 if ((mask & (1 << d)) == 0) continue;
                 long dk = nb(n, d);
-                if (tile(dk).chan[idx(dk)] != UNKNOWN) continue;
+                if ((byte) BYTES.getOpaque(tile(dk).chan, idx(dk)) != UNKNOWN) continue;
                 boolean on;
                 if (onStack != null) on = onStack.contains(dk);
                 else { on = false; for (int i = 0; i <= sp; i++) if (stack[i] == dk) { on = true; break; } }
@@ -1618,7 +1630,7 @@ public final class HydroModel {
             for (int d = 0; d < 8; d++) {
                 if ((mask & (1 << d)) == 0) continue;
                 long dk = nb(n, d);
-                byte dc = tile(dk).chan[idx(dk)];
+                byte dc = (byte) BYTES.getOpaque(tile(dk).chan, idx(dk));
                 if (dc > 0) channel = true;
                 if (dc == 2) wetDonor = true;
             }
@@ -1632,9 +1644,9 @@ public final class HydroModel {
             // Permanent water: from WET_FLOW scaled by the climate (savannas need far more catchment than forests,
             // mountains far less - audit 23.11 water B-6/B-7).
             if (channel) r = (byte) (wetDonor || flow(n) >= HydroClimate.wetFlow(tn.wetK[kn], slope(n), h(n)) ? 2 : 1);
-            tn.chan[kn] = r;
+            BYTES.setOpaque(tn.chan, kn, r);
         }
-        return tile(key).chan[idx(key)];
+        return (byte) BYTES.getOpaque(tile(key).chan, idx(key));
     }
 
     /** Main (largest) channel donor of a node, or NONE. */
@@ -1722,10 +1734,10 @@ public final class HydroModel {
      * the descent of the chain less BIG_MARGIN, at most bigMax(width). 0 for none. */
     int bigFall(long key) {
         Tile t = tile(key); int k = idx(key);
-        byte v = t.big[k];
+        byte v = (byte) BYTES.getOpaque(t.big, k);
         if (v != UNKNOWN) return v;
         int h = bigFallOnce(key);
-        t.big[k] = (byte) h;
+        BYTES.setOpaque(t.big, k, (byte) h);
         return h;
     }
     private int bigFallOnce(long key) {
@@ -1759,10 +1771,10 @@ public final class HydroModel {
     /** Height of a big waterfall a node could carry (BIG rules without the draw), 0 when it cannot. */
     int bigCandidate(long key) {
         Tile t = tile(key); int k = idx(key);
-        byte v = t.bigCand[k];
+        byte v = (byte) BYTES.getOpaque(t.bigCand, k);
         if (v != UNKNOWN) return v;
         int h = bigCandidateOnce(key);
-        t.bigCand[k] = (byte) h;
+        BYTES.setOpaque(t.bigCand, k, (byte) h);
         return h;
     }
     private int bigCandidateOnce(long key) {
@@ -1844,14 +1856,16 @@ public final class HydroModel {
     /** Level of the first water body downstream (sea, lake, pond), or -infinity. */
     double receivingLevel(long key) {
         Tile t = tile(key); int k = idx(key);
-        if (!Float.isNaN(t.recvLevel[k])) return t.recvLevel[k];
+        float known0 = (float) FLOATS.getOpaque(t.recvLevel, k);
+        if (!Float.isNaN(known0)) return known0;
         long[] path = new long[32];
         int pathLen = 0;
         LongSet seen = null;
         long cur = key; double result;
         while (true) {
             Tile tc = tile(cur); int kc = idx(cur);
-            if (!Float.isNaN(tc.recvLevel[kc])) { result = tc.recvLevel[kc]; break; }
+            float known = (float) FLOATS.getOpaque(tc.recvLevel, kc);
+            if (!Float.isNaN(known)) { result = known; break; }
             boolean dup;
             if (seen != null) dup = !seen.add(cur);
             else {
@@ -1882,7 +1896,7 @@ public final class HydroModel {
             }
         }
         float fr = (float) result;
-        for (int i = 0; i < pathLen; i++) { long p = path[i]; tile(p).recvLevel[idx(p)] = fr; }
+        for (int i = 0; i < pathLen; i++) { long p = path[i]; FLOATS.setOpaque(tile(p).recvLevel, idx(p), fr); }
         return result;
     }
 
@@ -1971,7 +1985,8 @@ public final class HydroModel {
     }
     private double waterOnce(long key) {
         Tile t = tile(key); int k = idx(key);
-        if (!Float.isNaN(t.water[k])) return t.water[k];
+        float w0 = (float) FLOATS.getOpaque(t.water, k);
+        if (!Float.isNaN(w0)) return w0;
         long[] stack = new long[32];
         int sp = 0;
         LongSet onStack = null;
@@ -1979,13 +1994,13 @@ public final class HydroModel {
         while (sp >= 0) {
             long n = stack[sp];
             Tile tn = tile(n); int kn = idx(n);
-            if (!Float.isNaN(tn.water[kn])) { if (onStack != null) onStack.remove(n); sp--; continue; }
+            if (!Float.isNaN((float) FLOATS.getOpaque(tn.water, kn))) { if (onStack != null) onStack.remove(n); sp--; continue; }
             short mask = donorMask(n);
             boolean pending = false;
             for (int d = 0; d < 8; d++) {
                 if ((mask & (1 << d)) == 0) continue;
                 long dk = nb(n, d);
-                if (channel(dk) != 2 || !Float.isNaN(tile(dk).water[idx(dk)])) continue;
+                if (channel(dk) != 2 || !Float.isNaN((float) FLOATS.getOpaque(tile(dk).water, idx(dk)))) continue;
                 boolean on;
                 if (onStack != null) on = onStack.contains(dk);
                 else { on = false; for (int i = 0; i <= sp; i++) if (stack[i] == dk) { on = true; break; } }
@@ -2004,9 +2019,10 @@ public final class HydroModel {
             for (int d = 0; d < 8; d++) {
                 if ((mask & (1 << d)) == 0) continue;
                 long dk = nb(n, d);
-                if (channel(dk) != 2 || Float.isNaN(tile(dk).water[idx(dk)])) continue;
+                float dwf;
+                if (channel(dk) != 2 || Float.isNaN(dwf = (float) FLOATS.getOpaque(tile(dk).water, idx(dk)))) continue;
                 HydroReach rr = reach(dk);
-                double dw = tile(dk).water[idx(dk)];
+                double dw = dwf;
                 w = Math.min(w, Math.min(dw, rr == null ? Double.POSITIVE_INFINITY : rr.bankCeiling()));
                 // Below a big waterfall on the main stem the river runs in its gorge, the fall's height lower, until
                 // the valley floor comes down to it (bigFall): the minimum carries it on downstream.
@@ -2022,9 +2038,9 @@ public final class HydroModel {
             HydroReach own = reach(n);
             if (own != null && own.wet) w = Math.min(w, own.startCeiling());
             w = Math.max(w, receivingLevel(n));
-            tn.water[kn] = (float) w;
+            FLOATS.setOpaque(tn.water, kn, (float) w);
         }
-        return tile(key).water[idx(key)];
+        return (float) FLOATS.getOpaque(tile(key).water, idx(key));
     }
 
     /** Bed of a dry channel node (monotone downstream). */
@@ -2037,7 +2053,8 @@ public final class HydroModel {
     }
     private double dryBedOnce(long key) {
         Tile t = tile(key); int k = idx(key);
-        if (!Float.isNaN(t.bed[k])) return t.bed[k];
+        float b0 = (float) FLOATS.getOpaque(t.bed, k);
+        if (!Float.isNaN(b0)) return b0;
         long[] stack = new long[32];
         int sp = 0;
         LongSet onStack = null;
@@ -2045,13 +2062,13 @@ public final class HydroModel {
         while (sp >= 0) {
             long n = stack[sp];
             Tile tn = tile(n); int kn = idx(n);
-            if (!Float.isNaN(tn.bed[kn])) { if (onStack != null) onStack.remove(n); sp--; continue; }
+            if (!Float.isNaN((float) FLOATS.getOpaque(tn.bed, kn))) { if (onStack != null) onStack.remove(n); sp--; continue; }
             short mask = donorMask(n);
             boolean pending = false;
             for (int d = 0; d < 8; d++) {
                 if ((mask & (1 << d)) == 0) continue;
                 long dk = nb(n, d);
-                if (channel(dk) != 1 || !Float.isNaN(tile(dk).bed[idx(dk)])) continue;
+                if (channel(dk) != 1 || !Float.isNaN((float) FLOATS.getOpaque(tile(dk).bed, idx(dk)))) continue;
                 boolean on;
                 if (onStack != null) on = onStack.contains(dk);
                 else { on = false; for (int i = 0; i <= sp; i++) if (stack[i] == dk) { on = true; break; } }
@@ -2069,11 +2086,12 @@ public final class HydroModel {
             double b = h(n) - HydroClimate.dryDepth(area(n));
             for (int d = 0; d < 8; d++) if ((mask & (1 << d)) != 0) {
                 long dk = nb(n, d);
-                if (channel(dk) == 1 && !Float.isNaN(tile(dk).bed[idx(dk)])) b = Math.min(b, tile(dk).bed[idx(dk)]);
+                float dbf;
+                if (channel(dk) == 1 && !Float.isNaN(dbf = (float) FLOATS.getOpaque(tile(dk).bed, idx(dk)))) b = Math.min(b, dbf);
             }
-            tn.bed[kn] = (float) b;
+            FLOATS.setOpaque(tn.bed, kn, (float) b);
         }
-        return tile(key).bed[idx(key)];
+        return (float) FLOATS.getOpaque(tile(key).bed, idx(key));
     }
 
     // ---------------------------------------------------------------- geometry

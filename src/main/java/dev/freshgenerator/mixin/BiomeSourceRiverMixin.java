@@ -56,7 +56,7 @@ abstract class BiomeSourceRiverMixin {
         HydroField field = HydrologyDensity.boundField(state);
         NoiseBiomeResolver search = field != null ? HydroBiomes.search(resolver, field, self, wanted, origin,
                 dev.freshgenerator.landform.IslandBiomes.of(state, dev.freshgenerator.landform.LandformDensity.boundWorld(state), self, settings),
-                dev.freshgenerator.hydrology.CoastBiomes.of(state, null, self, field),
+                dev.freshgenerator.hydrology.CoastBiomes.of(state, null, self, field, true),
                 dev.freshgenerator.underground.CaveBiomes.ofBound(state, self, field), state, settings) : resolver;
         if (search instanceof HydroBiomes.Search s) s.level(level, radius);
         freshgenerator$search.set(search instanceof HydroBiomes.Search s ? s : null);

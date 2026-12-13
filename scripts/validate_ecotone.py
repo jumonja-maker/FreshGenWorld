@@ -2,7 +2,8 @@
 import gzip,hashlib,json,os,shutil,zipfile
 from pathlib import Path
 import xml.etree.ElementTree as ET
-version='0.2.4-alpha.1';sha=os.environ['GITHUB_SHA']
+from release_identity import release_sha
+version='0.2.4-alpha.1';sha=release_sha()
 jar=Path(f'build/libs/FreshGenerator-Fabric-26.3-{version}.jar');sources=jar.with_name(jar.stem+'-sources.jar')
 root='data/freshgenerator/worldgen/'
 allowed={root+'noise_settings/highlands_v2.json',root+'material_rule/highlands_v2/biome_surface.json',root+'material_rule/highlands_v2/under_biome_surface.json'}

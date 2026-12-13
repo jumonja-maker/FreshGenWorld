@@ -200,6 +200,36 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
         }
         /** The karst field (Landforms.karst; above Landforms.KARST the rock is karst). */
         public double karst(int x, int z) { return model.karst(x, z); }
+        /** Ecological stand-replacing disturbance intensity [0..1] from active/dormant volcanoes and
+         * fresh/old impact craters, producing concentric pioneer-succession rings around vents and impacts. */
+        public double ecologicalDisturbance(int x, int z) {
+            java.util.List<Object> c = candidates(x, z);
+            if (c.isEmpty()) return 0.0;
+            double best = 0.0;
+            for (Object o : c) {
+                if (o instanceof Landforms.Volcano v && !v.ocean) {
+                    if (v.stage == Landforms.Stage.EXTINCT) continue;
+                    double r = Math.hypot(x - v.x, z - v.z) / Math.max(1.0, v.radius);
+                    double inner = v.stage == Landforms.Stage.ACTIVE ? 1.25 : 1.05;
+                    double outer = v.stage == Landforms.Stage.ACTIVE ? 2.40 : 1.80;
+                    double peak = v.stage == Landforms.Stage.ACTIVE ? 1.0 : 0.72;
+                    if (r < outer) {
+                        double t = Math.clamp((outer - r) / (outer - inner), 0.0, 1.0);
+                        best = Math.max(best, peak * t * t * (3.0 - 2.0 * t));
+                    }
+                } else if (o instanceof Landforms.Crater cr && cr.age != Landforms.Age.ANCIENT) {
+                    double r = Math.hypot(x - cr.x, z - cr.z) / Math.max(1.0, cr.radius);
+                    double inner = cr.age == Landforms.Age.FRESH ? 1.35 : 1.05;
+                    double outer = cr.age == Landforms.Age.FRESH ? 3.80 : 2.10;
+                    double peak = cr.age == Landforms.Age.FRESH ? 1.0 : 0.45;
+                    if (r < outer) {
+                        double t = Math.clamp((outer - r) / (outer - inner), 0.0, 1.0);
+                        best = Math.max(best, peak * t * t * (3.0 - 2.0 * t));
+                    }
+                }
+            }
+            return best;
+        }
         /** Blocks from the outer edge of the walls of the rift (x, z) lies in, +inf outside every rift (HydroInputs.sinkInside). */
         public double sinkInside(int x, int z) {
             java.util.List<Object> c = candidates(x, z);
@@ -244,13 +274,13 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
                 if (o instanceof Landforms.Volcano v && v.covers(x, z)) return true;
             return false;
         }
-        /** The ground the landforms make at (x, z) where the cone of a volcano or an island of the coast forms reaches it
-         * (before rivers), NaN elsewhere: marine structures keep to the water round it. */
+        /** The ground the landforms make at (x, z) where the cone of a volcano, an island of the coast forms, or the
+         * shallow coral ring of an atoll reaches it (before rivers), NaN elsewhere: marine structures keep to the water round it. */
         public double islandGround(int x, int z) {
-            if (!oceanIsland(x, z)) return Double.NaN;
+            var f = coastForms;
+            if (!oceanIsland(x, z) && (f == null || !f.atollRing(x, z))) return Double.NaN;
             java.util.List<Object> t = Landforms.touching(candidates(x, z), x, z);
             double g = model.apply(x, z, at(x, z), t, this, this);
-            var f = coastForms;
             return f == null ? g : f.apply(x, z, g);
         }
         /** Whether (x, z) lies inside a gorge or a crack, or within margin blocks of its walls (not a graben). */
@@ -362,7 +392,7 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
             if (bases.size() > 16384) bases.clear();
         }
         private static long key(int i, int j, int kind) {
-            return dev.freshgenerator.core.GradientNoise.mix(((long) i << 32) ^ (j & 0xFFFFFFFFL) ^ ((long) kind << 61));
+            return dev.freshgenerator.core.GradientNoise.mix((((long) i & 0x1FFF_FFFFL) << 32) ^ (j & 0xFFFFFFFFL) ^ ((long) kind << 61));
         }
     }
 

@@ -12,6 +12,8 @@ public interface HydroInputs {
     /** Regional humidity on the biome-table axis. */
     double moisture(int x, int z);
     double erosion(int x, int z);
+    /** Requires the FG biome climate and a bound coastal connectivity sampler. */
+    default boolean wetlandRelief() { return false; }
     /** A position inside a sink - a rift or an active lava crater: no lake fills its basin, the rivers that reach it end
      * on its floor. */
     default boolean sink(int x, int z) { return false; }

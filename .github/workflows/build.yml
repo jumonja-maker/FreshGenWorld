@@ -1,7 +1,7 @@
 name: Build and test FreshGenerator
 # One gate for the repository: compile the mod, generate the worldgen pack and run
 # every Java test (cave, climate, relief, forest, terrain, village contracts).
-# Native world-generation audits run locally against isolated servers; see docs/.
+# The dedicated 26.4 smoke test runs when the repository owner enables it.
 on:
   push:
     branches: [main]
@@ -19,6 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
       - uses: actions/setup-java@v5
         with: {distribution: temurin, java-version: '25'}
       - uses: gradle/actions/setup-gradle@v4
@@ -29,6 +31,21 @@ jobs:
           cp scripts/central-fallback.init.gradle "$HOME/.gradle/init.d/freshgenerator-central-fallback.init.gradle"
       - name: Build and run all tests
         run: gradle --no-daemon --console=plain build
+      - name: Check line endings in tracked text files
+        run: |
+          git ls-files --eol > "$RUNNER_TEMP/fg-eol"
+          if grep -E '(i|w)/(crlf|mixed)' "$RUNNER_TEMP/fg-eol"; then exit 1; fi
+      - name: Install analysis dependencies
+        run: python3 -m pip install numpy==2.4.6 scipy==1.17.1
+      - name: Test offline audit scripts
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Verify the release contract
+        run: python3 scripts/validate_release.py
+      - name: Check forest recruitment model
+        run: bash research/checks/run_forest_supplemental.sh
+      - name: Smoke test the 26.4 dedicated server
+        if: vars.FG_SERVER_EULA_ACCEPTED == 'true'
+        run: bash scripts/world_smoke.sh
       - name: Upload the mod JAR (sources and dev outputs excluded)
         uses: actions/upload-artifact@v4
         with:

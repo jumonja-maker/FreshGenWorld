@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from village_checks import compare, require
 from validate_village_release import totals
 from technical_update_checks import compare_folder
+from release_identity import release_sha
 
 P=Path
 VERSION='0.3.6-alpha.1'
@@ -95,7 +96,7 @@ def package_check(path):
                 'only_public_world':'freshgenerator:world'}
 
 def build():
-    sha=os.environ['GITHUB_SHA']
+    sha=release_sha(publish=False)
     jar=P('build/libs')/JAR
     source=P('build/libs')/SOURCE_JAR
     evidence=package_check(jar)
@@ -121,7 +122,7 @@ def build():
     print('FRESHGENERATOR_MOUNTAIN_BUILD_PASS '+json.dumps(result))
 
 def publish():
-    sha=os.environ['GITHUB_SHA']
+    sha=release_sha()
     root=P('ci-evidence')
     b=read(root/'technical-build/reports/village-release/build.json')
     require(b['version']==VERSION and b['source_commit']==sha,'Stale build evidence')

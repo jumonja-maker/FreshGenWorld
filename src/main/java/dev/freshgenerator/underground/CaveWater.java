@@ -248,6 +248,20 @@ final class CaveWater {
                 for (int i = 0; i < body.size(); i++) { int c = body.getInt(i); if (cy(c) == sy) done.add(c); }
                 return;
             }
+            // Reject tiny isolated rock micro-bubbles (< 6 blocks) and completely sealed pockets with no cave headroom above.
+            int openHeadroom = 0;
+            if (valid >= 6) {
+                for (int i = 0; i < valid; i++) {
+                    int c = body.getInt(i);
+                    if (cy(c) == validTop && voidAt(cx(c), validTop + 1, cz(c))) {
+                        if (++openHeadroom >= 2) break;
+                    }
+                }
+            }
+            if (valid < 6 || openHeadroom < 2) {
+                for (int i = 0; i < valid; i++) done.add(body.getInt(i));
+                return;
+            }
             IntOpenHashSet lake = new IntOpenHashSet(valid * 2);
             for (int i = 0; i < valid; i++) { lake.add(body.getInt(i)); done.add(body.getInt(i)); }
             BlockState water = Blocks.WATER.defaultBlockState(), ice = Blocks.ICE.defaultBlockState();
@@ -346,28 +360,61 @@ final class CaveWater {
     /** Seeps: under the water of a river or lake of the surface, a cave roof SEEP_MIN..SEEP_MAX blocks under its bed drips:
      * a source in the roof falls to the floor and runs on as a stream (its tick is scheduled, so it flows from the start). */
     static void seeps(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, HydroField field, long seed,
-                      java.util.List<IceLavaCraters.Crater> craters, BlockPos.MutableBlockPos p) {
+                      java.util.List<IceLavaCraters.Crater> craters, java.util.List<BoundingBox> boxes,
+                      BlockPos.MutableBlockPos p) {
         HydroField.Column column = new HydroField.Column();
         java.util.List<int[]> found = new java.util.ArrayList<>();
-        for (int dz = 1; dz < 15; dz++) for (int dx = 1; dx < 15; dx++) {
+        int minY = chunk.getMinY() + 2;
+        for (int dz = 2; dz < 14; dz++) for (int dx = 2; dx < 14; dx++) {
             int x = x0 + dx, z = z0 + dz;
             field.column(x, z, column);
             if (!column.wet() || column.water == HydroModel.NO_WATER) continue;
             int bed = (int) Math.floor(column.terrain);
-            for (int y = bed - SEEP_MIN; y >= bed - SEEP_MAX; y--) {
+            for (int y = bed - SEEP_MIN; y >= bed - SEEP_MAX && y > minY + 4; y--) {
                 BlockState roof = section(chunk, y).getBlockState(dx, y & 15, dz);
                 if (!solid(roof)) break;
                 if (!section(chunk, y - 1).getBlockState(dx, (y - 1) & 15, dz).isAir()) continue;
+                // Must have solid rock above so a roof seep never hangs from thin air.
+                if (!solid(section(chunk, y + 1).getBlockState(dx, (y + 1) & 15, dz))) break;
                 // Rock all round the source in the roof: the water falls, it does not run off sideways, and nothing that
                 // leans on the roof block (lichen beside it) loses its hold.
                 boolean walled = true;
                 for (int d = 0; d < 4 && walled; d++) walled = CaveDressing.natural(section(chunk, y).getBlockState(dx + DX[d], y & 15, dz + DZ[d]));
                 if (!walled) break;
-                // A fall of three blocks or more into a cave that is not hot, deep or a tube.
+                // Verify an open drop of 3..24 blocks onto a solid non-lava cave floor (never a 1x1 blind tube or lava lake).
                 int fall = 0;
-                while (fall < 6 && section(chunk, y - 1 - fall).getBlockState(dx, (y - 1 - fall) & 15, dz).isAir()) fall++;
+                int landingY = Integer.MIN_VALUE;
+                boolean hitLava = false;
+                for (int dy = 1; dy <= 24 && y - dy >= minY; dy++) {
+                    BlockState below = section(chunk, y - dy).getBlockState(dx, (y - dy) & 15, dz);
+                    if (below.isAir()) {
+                        fall++;
+                    } else if (below.getFluidState().is(Fluids.LAVA)) {
+                        hitLava = true;
+                        break;
+                    } else if (solid(below)) {
+                        landingY = y - dy;
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+                if (hitLava || fall < 3 || landingY == Integer.MIN_VALUE) break;
+                // Require an open cave passage around the drop/landing (not a trapped 1x1 rock plug) and no adjacent lava.
+                boolean openChamber = false;
+                boolean nearLava = false;
+                for (int d = 0; d < 4; d++) {
+                    int nx = dx + DX[d], nz = dz + DZ[d];
+                    if (section(chunk, landingY + 1).getBlockState(nx, (landingY + 1) & 15, nz).isAir()) openChamber = true;
+                    if (section(chunk, landingY).getBlockState(nx, landingY & 15, nz).getFluidState().is(Fluids.LAVA)
+                            || section(chunk, landingY + 1).getBlockState(nx, (landingY + 1) & 15, nz).getFluidState().is(Fluids.LAVA)) {
+                        nearLava = true;
+                    }
+                }
+                if (!openChamber || nearLava) break;
+                if (!boxes.isEmpty() && nearPiece(boxes, x, landingY, y + 2, z)) break;
                 int k = CaveDecor.kindOf(chunk.getBiome(x, y - 1, z));
-                if (fall >= 3 && roof.is(BlockTags.BASE_STONE_OVERWORLD) && k != CaveDecor.MAGMA && k != CaveDecor.TUBES && k != CaveDecor.DEEP && !CaveDecor.isIce(k)
+                if (roof.is(BlockTags.BASE_STONE_OVERWORLD) && k != CaveDecor.MAGMA && k != CaveDecor.TUBES && k != CaveDecor.DEEP && !CaveDecor.isIce(k)
                         && !IceCraterDecor.springNear(craters, x, y, z))
                     found.add(new int[]{x, y, z, (int) (CaveDecor.unit(seed ^ 0x5EE9L, x, y, z) * 1e6)});
                 break;
@@ -378,7 +425,7 @@ final class CaveWater {
 
     /** Springs: water runs out of the wall of a wet passage two to five blocks over its floor and down the wall. */
     static void springs(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, int lo, int[] surface, CaveDecor.Cols cols, long seed,
-                        BlockPos.MutableBlockPos p) {
+                        java.util.List<BoundingBox> boxes, BlockPos.MutableBlockPos p) {
         long id = GradientNoise.mix(seed ^ 0x5B21E6L ^ GradientNoise.mix(x0 * 0x9E3779B97F4A7C15L + z0 * 0xC2B2AE3D27D4EB4FL));
         if (GradientNoise.unit(id, 1, 0) >= SPRING_CHANCE) return;
         java.util.List<int[]> found = new java.util.ArrayList<>();
@@ -386,7 +433,8 @@ final class CaveWater {
         int bottom = chunk.getMinY();
         boolean[] airy = new boolean[sections.length];
         for (int i = 0; i < airy.length; i++) airy[i] = CaveDecor.mayAir(sections[i]);
-        for (int dz = 1; dz < 15; dz++) for (int dx = 1; dx < 15; dx++) {
+        // Keep dx/dz in [2..13] so both ox (1..14) and ox2 (0..15) stay strictly inside this chunk's sections.
+        for (int dz = 2; dz < 14; dz++) for (int dx = 2; dx < 14; dx++) {
             int x = x0 + dx, z = z0 + dz, c = dz << 4 | dx;
             HydroClimate.Setting s = cols.setting[c];
             if (s == HydroClimate.Setting.DESERT || s == HydroClimate.Setting.BADLANDS || s == HydroClimate.Setting.ARCTIC) continue;
@@ -413,12 +461,41 @@ final class CaveWater {
                 }
                 if (open < 0 || rocks != 3) continue;
                 int ox = dx + DX[open], oz = dz + DZ[open];
-                if (!sections[(y - 1 - bottom) >> 4].getBlockState(ox, (y - 1) & 15, oz).isAir()
-                        || !sections[(y - 2 - bottom) >> 4].getBlockState(ox, (y - 2) & 15, oz).isAir()) continue;
+                int ox2 = ox + DX[open], oz2 = oz + DZ[open];
+                // Require genuine 2-block-deep open cave chamber in front (never a 1-block pocket or 1-block plug!).
+                if (!sec.getBlockState(ox2, ly, oz2).isAir()
+                        || !sections[(y + 1 - bottom) >> 4].getBlockState(ox, (y + 1) & 15, oz).isAir()
+                        || !sections[(y - 1 - bottom) >> 4].getBlockState(ox, (y - 1) & 15, oz).isAir()
+                        || !sections[(y - 2 - bottom) >> 4].getBlockState(ox, (y - 2) & 15, oz).isAir()
+                        || !sections[(y - 1 - bottom) >> 4].getBlockState(ox2, (y - 1) & 15, oz2).isAir()) continue;
+                // Verify a solid non-lava landing floor within 3..18 blocks below the spring cascade.
+                int landingY = Integer.MIN_VALUE;
+                boolean hitLava = false;
+                for (int dy = 3; dy <= 18 && y - dy >= yMin; dy++) {
+                    BlockState below = sections[(y - dy - bottom) >> 4].getBlockState(ox, (y - dy) & 15, oz);
+                    if (below.isAir()) continue;
+                    if (below.getFluidState().is(Fluids.LAVA)) { hitLava = true; break; }
+                    if (solid(below)) { landingY = y - dy; break; }
+                    break;
+                }
+                if (hitLava || landingY == Integer.MIN_VALUE) continue;
+                boolean nearLava = false;
+                for (int d = 0; d < 4 && !nearLava; d++) {
+                    int nx = ox + DX[d], nz = oz + DZ[d];
+                    if (nx < 0 || nx > 15 || nz < 0 || nz > 15) continue;
+                    if (sections[(landingY - bottom) >> 4].getBlockState(nx, landingY & 15, nz).getFluidState().is(Fluids.LAVA)
+                            || sections[(landingY + 1 - bottom) >> 4].getBlockState(nx, (landingY + 1) & 15, nz).getFluidState().is(Fluids.LAVA)) {
+                        nearLava = true;
+                    }
+                }
+                if (nearLava) continue;
+                if (!boxes.isEmpty() && nearPiece(boxes, x, landingY, y + 2, z)) continue;
                 int k = CaveDecor.kindOf(chunk.getBiome(x, y, z));
+                int ko = CaveDecor.kindOf(chunk.getBiome(x0 + ox, y, z0 + oz));
                 // No spring in the lush caves either: a spring in the wall of a garden hall floods its forest floor (audit
                 // 01.12); its water stands in the pools of its hollows.
-                if (k == CaveDecor.MAGMA || k == CaveDecor.SULFUR || k == CaveDecor.TUBES || k == CaveDecor.DEEP || CaveDecor.isIce(k) || k == CaveDecor.LUSH) continue;
+                if (k == CaveDecor.MAGMA || k == CaveDecor.SULFUR || k == CaveDecor.TUBES || k == CaveDecor.DEEP || CaveDecor.isIce(k) || k == CaveDecor.LUSH
+                        || ko == CaveDecor.MAGMA || ko == CaveDecor.SULFUR || ko == CaveDecor.TUBES || ko == CaveDecor.DEEP || CaveDecor.isIce(ko) || ko == CaveDecor.LUSH) continue;
                 if (!s0.is(BlockTags.BASE_STONE_OVERWORLD) || IceCraterDecor.springNear(cols.craters, x, y, z)) continue;
                 // Rock above and below that nothing hangs from or stands on (a stalactite under the spring block fell
                 // off when the water took its root: audit 30.11, seed 42 X-267 Y-42 Z-152).

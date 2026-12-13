@@ -114,7 +114,7 @@ public final class HydroIce {
         int ox = origin.getX() & ~15, oz = origin.getZ() & ~15;
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
         for (int z = oz - SNOW_RING; z < oz + 16 + SNOW_RING; z++) for (int x = ox - SNOW_RING; x < ox + 16 + SNOW_RING; x++) {
-            int top = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) - 1;
+            int top = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
             p.set(x, top, z);
             if (!level.getBlockState(p).is(Blocks.SNOW)) continue;
             p.setY(top - 1);

@@ -24,28 +24,45 @@ public record HydroDecor() implements Feature {
 
     @Override public MapCodec<HydroDecor> codec() { return CODEC; }
 
+    private static final class Scratch {
+        final HydroField.Column[] cols = new HydroField.Column[256];
+        final HydroClimate.Setting[] settings = new HydroClimate.Setting[256];
+        Scratch() { for (int i = 0; i < 256; i++) cols[i] = new HydroField.Column(); }
+    }
+    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
+
+    public static void clearLast() { DecorClearance.clearLast(); }
+
     @Override public boolean place(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos origin) {
         if (!(generator instanceof NoiseBasedChunkGenerator noise)) return false;
         var state = level.getLevel().getChunkSource().randomState();
-        HydroField field = HydrologyDensity.field(state, noise.generatorSettings().value());
+        var settings = noise.generatorSettings().value();
+        HydroField field = HydrologyDensity.field(state, settings);
         if (field == null) return false;
         var snow = dev.freshgenerator.climate.SnowCover.of(level.getLevel());
         int x0 = origin.getX() & ~15, z0 = origin.getZ() & ~15;
-        HydroField.Column c = new HydroField.Column();
+        Scratch scratch = SCRATCH.get();
+        HydroField.Column[] cols = scratch.cols;
+        HydroClimate.Setting[] settingsArr = scratch.settings;
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         boolean placed = false;
         // The pattern of chosen columns depends on the world seed (and a salt of this layer), never on the chunk
         // order: the same suitable water gives different pads in different worlds.
         long salt = level.getSeed() * 0x2545F4914F6CDD1DL ^ 0x5DEECE66DL;
+        DecorClearance ctx = new DecorClearance(level, noise, state, field, snow, x0, z0);
         for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
+            int idx = (dz << 4) | dx;
             int x = x0 + dx, z = z0 + dz;
+            HydroField.Column c = cols[idx];
             field.column(x, z, c);
             HydroClimate.Setting s = field.model().setting(HydroModel.nodeAt(x, z));
+            settingsArr[idx] = s;
             if (!c.wet()) {
                 // Green ribbon along rivers of dry land: wet sand turns to grass with short plants, sugar cane at
-                // the water's edge (audit 22.11 G-2: desert rivers had bare sand banks).
+                // the water's edge (audit 22.11 G-2: desert rivers had bare sand banks). Respect roads/villages.
                 if ((s == HydroClimate.Setting.DESERT || s == HydroClimate.Setting.BADLANDS || s == HydroClimate.Setting.SAVANNA)
-                        && c.wetDistance <= RIPARIAN && riparian(level, x, z, c.wetDistance, salt, at)) placed = true;
+                        && c.wetDistance <= RIPARIAN && ctx.clear(x, z, 2.0, 2.0)
+                        && riparian(level, x, z, c.wetDistance, salt, at)) placed = true;
                 continue;
             }
             // Lily pads: shallow calm water only (2 blocks), in patches (a low-frequency seeded noise), never spread
@@ -88,6 +105,12 @@ public record HydroDecor() implements Feature {
             level.setBlock(at, Blocks.LILY_PAD.defaultBlockState(), 2);
             placed = true;
         }
+        placed |= dev.freshgenerator.tree.OpenBiomeRecruitment.decorate(level,x0,z0);
+        placed |= WetlandDecor.hummockOak(ctx);
+        placed |= WaterCoastDecor.place(ctx, cols, settingsArr);
+        placed |= HillsideSprings.place(ctx, settings, cols, settingsArr);
+        placed |= BiomeMicroDecor.place(ctx, settings, cols, settingsArr);
+        placed |= WetlandDecor.place(ctx, cols);
         return placed;
     }
 
@@ -95,7 +118,7 @@ public record HydroDecor() implements Feature {
     static final double RIPARIAN = 3.5;
 
     private static boolean riparian(WorldGenLevel level, int x, int z, double distance, long salt, BlockPos.MutableBlockPos at) {
-        int top = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, x, z) - 1;
+        int top = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
         at.set(x, top, z);
         var ground = level.getBlockState(at);
         if (!ground.is(Blocks.SAND) && !ground.is(Blocks.RED_SAND)) return false;

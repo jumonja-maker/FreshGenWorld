@@ -27,8 +27,8 @@ public final class SeaReach {
     private static final VarHandle SLOT = MethodHandles.arrayElementVarHandle(long[].class);
     private static final Map<RandomState, SeaReach> WORLDS = new WeakHashMap<>();
     private static final Map<BaseTerrain, SeaReach> BY_TERRAIN = new WeakHashMap<>();
-    private record Last(RandomState state, SeaReach reach) { }
-    private static volatile Last last;
+    private record Last(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<SeaReach> reach) { }
+    private static final java.util.concurrent.atomic.AtomicReferenceArray<Last> LAST = new java.util.concurrent.atomic.AtomicReferenceArray<>(4);
 
     private final BaseTerrain terrain;
     private final long[] memo = new long[1 << (2 * SLOT_BITS)];
@@ -41,29 +41,31 @@ public final class SeaReach {
 
     /** The sea reach of a world (one per RandomState, sharing its drainage model's BaseTerrain instance). */
     public static SeaReach of(RandomState state, BaseTerrain terrain) {
-        Last l = last;
-        if (l != null && l.state == state) return l.reach;
+        int slot = System.identityHashCode(state) & 3;
+        Last l = LAST.getAcquire(slot);
+        if (l != null && l.state.get() == state) {
+            SeaReach r = l.reach.get();
+            if (r != null) return r;
+        }
         SeaReach reach;
         synchronized (WORLDS) {
             reach = WORLDS.computeIfAbsent(state, s -> BY_TERRAIN.computeIfAbsent(terrain, SeaReach::new));
         }
-        last = new Last(state, reach);
+        LAST.setRelease(slot, new Last(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(reach)));
         return reach;
     }
 
     /** Drops the last-world shortcut when a server stops. */
-    public static void clearLast() { last = null; }
+    public static void clearLast() { for (int i = 0; i < 4; i++) LAST.setRelease(i, null); }
 
 
     /** The cell centre lies on the ground grid (a multiple of 4): its height is that grid corner, one evaluation instead
      * of the four corners of an interpolation (code review 29.11 #4; the same value). */
     private boolean water(int ci, int cj) { return terrain.corner(ci * CELL + CELL / 2, cj * CELL + CELL / 2) < WATER; }
 
-    /** Whether the sea-level water at or next to the column (x, z) belongs to the sea; true (no change) without any.
-     * The column's own cell, else the nearest ring of cells round it that holds water (biomes and shores are finer than
-     * the grid): sea if any water cell of that ring is the sea's. The first water cell of the ring decided before (code
-     * review 29.11 #6): a pocket north or west of a sea beach took the beach off the sea. */
-    public boolean open(int x, int z) { return reach(x, z) != POCKET; }
+    /** Whether the sea-level water at or next to the column (x, z) belongs to the open sea (false for enclosed inland
+     * pockets and dry land far from any sea-level water, matching {@code CoastForms.OpenSea.open}). */
+    public boolean open(int x, int z) { return reach(x, z) == SEA; }
 
     /** Answers of reach and known: the sea-level water next to the column is the sea's, a pocket's, or there is none. */
     public static final int SEA = 1, POCKET = 0, NO_WATER = 2;

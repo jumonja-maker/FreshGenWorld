@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Identical observer; separate temporary worlds and unchanged production sources on each side.
 set -euo pipefail
+# These frozen comparisons splice 26.3 sources and need the original history.
+if ! grep -q '^minecraft_version=26\.3$' "$(dirname "$0")/../gradle.properties"; then
+  echo "Archived MC 26.3 comparison. Use its original checkout. For 26.4 see scripts/README.md." >&2
+  exit 2
+fi
 cd "$(dirname "$0")/.."
 root=$(pwd)
 mkdir -p build/reports/ecotone-fixed

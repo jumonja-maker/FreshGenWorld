@@ -26,7 +26,9 @@ import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 /** Ores by geology in the current world (user request 30.11, docs/underworld-ocean-1.0.md, section 2). The native coal,
  * iron, copper, gold and diamond placements of the world are switched off (GeologyOreMixin) and replaced here, once per
@@ -299,41 +301,59 @@ public record GeologyOres() implements Feature {
 
     // ---- native shapes and the switched-off placements ----------------------------------------------------------------
 
-    /** The native ore shapes of a registry. */
-    record Ores(RegistryAccess access, Feature coal, Feature iron, Feature ironSmall, Feature copper, Feature copperLarge, Feature gold,
+    /** The native ore shapes of a registry. Anchored by WeakHashMap<RegistryAccess, Ores> so minor GC never
+     * wipes the cache during active worldgen, while closed worlds are collected automatically. */
+    record Ores(Feature coal, Feature iron, Feature ironSmall, Feature copper, Feature copperLarge, Feature gold,
                 Feature emerald, PlacedFeature emeraldPlaced) {
-        /** The shapes of the last registry, held weakly: a closed world's registries are not kept alive by it until the
-         * next world loads (code review 01.12). */
-        private static volatile java.lang.ref.WeakReference<Ores> last = new java.lang.ref.WeakReference<>(null);
+        private static final Map<RegistryAccess, Ores> CACHE = new WeakHashMap<>();
+        private record Slot(java.lang.ref.WeakReference<RegistryAccess> access, java.lang.ref.WeakReference<Ores> ores) { }
+        private static volatile Slot last;
         static Ores of(RegistryAccess access) {
-            Ores o = last.get();
-            if (o != null && o.access == access) return o;
-            Registry<Feature> f = access.lookupOrThrow(Registries.FEATURE);
-            o = new Ores(access, get(f, "ore_coal"), get(f, "ore_iron"), get(f, "ore_iron_small"), get(f, "ore_copper_small"),
-                    get(f, "ore_copper_large"), get(f, "ore_gold"), get(f, "ore_emerald"),
-                    access.lookupOrThrow(Registries.PLACED_FEATURE).getOptional(Identifier.withDefaultNamespace("ore_emerald")).orElse(null));
-            last = new java.lang.ref.WeakReference<>(o);
+            Slot s = last;
+            if (s != null && s.access.get() == access) {
+                Ores o = s.ores.get();
+                if (o != null) return o;
+            }
+            Ores o;
+            synchronized (CACHE) {
+                o = CACHE.get(access);
+                if (o == null) {
+                    Registry<Feature> f = access.lookupOrThrow(Registries.FEATURE);
+                    o = new Ores(get(f, "ore_coal"), get(f, "ore_iron"), get(f, "ore_iron_small"), get(f, "ore_copper_small"),
+                            get(f, "ore_copper_large"), get(f, "ore_gold"), get(f, "ore_emerald"),
+                            access.lookupOrThrow(Registries.PLACED_FEATURE).getOptional(Identifier.withDefaultNamespace("ore_emerald")).orElse(null));
+                    CACHE.put(access, o);
+                }
+            }
+            last = new Slot(new java.lang.ref.WeakReference<>(access), new java.lang.ref.WeakReference<>(o));
             return o;
         }
         private static Feature get(Registry<Feature> f, String name) { return f.getOptional(Identifier.withDefaultNamespace(name)).orElse(null); }
     }
 
-    private record Replaced(RegistryAccess access, Set<PlacedFeature> set) { }
-    /** Held weakly, as Ores.last. */
-    private static volatile java.lang.ref.WeakReference<Replaced> replaced = new java.lang.ref.WeakReference<>(null);
+    private static final Map<RegistryAccess, Set<PlacedFeature>> REPLACED_CACHE = new WeakHashMap<>();
+    private record ReplacedSlot(java.lang.ref.WeakReference<RegistryAccess> access, java.lang.ref.WeakReference<Set<PlacedFeature>> set) { }
+    private static volatile ReplacedSlot replaced;
+    public static void clearLast() { Ores.last = null; replaced = null; }
 
     /** Whether a native placement is one this feature replaces and is being decorated into the current world. */
     public static boolean replacedHere(WorldGenLevel level, ChunkGenerator generator, PlacedFeature placed) {
         if (!(level instanceof WorldGenRegion) || !FreshWorld.is(generator)) return false;
         RegistryAccess access = level.registryAccess();
-        Replaced r = replaced.get();
-        if (r == null || r.access != access) {
-            Set<PlacedFeature> set = Collections.newSetFromMap(new IdentityHashMap<>());
-            Registry<PlacedFeature> reg = access.lookupOrThrow(Registries.PLACED_FEATURE);
-            for (String n : REPLACED) reg.getOptional(Identifier.withDefaultNamespace(n)).ifPresent(set::add);
-            r = new Replaced(access, set);
-            replaced = new java.lang.ref.WeakReference<>(r);
+        ReplacedSlot r = replaced;
+        Set<PlacedFeature> set = (r != null && r.access.get() == access) ? r.set.get() : null;
+        if (set == null) {
+            synchronized (REPLACED_CACHE) {
+                set = REPLACED_CACHE.get(access);
+                if (set == null) {
+                    set = Collections.newSetFromMap(new IdentityHashMap<>());
+                    Registry<PlacedFeature> reg = access.lookupOrThrow(Registries.PLACED_FEATURE);
+                    for (String n : REPLACED) reg.getOptional(Identifier.withDefaultNamespace(n)).ifPresent(set::add);
+                    REPLACED_CACHE.put(access, set);
+                }
+            }
+            replaced = new ReplacedSlot(new java.lang.ref.WeakReference<>(access), new java.lang.ref.WeakReference<>(set));
         }
-        return r.set.contains(placed);
+        return set.contains(placed);
     }
 }

@@ -33,7 +33,7 @@ public final class CoastBiomes {
     static final double FLAT_TOP = 70, FLAT_RELIEF = 4;
     static final int FLAT_STEP = 8;
     /** Highest ground (before the rivers) a beach biome keeps: beaches lie at the sea, a few blocks over it. */
-    static final double BEACH_TOP = 78;
+    public static final double BEACH_TOP = 78;
     /** A beach touches the water: sea-level water within BEACH_REACH blocks of the column (the ground before the rivers under
      * the sea). The native beach band lay 40-66 blocks inland behind a strip of tundra that met the sea itself (audit of
      * ef0fbd02, seed 2026120477 X1330 Z-3100: a beach 110 x 25 in the land); SeaReach only told "no water within 64-96". */

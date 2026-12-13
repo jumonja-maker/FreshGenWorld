@@ -26,6 +26,13 @@ final class ClientSnow implements SnowCover.Field {
     void put(SnowLinePayload p) { chunks.put(ChunkPos.pack(p.cx(), p.cz()), new float[]{p.t00(), p.t10(), p.t01(), p.t11()}); }
     void remove(ChunkPos pos) { chunks.remove(pos.pack()); }
 
+    static void clearAll() {
+        synchronized (LEVELS) {
+            for (ClientSnow s : LEVELS.values()) s.chunks.clear();
+            LEVELS.clear();
+        }
+    }
+
     @Override public double temperature(int x, int z) {
         float[] c = chunks.get(ChunkPos.pack(x >> 4, z >> 4));
         return c == null ? Double.NaN : SnowLine.bilinear(c[0], c[1], c[2], c[3], x, z);

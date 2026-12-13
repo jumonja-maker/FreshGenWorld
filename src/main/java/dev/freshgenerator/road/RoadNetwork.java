@@ -6,6 +6,7 @@ import dev.freshgenerator.core.road.Bridge;
 import dev.freshgenerator.core.road.RoadGraph;
 import dev.freshgenerator.core.road.RoadLine;
 import dev.freshgenerator.core.road.RoadRouter;
+import dev.freshgenerator.core.road.VillageRegion;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.QuartPos;
@@ -51,8 +52,13 @@ public final class RoadNetwork {
      * re-entrantly offer the same village plan back into plans.offer() on the same thread. */
     private static final ThreadLocal<Boolean> PLANNING = new ThreadLocal<>();
     public static boolean isPlanning() { return PLANNING.get() != null; }
+    private volatile boolean stopped;
     public static void clearOnStop() {
         lastNetwork = null;
+        synchronized (NETWORKS) {
+            for (RoadNetwork n : NETWORKS.values()) if (n != null && n != ABSENT) n.stopped = true;
+            NETWORKS.clear();
+        }
         AHEAD.getQueue().clear();
     }
 
@@ -85,7 +91,10 @@ public final class RoadNetwork {
     /** A plan known again after its computation failed RETRIES times (the "none" left by the failures may have been
      * evicted meanwhile) changes the decisions already taken on the pairs: they are taken again (audit 27bd45ad
      * CODE-R27-EDGE: after 8192 other plans the evicted "none" came back as a first entry, and the pair kept its answer). */
-    private final Memo<Cell, VillagePlan> plans = new Memo<>(1 << 13, "village plan", () -> this.edges.clear());
+    private final Memo<Cell, VillagePlan> plans = new Memo<>(1 << 13, "village plan", () -> {
+        this.edges.clear();
+        this.roads.clear();
+    });
     private final Memo<Edge, Boolean> edges = new Memo<>(1 << 16, "road pair");
     /** Roads, 2048 at most (code audit 01.12 M-8: about 25 KB each; a road is asked for by the chunks along it, which
      * are generated close together - a dropped one is planned again, the same). */
@@ -173,11 +182,17 @@ public final class RoadNetwork {
     /** The structure the native selection of ChunkGenerator.createStructures picks at a chunk by the biome check alone
      * (weighted choice, the next one when its biomes do not hold the chunk's middle at the ground of the drainage field),
      * or null. The terrain checks of the structure itself are left out: a road may keep off a start that does not come. */
+    private NoiseBiomeResolver structureBiomes(RandomState state) {
+        NoiseBiomeResolver raw = generator.getBiomeSource().createCachingResolver(state);
+        NoiseBiomeResolver layered = dev.freshgenerator.underground.CaveBiomes.structureResolver(raw, generator, generator.getBiomeSource(), state);
+        return layered != null ? layered : raw;
+    }
+
     private String selected(RandomState state, HydroField field, Holder<StructureSet> set, ChunkPos pos) {
         var list = set.value().structures();
         int x = pos.getMiddleBlockX(), z = pos.getMiddleBlockZ();
         int y = (int) Math.floor(field.model().terrain().at(x, z));
-        Holder<Biome> here = generator.getBiomeSource().createCachingResolver(state).getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock(y), QuartPos.fromBlock(z));
+        Holder<Biome> here = structureBiomes(state).getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock(y), QuartPos.fromBlock(z));
         List<StructureSet.StructureSelectionEntry> entries = new ArrayList<>(list);
         WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(0L));
         random.setLargeFeatureSeed(seed, pos.x(), pos.z());
@@ -263,10 +278,77 @@ public final class RoadNetwork {
         String id = structure.unwrapKey().map(k -> k.identifier().getPath()).orElse("village_plains");
         // A plan that replaces an absent one (its computation failed RETRIES times) changes the decisions already taken on the
         // pairs - the village may be an end of a pair or stand between two (audit 03.12, DEEP-ROAD-EDGE): they are taken again.
-        if (plans.offer(key, VillagePlan.of(start, id))) edges.clear();
+        if (plans.offer(key, VillagePlan.of(start, id))) {
+            edges.clear();
+            roads.clear();
+        }
     }
 
     private static long cell(int i, int j) { return ((long) i << 32) ^ (j & 0xffffffffL); }
+
+    // Only the base validity check is nested. It cannot ask for a rank, a final plan or a road.
+    // In particular a pair evaluated by two planner workers cannot wait for each other's final plans.
+    private static final ThreadLocal<Boolean> CHECKING = new ThreadLocal<>();
+    public static boolean checkingBase() { return CHECKING.get() != null; }
+    private final Memo<Cell, Boolean> viable = new Memo<>(8192, "village viability");
+    private final Memo<Cell, Integer> ranks = new Memo<>(16384, "village neighbourhood");
+    private final Memo<Cell, Integer> winners = new Memo<>(8192, "regional centre");
+
+    private List<RoadGraph.Site> around(RandomState state, HydroField field, RoadGraph.Site a, int radius) {
+        int cs = spacing * 16;
+        List<RoadGraph.Site> near = new ArrayList<>();
+        for (int i = Math.floorDiv((int)a.x()-radius,cs); i <= Math.floorDiv((int)a.x()+radius,cs); i++)
+            for (int j = Math.floorDiv((int)a.z()-radius,cs); j <= Math.floorDiv((int)a.z()+radius,cs); j++) {
+                RoadGraph.Site b = site(state,field,i,j);
+                if (b != null && b.cell() != a.cell() && a.distance(b) <= radius) near.add(b);
+            }
+        return near;
+    }
+
+    private int rank(RandomState state, HydroField field, RoadGraph.Site a) {
+        Integer r = ranks.get(new Cell(a.cell()), () -> VillageRegion.tier(a,around(state,field,a,VillageRegion.RADIUS)));
+        return r == null ? 0 : r;
+    }
+
+    // This inexpensive election may veto a promotion but can never create a settlement.
+    // A candidate must still prove that enough neighbours survive native placement and terrain checks.
+    int winner(RandomState state, HydroField field, RoadGraph.Site a) {
+        Integer result = winners.get(new Cell(a.cell()), () -> {
+            int t = rank(state,field,a);
+            if (t == 0) return 0;
+            int radius = t == VillageRegion.LARGE ? VillageRegion.LARGE_SPACING : VillageRegion.RADIUS;
+            for (RoadGraph.Site b : around(state,field,a,radius)) {
+                if (!VillageRegion.wins(seed,a,t,b,rank(state,field,b))) return 0;
+            }
+            return t;
+        });
+        return result == null ? 0 : result;
+    }
+
+    public int villageTier(RandomState state, HydroField field, ChunkPos pos) {
+        int i = Math.floorDiv(pos.x(),spacing), j = Math.floorDiv(pos.z(),spacing);
+        RoadGraph.Site a = site(state,field,i,j);
+        if (a == null || pos.getMinBlockX() != a.x() || pos.getMinBlockZ() != a.z()) return 0;
+        viable.offer(new Cell(a.cell()), Boolean.TRUE);
+        int t = winner(state,field,a);
+        if (t == 0) return 0;
+        List<RoadGraph.Site> confirmed = new ArrayList<>();
+        for (RoadGraph.Site b : around(state,field,a,VillageRegion.RADIUS)) {
+            if (!VillageRegion.close(a,b)) continue;
+            if (Boolean.TRUE.equals(viable.get(new Cell(b.cell()), () -> {
+                CHECKING.set(Boolean.TRUE);
+                try { return generatePlan(state,b) != null; }
+                finally { CHECKING.remove(); }
+            }))) confirmed.add(b);
+        }
+        return Math.min(t,VillageRegion.tier(a,confirmed));
+    }
+
+    // Only relax the random roll on a spoke. Blockers, bridge and gradient rules remain mandatory.
+    boolean considered(RandomState state, HydroField field, RoadGraph.Site a, RoadGraph.Site b) {
+        return RoadGraph.rolled(seed,a,b) || (VillageRegion.close(a,b)
+                && (winner(state,field,a) != 0 || winner(state,field,b) != 0));
+    }
 
     /** The roads that may cover a chunk. */
     public List<Road> roadsAt(RandomState state, HydroField field, int chunkX, int chunkZ) {
@@ -285,7 +367,7 @@ public final class RoadNetwork {
             if (sa.cell() > sb.cell()) { RoadGraph.Site t = sa; sa = sb; sb = t; }
             // The road is routed inside the same ellipse (foci at the sites): a chunk it touches always asks for it
             // (code audit 25.11 N-7: the corridor used the village centres, the chunk filter the sites).
-            if (sa.distance(sb) > RoadGraph.MAX_SPAN || !RoadGraph.covers(sa, sb, px, pz, 24) || !RoadGraph.rolled(seed, sa, sb)) continue;
+            if (sa.distance(sb) > RoadGraph.MAX_SPAN || !RoadGraph.covers(sa, sb, px, pz, 24) || !considered(state, field, sa, sb)) continue;
             pairs.add(new RoadGraph.Site[]{sa, sb});
             if (edges.map.containsKey(new Edge(sa.cell(), sb.cell()))) continue;
             needed.add(sa); needed.add(sb);
@@ -309,7 +391,7 @@ public final class RoadNetwork {
         for (RoadGraph.Site s : sites) if (!plans.map.containsKey(new Cell(s.cell()))) todo.add(s);
         if (todo.size() <= 1) return;
         List<CompletableFuture<?>> running = new ArrayList<>(todo.size());
-        for (RoadGraph.Site s : todo) running.add(CompletableFuture.runAsync(() -> plan(state, s), PLANNER));
+        for (RoadGraph.Site s : todo) running.add(CompletableFuture.runAsync(() -> { if (!stopped) plan(state, s); }, PLANNER));
         for (CompletableFuture<?> f : running) Memo.await(f);
     }
     /** Roads planned ahead (code audit 01.12 V-3: a new pair of villages - their plans, the route, the drainage tiles of
@@ -319,7 +401,9 @@ public final class RoadNetwork {
      * is computed once). Pure values: the same roads in any order. The queue is bounded: when it overflows, the oldest
      * chunks are planned by their decoration as before. */
     public void ahead(RandomState state, HydroField field, int chunkX, int chunkZ) {
+        if (stopped) return;
         AHEAD.execute(() -> {
+            if (stopped) return;
             try {
                 roadsAt(state, field, chunkX, chunkZ);
             } catch (RuntimeException | StackOverflowError e) {
@@ -335,12 +419,15 @@ public final class RoadNetwork {
                 return t;
             }, new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
     static { AHEAD.allowCoreThreadTimeOut(true); }
-    private static final java.util.concurrent.ExecutorService PLANNER = java.util.concurrent.Executors.newFixedThreadPool(
-            Math.max(1, Runtime.getRuntime().availableProcessors() - 2), runnable -> {
-                Thread t = new Thread(runnable, "FreshGenerator village planner");
+    /** Dedicated ForkJoinPool so {@link dev.freshgenerator.core.Waits#await} uses ForkJoinPool.managedBlock compensation
+     * without thread starvation when village plans wait on hydrology tiles. */
+    private static final java.util.concurrent.ForkJoinPool PLANNER = new java.util.concurrent.ForkJoinPool(
+            Math.max(1, Runtime.getRuntime().availableProcessors() - 2), pool -> {
+                var t = java.util.concurrent.ForkJoinPool.defaultForkJoinWorkerThreadFactory.newThread(pool);
+                t.setName("FreshGenerator village planner-" + t.getPoolIndex());
                 t.setDaemon(true);
                 return t;
-            });
+            }, null, true);
     /** The sites closer to both ends of a pair than the ends to each other: the villages that may take the road. */
     private List<RoadGraph.Site> blockers(RandomState state, HydroField field, RoadGraph.Site a, RoadGraph.Site b) {
         List<RoadGraph.Site> out = new ArrayList<>();
@@ -360,13 +447,18 @@ public final class RoadNetwork {
      * about ten blocks (code audit 25.11: the chunk's middle alone missed a real snowy village). */
     RoadGraph.Site site(RandomState state, HydroField field, int i, int j) {
         long key = cell(i, j);
-        return sites.get(new Cell(key), () -> {
+        // The same placement cell is probed from many neighbouring chunks. Avoid building
+        // a capturing supplier on a hit. A pending future must still use the managed wait.
+        Cell cell = new Cell(key);
+        var cached = sites.map.get(cell);
+        if (cached != null) return Memo.await(cached);
+        return sites.get(cell, () -> {
             ChunkPos pos = placement.getPotentialStructureChunk(seed, i * spacing, j * spacing);
             // The cell's chance of a village (the set's frequency, user request 25.11): an empty cell is no site.
             var structures = structureState.get();
             if (structures == null || !placement.isStructureChunk(structures, pos.x(), pos.z())) return null;
             int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
-            NoiseBiomeResolver biomes = generator.getBiomeSource().createCachingResolver(state);
+            NoiseBiomeResolver biomes = structureBiomes(state);
             for (int[] p : SITE_PROBES) {
                 int x = x0 + p[0], z = z0 + p[1];
                 double y = field.model().groundAt(x, z);
@@ -382,11 +474,13 @@ public final class RoadNetwork {
     /** Relative-neighbourhood test of a pair over the villages around it. A site that would take the road is checked
      * against the real village of its cell: about one site in eight is no village (a biome edge, a meeting point on the
      * water), and it must not keep two real neighbours apart (seed 31337: 8 of 18 drawn pairs lost). */
-    private boolean edge(RandomState state, HydroField field, RoadGraph.Site a, RoadGraph.Site b) {
+    boolean edge(RandomState state, HydroField field, RoadGraph.Site a, RoadGraph.Site b) {
         return Boolean.TRUE.equals(edges.get(new Edge(a.cell(), b.cell()), () -> {
             // Both ends must be real villages (code audit 26.11 KO-04: 5 of 9 drawn pairs had an empty site at one end -
             // two villages built for nothing each time). Their plans are prefetched with the blockers.
-            if (plan(state, a) == null || plan(state, b) == null) return false;
+            VillagePlan pa = plan(state, a), pb = plan(state, b);
+            if (pa == null || pb == null) return false;
+            if (!RoadGraph.rolled(seed,a,b) && (!VillageRegion.close(a,b) || (pa.tier() == 0 && pb.tier() == 0))) return false;
             for (RoadGraph.Site s : blockers(state, field, a, b)) if (plan(state, s) != null) return false;
             return true;
         }));
@@ -394,59 +488,61 @@ public final class RoadNetwork {
 
     /** The real village of a cell (the native structure selection with Structure.generate), or null. */
     VillagePlan plan(RandomState state, RoadGraph.Site s) {
-        return plans.get(new Cell(s.cell()), () -> {
-            int i = (int) (s.cell() >> 32), j = (int) s.cell();
-            ChunkPos pos = placement.getPotentialStructureChunk(seed, i * spacing, j * spacing);
-            var list = villages.value().structures();
-            var climate = state.createClimateSampler(SamplerContext.builder().enableCaches().build());
-            List<StructureSet.StructureSelectionEntry> entries = new ArrayList<>(list);
-            WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(0L));
-            random.setLargeFeatureSeed(seed, pos.x(), pos.z());
-            int total = 0;
-            for (var e : entries) total += e.weight();
-            while (!entries.isEmpty()) {
-                StructureSet.StructureSelectionEntry chosen;
-                int index = 0;
-                if (list.size() == 1) chosen = entries.get(0);
-                else {
-                    int pick = random.nextInt(total);
-                    for (var e : entries) { pick -= e.weight(); if (pick < 0) break; index++; }
-                    chosen = entries.get(index);
-                }
-                var structure = chosen.structure();
-                HolderSet<Biome> biomes = structure.value().biomes();
-                StructureStart start;
-                boolean alreadyPlanning = PLANNING.get() != null;
-                if (!alreadyPlanning) PLANNING.set(Boolean.TRUE);
-                try {
-                    start = structure.value().generate(structure, dimension, registries, generator, generator.getBiomeSource(), climate,
-                            state, templates, seed, pos, height, biomes::contains);
-                } finally {
-                    if (!alreadyPlanning) PLANNING.remove();
-                }
-                if (start != null && !start.getPieces().isEmpty()) {
-                    synchronized (pendingOrder) {
-                        if (pending.put(pos.pack(), new Object[]{structure.value(), start}) == null) pendingOrder.add(pos.pack());
-                        while (pending.size() > PENDING_LIMIT) {
-                            Long old = pendingOrder.poll();
-                            if (old == null) break;
-                            pending.remove(old);
-                        }
-                    }
-                    return VillagePlan.of(start, structure.unwrapKey().map(k -> k.identifier().getPath()).orElse("village_plains"));
-                }
-                if (list.size() == 1) break;
-                entries.remove(index);
-                total -= chosen.weight();
+        return plans.get(new Cell(s.cell()), () -> generatePlan(state, s));
+    }
+
+    private VillagePlan generatePlan(RandomState state, RoadGraph.Site s) {
+        int i = (int) (s.cell() >> 32), j = (int) s.cell();
+        ChunkPos pos = placement.getPotentialStructureChunk(seed, i * spacing, j * spacing);
+        var list = villages.value().structures();
+        var climate = state.createClimateSampler(SamplerContext.builder().enableCaches().build());
+        List<StructureSet.StructureSelectionEntry> entries = new ArrayList<>(list);
+        WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(0L));
+        random.setLargeFeatureSeed(seed, pos.x(), pos.z());
+        int total = 0;
+        for (var e : entries) total += e.weight();
+        while (!entries.isEmpty()) {
+            StructureSet.StructureSelectionEntry chosen;
+            int index = 0;
+            if (list.size() == 1) chosen = entries.get(0);
+            else {
+                int pick = random.nextInt(total);
+                for (var e : entries) { pick -= e.weight(); if (pick < 0) break; index++; }
+                chosen = entries.get(index);
             }
-            return null;
-        });
+            var structure = chosen.structure();
+            HolderSet<Biome> biomes = structure.value().biomes();
+            StructureStart start;
+            boolean alreadyPlanning = PLANNING.get() != null;
+            if (!alreadyPlanning) PLANNING.set(Boolean.TRUE);
+            try {
+                start = structure.value().generate(structure, dimension, registries, generator, generator.getBiomeSource(), climate,
+                        state, templates, seed, pos, height, biomes::contains);
+            } finally {
+                if (!alreadyPlanning) PLANNING.remove();
+            }
+            if (start != null && !start.getPieces().isEmpty()) {
+                if (!checkingBase()) synchronized (pendingOrder) {
+                    if (pending.put(pos.pack(), new Object[]{structure.value(), start}) == null) pendingOrder.add(pos.pack());
+                    while (pending.size() > PENDING_LIMIT) {
+                        Long old = pendingOrder.poll();
+                        if (old == null) break;
+                        pending.remove(old);
+                    }
+                }
+                return VillagePlan.of(start, structure.unwrapKey().map(k -> k.identifier().getPath()).orElse("village_plains"));
+            }
+            if (list.size() == 1) break;
+            entries.remove(index);
+            total -= chosen.weight();
+        }
+        return null;
     }
 
     /** Blocks a road keeps off the pieces of a third village near its corridor (and off the inside of its area). */
     static final int OTHER_VILLAGE = 8;
 
-    private Road road(RandomState state, HydroField field, RoadGraph.Site a, RoadGraph.Site b) {
+    Road road(RandomState state, HydroField field, RoadGraph.Site a, RoadGraph.Site b) {
         return roads.get(new Edge(a.cell(), b.cell()), () -> {
             VillagePlan pa = plan(state, a), pb = plan(state, b);
             if (pa == null || pb == null || pa.exits().isEmpty() || pb.exits().isEmpty()) return null;
@@ -463,7 +559,7 @@ public final class RoadNetwork {
             for (int j = Math.floorDiv((int) Math.floor(minZ), cs) - 1; j <= Math.floorDiv((int) Math.ceil(maxZ), cs) + 1; j++)
                 for (int i = Math.floorDiv((int) Math.floor(minX), cs) - 1; i <= Math.floorDiv((int) Math.ceil(maxX), cs) + 1; i++) {
                     RoadGraph.Site s = site(state, field, i, j);
-                    if (s != null && s.cell() != a.cell() && s.cell() != b.cell() && RoadGraph.covers(a, b, s.x(), s.z(), 72)) corridor.add(s);
+                    if (s != null && s.cell() != a.cell() && s.cell() != b.cell() && RoadGraph.covers(a, b, s.x(), s.z(), 148)) corridor.add(s);
                 }
             prefetch(state, corridor);
             for (RoadGraph.Site s : corridor) { VillagePlan o = plan(state, s); if (o != null) others.add(o); }
@@ -483,7 +579,7 @@ public final class RoadNetwork {
             long id = dev.freshgenerator.core.road.RoadHash.of(seed, a.cell(), b.cell());
             RoadLine line = router.plan(id, seed, pa.exits(), pb.exits(), a.x(), a.z(), b.x(), b.z(), RoadGraph.corridor(a, b));
             if (line == null) { unbuilt(pa, pb, router.outcome); return null; }
-            NoiseBiomeResolver biomes = generator.getBiomeSource().createCachingResolver(state);
+            NoiseBiomeResolver biomes = structureBiomes(state);
             RoadPainter.Materials[] materials = new RoadPainter.Materials[line.bridges.size()];
             HydroField.Column column = new HydroField.Column();
             for (int k = 0; k < materials.length; k++) {

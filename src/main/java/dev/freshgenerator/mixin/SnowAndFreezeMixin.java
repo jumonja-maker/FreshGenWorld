@@ -44,5 +44,6 @@ abstract class SnowAndFreezeMixin {
     private void freshgenerator$icefalls(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos origin,
                                          CallbackInfoReturnable<Boolean> cir) {
         HydroIce.freezeCurtains(level, generator, origin);
+        dev.freshgenerator.climate.SnowCover.modulateCanopySnow(level, generator, origin);
     }
 }

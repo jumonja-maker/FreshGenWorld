@@ -1,18 +1,24 @@
-"""Protect the 0.9.1 audit-repair update against the published 0.9.0 release JAR.
+"""Check the current Minecraft 26.4 package against the published 0.9.0 release JAR.
 
 Package and emitted-graph contract only; native measurements are separate
 (FreshGenerator-Workspace/caves-0.9.0-2026-11-18, labels v091-*).
 """
 import argparse
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = '0.9.8-beta.1'
+VERSION = '0.9.9.5-beta'
 CANDIDATE = ROOT / f'build/libs/FreshGenerator-Fabric-26.4-{VERSION}.jar'
 BASELINE = ROOT.parent / 'FreshGenerator-Workspace/release-0.9.1/baseline-0.9.0-alpha.1.jar'
+DIST_BASELINE = ROOT / 'dist/FreshGenerator-Fabric-26.3-0.9.0-alpha.1.jar'
+BASELINE_MANIFEST = ROOT / 'scripts/fixtures/baseline-0.9.0-manifest.json'
+BASELINE_MANIFEST_SHA = '2bb6ef6de68cdae4d99e6c1847baba940383595c9f88fca17f0cf195112cea71'
+BASELINE_ENV = 'FRESHGENERATOR_BASELINE'
 BASELINE_SHA = 'ac9423cca905034f83af66564168b52ec428a65f1ece8c0984709fc184e6981c'
 P = 'freshgenerator:highlands_v2/'
 DATA = 'data/freshgenerator/worldgen/density_function/highlands_v2/'
@@ -46,7 +52,7 @@ CHANGED = frozenset({'data/freshgenerator/worldgen/noise/highlands_v2/karst/doli
                      CLASS + 'core/LandscapeMaterials.class', CLASS + 'mixin/CaveCarverMixin.class', CLASS + 'surface/EcotonePolicy.class',
                      CLASS + 'surface/EcotoneSurfaceRule$1.class', CLASS + 'surface/EcotoneSurfaceRule$2.class',
                      CLASS + 'surface/EcotoneSurfaceRule.class', CLASS + 'village/VillageTerrainModel.class', CLASS + 'core/ForestEcotone.class',
-                     CLASS + 'core/ForestEcotone$Pool.class', CLASS + 'core/ForestEcotone$Share.class', 'fabric.mod.json', MANIFEST})
+                     CLASS + 'core/ForestEcotone$Pool.class', CLASS + 'core/ForestEcotone$Share.class', 'fabric.mod.json'})
 
 
 # 0.10 water on land (docs/hydrology-1.0.md): drainage network terrain, river slice and trench removal.
@@ -71,8 +77,11 @@ HYDRO_PACKAGES = (CLASS + 'core/hydro/', CLASS + 'hydrology/')
 ROAD_PACKAGES = (CLASS + 'road/', CLASS + 'core/road/')
 ROAD_ADDED = frozenset({'data/freshgenerator/worldgen/structure_set/' + n + '.json' for n in ('villages', 'pillager_outposts')}
                        | {'data/freshgenerator/worldgen/' + r + '/village_roads.json' for r in ('feature', 'placed_feature')}
+                       | {CLASS + 'village/' + n + '.class' for n in ('VillageExpansion','VillageExpansion$Limits',
+                           'VillageDetails','VillageDetails$Tagged','VillageResidents','VillageDistrict','VillageHousing','VillageFixtures')}
+                       | {CLASS + 'mixin/' + n + '.class' for n in ('VillageJigsawDepthMixin','VillageJigsawPlotMixin','VillageDetailsMixin','VillageOakMixin','VillageOccupancyMixin')}
                        # code audits 25.11: no native lava lake on a road
-                       | {CLASS + 'mixin/RoadLakeMixin.class'}
+                       | {CLASS + 'mixin/RoadLakeMixin.class', CLASS + 'mixin/RoadLanternMixin.class'}
                        # audit 28.11 places: retaining walls of hillside village plots (VillageTerrainPlan.wall)
                        | {CLASS + 'mixin/VillageWallMixin.class'}
                        # user request 28.11: taller ice spikes in the current world
@@ -161,7 +170,7 @@ LAND_BIOME_ADDED = frozenset({'data/minecraft/tags/worldgen/biome/' + t + '.json
                                  'MaterialRuleContextExtAccessor', 'BiomeConditionMixin', 'NotConditionMixin',
                                  'ConditionRuleMixin', 'SequenceRuleMixin', 'OreVeinRuleMixin', 'CaveVoidsReleaseMixin',
                                  'GradientNoiseAccessor', 'NoiseStackLayerAccessor', 'NoiseStackPerlinMixin',
-                                 'NoiseBasedAquiferMixin', 'RangeChoiceSamplerAccessor', 'RangeChoiceConstSamplerAccessor',
+                                 'NoiseBasedAquiferMixin', 'FreshMixinPlugin', 'DhChunkHashMixin', 'RangeChoiceSamplerAccessor', 'RangeChoiceConstSamplerAccessor',
                                  'RoundSamplerAccessor', 'RoundIntSamplerAccessor', 'ShiftBSamplerAccessor',
                                  'GradientClampedAccessor')})
 LAND_BIOME_CHANGED = frozenset({'assets/freshgenerator/lang/' + l + '.json' for l in ('en_us', 'ru_ru')}
@@ -228,14 +237,130 @@ def require(condition, message):
         raise AssertionError(message)
 
 
-def validate(candidate=CANDIDATE, baseline=BASELINE):
-    baseline, candidate = Path(baseline), Path(candidate)
-    require(hashlib.sha256(baseline.read_bytes()).hexdigest() == BASELINE_SHA, 'Wrong 0.9.0 baseline JAR')
-    with ZipFile(baseline) as z:
-        old = {n: hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if not n.endswith('/')}
-        old_meta = json.loads(z.read('fabric.mod.json'))
-        old_coast = json.loads(z.read(DATA + 'landscape/coast_height.json'))
-        old_depth = json.loads(z.read(DATA + 'ecotone/biome_depth.json'))
+# The project only adds wood, surface roots, and the soil beneath a living tree.
+TREE_PACKAGES = tuple(CLASS + prefix for prefix in ('tree/', 'core/tree/', 'client/tree/', 'core/ForestStandModel'))
+TREE_NATIVE_WOOD = ('oak', 'dark_oak', 'birch', 'poplar', 'spruce', 'jungle', 'acacia',
+                    'cherry', 'mangrove', 'pale_oak')
+TREE_FAMILIES = TREE_NATIVE_WOOD + ('azalea',)
+TREE_WOOD_IDS = {name for f in TREE_FAMILIES for name in (f + '_branch', 'stripped_' + f + '_branch', f + '_root')}
+TREE_BLOCKS = TREE_WOOD_IDS | {'rooty_soil'}
+TREE_TAG_ROOT = 'data/minecraft/tags/block/'
+TREE_TAGS = {TREE_TAG_ROOT + t + '.json' for t in ('logs', 'logs_that_burn', 'mineable/axe', 'mineable/shovel',
+              *(f + '_logs' for f in TREE_NATIVE_WOOD))}
+TREE_ASSET_PREFIXES = ('assets/freshgenerator/blockstates/', 'assets/freshgenerator/models/block/tree/')
+TREE_SKINS = ('template', *TREE_NATIVE_WOOD, *('stripped_' + f for f in TREE_NATIVE_WOOD))
+TREE_ROOT_SKINS = ('template', *(f for f in TREE_NATIVE_WOOD if f != 'mangrove'))
+TREE_ASSETS = {TREE_ASSET_PREFIXES[0] + b + '.json' for b in TREE_BLOCKS} | {
+    TREE_ASSET_PREFIXES[1] + f'{skin}_{piece}_r{r}.json'
+    for skin in TREE_SKINS for piece, radii in (('core', range(1, 9)), ('sleeve', range(1, 8)), ('cut', range(3, 9)))
+    for r in radii} | {
+    TREE_ASSET_PREFIXES[1] + f'{skin}_{piece}_r{r}.json'
+    for skin in TREE_ROOT_SKINS for piece in ('root_core', 'root_sleeve')
+    for r in range(1, 7)}
+TREE_ADDED = TREE_TAGS | TREE_ASSETS | {CLASS + "mixin/" + name + ".class" for name in (
+    "LivingSaplingMixin", "LivingAzaleaMixin", "LivingFallenTreeMixin", "LivingWorldTreeMixin",
+    "DeadwoodReplacementMixin", "ProtoDeadwoodReplacementMixin", "LivingTreeFireMixin", "LivingTreeLightningMixin", "LivingTreeDestructionMixin")}
+TREE_CHANGED = {CLASS + 'FreshGenerator.class', 'assets/freshgenerator/lang/en_us.json', 'assets/freshgenerator/lang/ru_ru.json'}
+
+
+def validate_tree_resources(names, decode):
+    """Check the registered family's files and every emitted model reference against the archive itself."""
+    def walk(obj):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                yield k, v
+                yield from walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                yield from walk(v)
+
+    for n in TREE_ASSETS:
+        asset = decode(n)
+        for k, v in walk(asset):
+            if k in ('parent', 'model') and isinstance(v, str) and v.startswith('freshgenerator:'):
+                target = 'assets/freshgenerator/models/' + v.split(':', 1)[1] + '.json'
+                require(target in names, f'Unknown model {v} in {n}')
+            if k == 'textures':
+                require(all(isinstance(t, str) and (t.startswith('#') or t.startswith('minecraft:block/')) for t in v.values()),
+                        f'Non-native tree texture in {n}')
+        if n.startswith(TREE_ASSET_PREFIXES[0]) and not n.endswith('rooty_soil.json'):
+            require(isinstance(asset.get('multipart'), list) and len(asset['multipart']) >= 6, f'Incomplete tree geometry in {n}')
+    # Expand additive tags. Vanilla still supplies its own entries at resource reload.
+    tag_values = {}
+    for n in TREE_TAGS:
+        tag = decode(n)
+        require(tag.get('replace', False) is False and isinstance(tag.get('values'), list), f'Tree tag must extend vanilla: {n}')
+        tag_values[n[len(TREE_TAG_ROOT):-5]] = tag['values']
+
+    def members(tag, active=()):
+        require(tag not in active, f'Cyclic tree tag {tag}')
+        result = set()
+        for entry in tag_values.get(tag, []):
+            key = entry if isinstance(entry, str) else entry['id']
+            if key.startswith('#minecraft:'):
+                result |= members(key.split(':',1)[1], active+(tag,))
+            else:
+                result.add(key)
+        return result
+
+    for tag in ('logs', 'logs_that_burn', 'mineable/axe'):
+        require({'freshgenerator:'+b for b in TREE_WOOD_IDS} <= members(tag), f'Wood missing from {tag}')
+    require('freshgenerator:rooty_soil' in members('mineable/shovel'), 'Root soil is not shovel mineable')
+    for f in TREE_FAMILIES:
+        name = 'oak' if f == 'azalea' else f
+        require({'freshgenerator:'+f+'_branch', 'freshgenerator:stripped_'+f+'_branch'} <= members(name+'_logs'),
+                f'Missing native family tag for {f}')
+    for lang in ('ru_ru', 'en_us'):
+        tr = decode(f'assets/freshgenerator/lang/{lang}.json')
+        prefix = 'data/freshgenerator/worldgen/biome/'
+        missing = sorted(key for n in names if n.startswith(prefix) and n.endswith('.json')
+                         for key in ['biome.freshgenerator.' + n[len(prefix):-5].replace('/', '.')]
+                         if not isinstance(tr.get(key), str) or not tr[key].strip())
+        require(not missing, f'Missing biome names for {lang}: {missing}')
+        require(all(tr.get('block.freshgenerator.'+b) for b in TREE_BLOCKS), f'Missing tree names for {lang}')
+
+
+def baseline_bytes(baseline=None):
+    """Verify the exact bytes that will be opened. A bad override must never silently fall back."""
+    if baseline is None:
+        baseline = os.environ.get(BASELINE_ENV)
+    paths = (Path(baseline),) if baseline is not None else (DIST_BASELINE, BASELINE)
+    for path in paths:
+        if path.is_file():
+            data = path.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            require(digest == BASELINE_SHA,
+                    f'Wrong 0.9.0 baseline JAR at {path}. Expected SHA-256 {BASELINE_SHA}, got {digest}.')
+            return data
+    searched = ', '.join(map(str, paths))
+    raise FileNotFoundError(f'Missing 0.9.0-alpha.1 baseline JAR. Checked {searched}. '
+                            f'Pass --baseline PATH or set {BASELINE_ENV} to a file with SHA-256 {BASELINE_SHA}.')
+
+
+def baseline_contract(baseline=None):
+    """The pinned manifest is only for clean checkouts. A supplied or discovered JAR must pass SHA validation."""
+    if baseline is not None or BASELINE_ENV in os.environ or DIST_BASELINE.exists() or BASELINE.exists():
+        with ZipFile(io.BytesIO(baseline_bytes(baseline))) as z:
+            return dict(source_sha256=BASELINE_SHA,
+                        entries={n: hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if not n.endswith('/')},
+                        metadata=json.loads(z.read('fabric.mod.json')),
+                        coast=json.loads(z.read(DATA + 'landscape/coast_height.json')),
+                        depth=json.loads(z.read(DATA + 'ecotone/biome_depth.json')))
+    data = BASELINE_MANIFEST.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == BASELINE_MANIFEST_SHA, 'Damaged baseline manifest')
+    contract = json.loads(data)
+    require(contract['source_sha256'] == BASELINE_SHA, 'Baseline manifest refers to another release')
+    return contract
+
+
+def validate(candidate=CANDIDATE, baseline=None):
+    candidate = Path(candidate)
+    contract = baseline_contract(baseline)
+    old, old_meta = contract['entries'], contract['metadata']
+    old = {k: v for k, v in old.items() if k != MANIFEST}
+    old_coast, old_depth = contract['coast'], contract['depth']
+    if not candidate.is_file():
+        raise FileNotFoundError(f'Missing candidate JAR at {candidate}. Build the mod or pass --candidate PATH.')
     with ZipFile(candidate) as z:
         names = [n for n in z.namelist() if not n.endswith('/')]
         require(len(names) == len(set(names)), 'Duplicate ZIP entries')
@@ -253,10 +378,14 @@ def validate(candidate=CANDIDATE, baseline=BASELINE):
         require(any(n.endswith('underground/GeologyOres.class') for n in underground), 'Underground layers missing')
         require(any(n.endswith('landform/LandformDensity.class') for n in world) and any(n.endswith('karst/speleo/network.json') for n in world),
                 'World 1.0 layers missing')
-        expected_added = expected_added | UNDERGROUND_ADDED | LAND_BIOME_ADDED | MC264_ADDED
+        tree_classes = {n for n in added if n.startswith(TREE_PACKAGES) and n.endswith('.class')}
+        require(all(CLASS + n + '.class' in tree_classes for n in ('tree/TreeBlocks', 'tree/DynamicBranchBlock',
+                'tree/DynamicSurfaceRootBlock', 'tree/DynamicRootySoilBlock', 'core/tree/TreeGrowthSolver',
+                'tree/DynamicTreeWorldgen', 'tree/DynamicDeadwood', 'client/tree/TreeColors')), 'Living tree runtime incomplete')
+        expected_added = expected_added | UNDERGROUND_ADDED | LAND_BIOME_ADDED | MC264_ADDED | TREE_ADDED | tree_classes
         require(added - hydro_classes - world - underground == expected_added, f'Unreviewed additions: {sorted((added - hydro_classes - world - underground) ^ expected_added)}')
         changed = {n for n in set(old) & set(new) if old[n] != new[n]}
-        expected_changed = CHANGED | HYDRO_CHANGED | CLIMATE_CHANGED | WORLD_CHANGED | LAND_BIOME_CHANGED | MC264_CHANGED
+        expected_changed = CHANGED | HYDRO_CHANGED | CLIMATE_CHANGED | WORLD_CHANGED | LAND_BIOME_CHANGED | MC264_CHANGED | TREE_CHANGED
         require(changed == expected_changed, f'Unreviewed or missing changes: {sorted(changed ^ expected_changed)}')
         decode = lambda n: json.loads(z.read(n))
         for entry in ('IceLavaCraters', 'IceCraterDecor', 'IceDecor', 'IceSprings', 'UnderLayers$IceBand'):
@@ -344,9 +473,12 @@ def validate(candidate=CANDIDATE, baseline=BASELINE):
         # MC 26.4 requires Fabric API 0.169+.
         old_meta['depends'] = dict(old_meta['depends'], **{'minecraft': '26.4', 'fabric-api': '>=0.169.0'})
         require(meta == old_meta, 'Unexpected mod metadata changes')
-        manifest = decode(MANIFEST); data = {n: h for n, h in new.items() if n.startswith('data/')}
+        require(MANIFEST not in new, 'Build-only manifest inside game JAR')
+        manifest = json.loads((ROOT / 'build/generated/worldgen' / MANIFEST).read_text(encoding='utf8'))
+        data = {n: h for n, h in new.items() if n.startswith('data/')}
         require(manifest['generated_sha256'] == data and manifest['generated_entries'] == len(data), 'Manifest inventory differs')
         require(manifest['default_world_preset'] == 'minecraft:normal', 'Default world selection changed')
+        validate_tree_resources(set(names), decode)
         return dict(version=VERSION, sha256=hashlib.sha256(candidate.read_bytes()).hexdigest(), generated_resources=len(data),
                     added=sorted(expected_added), hydrology_classes=sorted(hydro_classes), changed=sorted(expected_changed),
                     scope='Package and emitted graph contract; native measurements are separate')
@@ -354,8 +486,15 @@ def validate(candidate=CANDIDATE, baseline=BASELINE):
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--candidate', type=Path, default=CANDIDATE); p.add_argument('--baseline', type=Path, default=BASELINE)
+    p.add_argument('--candidate', type=Path, default=CANDIDATE, help=f'Built mod (default {CANDIDATE.name})')
+    p.add_argument('--baseline', type=Path, help=f'Published 0.9.0-alpha.1 JAR. Defaults to {BASELINE_ENV}, '
+                   f'then dist/{DIST_BASELINE.name}, then the sibling FreshGenerator-Workspace baseline, then the pinned manifest. '
+                   f'Required SHA-256 {BASELINE_SHA}.')
     p.add_argument('--output', type=Path)
-    a = p.parse_args(); r = validate(a.candidate, a.baseline)
+    a = p.parse_args()
+    try:
+        r = validate(a.candidate, a.baseline)
+    except (OSError, AssertionError) as exc:
+        p.error(str(exc))
     if a.output: a.output.parent.mkdir(parents=True, exist_ok=True); a.output.write_text(json.dumps(r, indent=2) + '\n')
     print(json.dumps(r, indent=2))

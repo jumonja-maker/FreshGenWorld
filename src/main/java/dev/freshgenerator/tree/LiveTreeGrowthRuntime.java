@@ -1,0 +1,203 @@
+package dev.freshgenerator.tree;
+
+import dev.freshgenerator.core.GradientNoise;
+import dev.freshgenerator.core.tree.TreeGrowthSolver;
+import dev.freshgenerator.core.tree.TreeSiteForces;
+import dev.freshgenerator.core.tree.TreeSpecies;
+import dev.freshgenerator.core.tree.TreeVitalityModel.Stage;
+import dev.freshgenerator.core.tree.TreeVoxelGraph;
+import dev.freshgenerator.underground.FreshWorld;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import java.util.Set;
+
+/** Root soil is the sole clock. Both cohort decoration and later growth replay the same
+ * seeded physiological pulses, buffered without writing intermediate shapes to the world. */
+public final class LiveTreeGrowthRuntime {
+    private LiveTreeGrowthRuntime() { }
+
+    /** Outcome of real-time shade evaluation on a growing tree's random tick. */
+    public enum ShadeResponse { GROW_NORMAL, GROW_SLOW, STALL, WITHER }
+
+    /** Pure light-stress decision for live sapling growth: bonemeal always works; open sky grows normally;
+     * filtered canopy shade slows growth; pitch-dark shade stalls established trees and cleanly withers tiny
+     * unlit wild saplings without touching player structures or torch-lit indoor gardens. */
+    public static ShadeResponse evaluateShade(int apexSkyLight, int blockLight, int age, int minBranchLight,
+                                              int ownNodes, boolean bonemeal, boolean nearArtificial) {
+        if (bonemeal) return ShadeResponse.GROW_NORMAL;
+        if (apexSkyLight >= Math.max(9, minBranchLight)) return ShadeResponse.GROW_NORMAL;
+        if (apexSkyLight >= 5) return ShadeResponse.GROW_SLOW;
+        if (age <= 4 && ownNodes <= 8 && blockLight < 7 && !nearArtificial) return ShadeResponse.WITHER;
+        return ShadeResponse.STALL;
+    }
+
+    public static long individualSeed(long worldSeed,BlockPos origin,TreeSpecies species) {
+        return GradientNoise.mix(worldSeed ^ GradientNoise.mix(origin.asLong()) ^ (species.ordinal()+1L)*0x9e3779b97f4a7c15L);
+    }
+    /** Floor, so a nonrepresentable decoration age never skips its next pulse. */
+    public static int stageAt(int pulses) {
+        if(pulses<=0)return 0;
+        int s=1;
+        while(s<15 && TreeGrowthSolver.pulsesForStage(s+1)<=pulses)s++;
+        return s;
+    }
+    public static boolean plant(ServerLevel level,BlockPos origin,TreeSpecies species,boolean giant) {
+        if(level.dimension()!=Level.OVERWORLD || !FreshWorld.is(level.getChunkSource().getGenerator()) || !level.hasChunkAt(origin))return false;
+        if(!level.isInsideBuildHeight(origin) || !level.getWorldBorder().isWithinBounds(origin))return false;
+        BlockPos soil=origin.below();
+        if(DynamicRootySoilBlock.Substrate.from(level.getBlockState(soil))==null)return false;
+        TreeSiteForces site=TreeSiteSampler.sample(level,origin,species,giant);
+        if(site==null)return false;
+        var buffer=new LocalTreeBuffer(level,origin,species,site,level.getWorldBorder()::isWithinBounds,giant,Set.of(),Set.of());
+        if(buffer.light(0,0,0)<species.minBranchLight())return false;
+        var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);
+        TreeVoxelGraph g=solver.growToStage(1);
+        if(!buffer.stage(g,1,false) || !buffer.flush())return false;
+        if(giant)PlantedCohorts.add(level,soil);
+        return true;
+    }
+
+    /** Keep the old one-in-three pace at normal moisture. Dry soil slows a juvenile but
+     * never permanently locks it at its current stage. A wet bank is most valuable to
+     * water-demanding families, whereas acacia and pine tolerate a dry site better. */
+    static double growthChance(TreeSpecies species, double supply) {
+        double response = switch (species) {
+            case ACACIA, PINE -> .20;
+            case MANGROVE, POPLAR, JUNGLE -> .36;
+            default -> .29;
+        };
+        return 1.0 / 3.0 + response * (Math.clamp(supply, 0, 1) - .55);
+    }
+
+    public static boolean pulse(ServerLevel level,BlockPos soil,boolean bonemeal) {
+        if(level.dimension()!=Level.OVERWORLD || !FreshWorld.is(level.getChunkSource().getGenerator()) || !level.hasChunkAt(soil))return false;
+        BlockState stock=level.getBlockState(soil);
+        if(!(stock.getBlock() instanceof DynamicRootySoilBlock) || TreeVitality.get(level,soil).stage()==Stage.SNAG)return false;
+        int age=stock.getValue(DynamicRootySoilBlock.STAGE);
+        // A mature crown now grows locally. Replaying the juvenile solver would undo its pruning.
+        if(age==15)return false;
+        BlockPos origin=soil.above(); TreeSpecies species=DynamicRootySoilBlock.species(stock);
+        if(!bonemeal) {
+            double roll=level.getRandom().nextDouble();
+            if(roll>=growthChance(species,1))return false;
+            if(roll>=growthChance(species,0)) {
+                var water=RootWater.sample(level,soil,species);
+                if(roll>=growthChance(species,water.complete()?water.supply():.55))return false;
+            }
+        }
+        Set<BlockPos> own=TreeFeller.ownedWood(level,soil);
+        if(own.isEmpty())return false;
+        boolean giant=PlantedCohorts.contains(level,soil);
+        Set<BlockPos> leaves=TreeFeller.ownedLeaves(level,own);
+        if(!bonemeal) {
+            int apexSky=TreeSiteSampler.crownApexSkyLight(level,origin,own,leaves);
+            int blockLight=level.getBrightness(LightLayer.BLOCK,origin);
+            boolean protectedShade=apexSky<5 && age<=4 && own.size()<=8 && blockLight<7
+                    && (nearArtificial(level,soil,4) || PlayerBuildGuard.isShadedByArtificial(level,origin));
+            var shade=evaluateShade(apexSky,blockLight,age,species.minBranchLight(),own.size(),false,protectedShade);
+            if(shade==ShadeResponse.STALL)return false;
+            if(shade==ShadeResponse.GROW_SLOW && level.getRandom().nextInt(3)!=0)return false;
+            if(shade==ShadeResponse.WITHER) {
+                if(level.getRandom().nextInt(4)==0)witherCleanly(level,soil,stock,own,leaves);
+                return false;
+            }
+        }
+        TreeSiteForces site=TreeSiteSampler.sample(level,origin,species,giant,own,leaves);
+        if(site==null)return false;
+        var buffer=new LocalTreeBuffer(level,origin,species,site,level.getWorldBorder()::isWithinBounds,giant,own,leaves);
+        var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);
+        if(age>0)buffer.remember(solver.growToStage(age));
+        int next=age+1;
+        TreeVoxelGraph g=solver.growToStage(next);
+        boolean ok=buffer.stage(g,next,false) && buffer.flush();
+        if(ok && next==12 && !PlayerBuildGuard.nearBuild(level,soil,own)) {
+            UndergroundRootSolver.grow(level,level.getChunkSource().getGenerator(),origin,species,site,g,
+                    individualSeed(level.getSeed(),origin,species),p -> allowsDecoration(level,p));
+        }
+        if(ok && next==15 && !PlayerBuildGuard.nearBuild(level,soil,own)) {
+            TreeCrownDecor.decorate(level,origin,species,site,g,
+                    individualSeed(level.getSeed(),origin,species),p -> allowsDecoration(level,p));
+        }
+        if(ok && next>=6)TreeDynamicsScheduler.growth(level,soil);
+        return ok;
+    }
+
+    private static boolean allowsDecoration(ServerLevel level,BlockPos p) {
+        if(!level.hasChunkAt(p) || !level.getWorldBorder().isWithinBounds(p))return false;
+        var state=level.getBlockState(p);
+        return !PlayerBuildGuard.isArtificial(state)
+                && (!(state.getBlock() instanceof DynamicBranchBlock b) || !b.stripped());
+    }
+
+    /** Cleanly removes a suppressed wild sapling that withered in pitch-dark canopy shade (zero floating leaves). */
+    private static void witherCleanly(ServerLevel level,BlockPos soil,BlockState stock,Set<BlockPos> own,Set<BlockPos> leaves) {
+        for(BlockPos lp:leaves) {
+            if(level.hasChunkAt(lp) && level.getBlockState(lp).is(BlockTags.LEAVES))level.removeBlock(lp,false);
+        }
+        for(BlockPos wp:own) {
+            if(level.hasChunkAt(wp) && level.getBlockState(wp).getBlock() instanceof DynamicBranchBlock)level.removeBlock(wp,false);
+        }
+        level.setBlock(soil,DynamicRootySoilBlock.restore(stock),Block.UPDATE_ALL);
+        PlantedCohorts.remove(level,soil);
+        TreeVitality.remove(level,soil);
+    }
+
+    /** Rare gap recruitment is independent of the player's unrestricted sapling placement. */
+    public static boolean trySelfSeed(ServerLevel level,BlockPos soil,TreeSpecies species,RandomSource random) {
+        if(level.dimension()!=Level.OVERWORLD || !FreshWorld.is(level.getChunkSource().getGenerator())
+                || !level.hasChunkAt(soil) || TreeVitality.get(level,soil).stage()!=Stage.HEALTHY)return false;
+        var stock=level.getBlockState(soil);
+        if(!(stock.getBlock() instanceof DynamicRootySoilBlock) || DynamicRootySoilBlock.species(stock)!=species
+                || stock.getValue(DynamicRootySoilBlock.STAGE)!=15)return false;
+        var base=level.getBlockState(soil.above());
+        if(!(base.getBlock() instanceof DynamicBranchBlock trunk) || trunk instanceof DynamicSurfaceRootBlock
+                || trunk.family()!=WoodFamily.of(species))return false;
+        var crown=CrownMemory.get(level,soil);
+        if(crown.visits()>0 && crown.reserve()<30)return false;
+        return TreeRecruitment.disperse(level,soil,species,random);
+    }
+
+    static boolean nearArtificial(ServerLevel level,BlockPos center,int r) {
+        return PlayerBuildGuard.nearArtificial(level,center,r);
+    }
+
+    static boolean isArtificialOrPath(BlockState s) {
+        return PlayerBuildGuard.isArtificial(s);
+    }
+
+    /** Returns the graph actually submitted after all chunks, substrate and blockers pass
+     * preflight. A rejected candidate leaves the entire area unchanged. */
+    public static TreeVoxelGraph place(WorldGenLevel level,BlockPos origin,TreeSpecies species,TreeSiteForces site,
+                                       int targetPulses,LocalTreeBuffer.Protection protection) {
+        return place(level,origin,species,site,targetPulses,protection,false);
+    }
+
+    /** Worldgen placement with optional mature stage lock for special worldgen-only forms (giant cohorts
+     * and understory bushes) so later random ticks preserve their full crown without replaying as normal saplings. */
+    public static TreeVoxelGraph place(WorldGenLevel level,BlockPos origin,TreeSpecies species,TreeSiteForces site,
+                                       int targetPulses,LocalTreeBuffer.Protection protection,boolean lockMature) {
+        if(targetPulses<1 || targetPulses>TreeGrowthSolver.MAX_AGE || level.getLevel().dimension()!=Level.OVERWORLD
+                || !FreshWorld.is(level.getLevel().getChunkSource().getGenerator()) || !level.hasChunkAt(origin) || !level.ensureCanWrite(origin)
+                || DynamicRootySoilBlock.Substrate.from(level.getBlockState(origin.below()))==null)return null;
+        var buffer=new LocalTreeBuffer(level,origin,species,site,protection,false,Set.of(),Set.of());
+        var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);
+        TreeVoxelGraph graph=solver.growTo(targetPulses);
+        if(graph.size()==0 || graph.leafCount()==0)return null;
+        if(targetPulses>=10 && site.heightLimit(species)>=7) {
+            int maxWoodY=0;
+            for(int i=0;i<graph.size();i++) {
+                if(graph.kind(i)!=TreeVoxelGraph.Kind.ROOT)maxWoodY=Math.max(maxWoodY,graph.y(i));
+            }
+            if(maxWoodY<3)return null;
+        }
+        int stage=lockMature ? 15 : stageAt(targetPulses);
+        return buffer.stage(graph,stage,false) && buffer.flush() ? graph : null;
+    }
+}

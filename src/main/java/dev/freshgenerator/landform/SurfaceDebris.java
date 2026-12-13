@@ -98,21 +98,28 @@ public record SurfaceDebris() implements Feature {
 
     /** The work of one chunk. */
     private record ClimateSamplers(DensitySampler zoneT, DensitySampler moisture) { }
-    private record LastClimate(RandomState state, ClimateSamplers samplers) { }
+    private record LastClimate(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<ClimateSamplers> samplers) { }
     private record SeededNoise(long seed, GradientNoise noise) { }
     private static final java.util.Map<RandomState, ClimateSamplers> CLIMATE = new java.util.WeakHashMap<>();
-    private static volatile LastClimate lastClimate;
+    private static final java.util.concurrent.atomic.AtomicReferenceArray<LastClimate> LAST_CLIMATE = new java.util.concurrent.atomic.AtomicReferenceArray<>(4);
     private static volatile SeededNoise lastPatches;
     private static final int[] SHELTER_RINGS = {48, 96};
     private static final double[] ARCH_OFFSETS = {-1, -0.5, 0.5, 1};
-    private static final int[] PROBE_DX = {8, 0, 15, 0, 15}, PROBE_DZ = {8, 0, 0, 15, 15};
+    private static final int[] PROBE_DX = {8, 0, 15, 0, 15, 8, 8, 0, 15}, PROBE_DZ = {8, 0, 0, 15, 15, 0, 15, 8, 8};
 
     private static ClimateSamplers climateOf(RandomState state, NoiseGeneratorSettings settings) {
-        LastClimate lc = lastClimate;
-        if (lc != null && lc.state == state) return lc.samplers;
+        int slot = System.identityHashCode(state) & 3;
+        LastClimate lc = LAST_CLIMATE.getAcquire(slot);
+        if (lc != null && lc.state.get() == state) {
+            ClimateSamplers cached = lc.samplers.get();
+            if (cached != null) return cached;
+        }
         synchronized (CLIMATE) {
             ClimateSamplers cached = CLIMATE.get(state);
-            if (cached != null) { lastClimate = new LastClimate(state, cached); return cached; }
+            if (cached != null) {
+                LAST_CLIMATE.setRelease(slot, new LastClimate(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(cached)));
+                return cached;
+            }
         }
         var t = dev.freshgenerator.cave.DebugFields.find(settings, IslandBiomes.ZONE_TEMPERATURE);
         var m = dev.freshgenerator.cave.DebugFields.find(settings, IslandBiomes.REGIONAL_MOISTURE);
@@ -121,7 +128,7 @@ public record SurfaceDebris() implements Feature {
             ClimateSamplers prev = CLIMATE.putIfAbsent(state, built);
             if (prev != null) built = prev;
         }
-        lastClimate = new LastClimate(state, built);
+        LAST_CLIMATE.setRelease(slot, new LastClimate(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(built)));
         return built;
     }
 
@@ -135,7 +142,10 @@ public record SurfaceDebris() implements Feature {
     }
 
     /** Drops cached sampler references when a server stops. */
-    public static void clearLast() { lastClimate = null; }
+    public static void clearLast() {
+        for (int i = 0; i < 4; i++) LAST_CLIMATE.setRelease(i, null);
+        lastPatches = null;
+    }
 
     static final class Context {
         final WorldGenLevel level;
@@ -187,17 +197,9 @@ public record SurfaceDebris() implements Feature {
         int groundAt(int x, int z) { return ground[(z - z0) * 16 + (x - x0)]; }
         double unit(long a, long b) { return GradientNoise.unit(seed ^ 0x6465_6272_6973L, a, b); }
 
-        /** The top block of the ground in an own column, under plants and snow; MIN_VALUE under water or without ground. */
+        /** The top block of the ground in an own column, under plants, trees and snow; MIN_VALUE under water or without ground. */
         int findGround(int x, int z) {
-            int top = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
-            for (int y = top, n = 0; n < 8 && y > level.getMinY(); y--, n++) {
-                BlockState s = level.getBlockState(at.set(x, y, z));
-                if (!s.getFluidState().isEmpty()) return Integer.MIN_VALUE;
-                if (s.isAir() || s.is(Blocks.SNOW) || s.canBeReplaced() || s.is(net.minecraft.tags.BlockTags.LEAVES)
-                        || s.is(net.minecraft.tags.BlockTags.LOGS)) continue;
-                return natural(s) ? y : Integer.MIN_VALUE;
-            }
-            return Integer.MIN_VALUE;
+            return SurfaceDebris.findGround(level, at, x, z);
         }
         static boolean natural(BlockState s) {
             return s.is(Blocks.GRASS_BLOCK) || s.is(Blocks.DIRT) || s.is(Blocks.COARSE_DIRT) || s.is(Blocks.PODZOL) || s.is(Blocks.ROOTED_DIRT)
@@ -547,17 +549,10 @@ public record SurfaceDebris() implements Feature {
                 }
             return any;
         }
-        /** The ground of an own desert column: the top block of sand, sandstone or soil under plants and cacti (findGround
-         * takes no sand - the debris of the other systems keeps off the dunes); MIN_VALUE under water. */
+        /** The ground of an own desert column: the top block of sand, sandstone or soil under plants, trees and cacti;
+         * MIN_VALUE under water. */
         int sandGround(int x, int z) {
-            int top = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
-            for (int y = top, n = 0; n < 8 && y > level.getMinY(); y--, n++) {
-                BlockState s = level.getBlockState(at.set(x, y, z));
-                if (!s.getFluidState().isEmpty()) return Integer.MIN_VALUE;
-                if (s.isAir() || s.canBeReplaced() || s.is(Blocks.CACTUS) || s.is(Blocks.CACTUS_FLOWER)) continue;
-                return s.is(Blocks.SAND) || s.is(Blocks.SANDSTONE) || s.is(Blocks.RED_SAND) || natural(s) ? y : Integer.MIN_VALUE;
-            }
-            return Integer.MIN_VALUE;
+            return SurfaceDebris.sandGround(level, at, x, z);
         }
         /** Removes a cactus (and its flower) standing on the ground at y: it would pop off the grass or stand in the pond. */
         void clearCactus(int x, int y, int z) {
@@ -612,12 +607,13 @@ public record SurfaceDebris() implements Feature {
                 for (int k = 0; k < h; k++) if (get(c[0], c[1] + k, c[2]).isAir()) set(c[0], c[1] + k, c[2], Blocks.SUGAR_CANE.defaultBlockState());
             }
             if (!trees.isEmpty() && noise != null) {
-                var acacia = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.FEATURE)
-                        .get(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.FEATURE,
-                                net.minecraft.resources.Identifier.parse("minecraft:acacia")));
-                if (acacia.isPresent()) for (int[] t : trees) {
+                for (int[] t : trees) {
                     if (!get(t[0], t[1] - 1, t[2]).is(Blocks.GRASS_BLOCK)) continue;
-                    acacia.get().value().place(level, noise, RandomSource.create(GradientNoise.mix(o.key + t[0] * 31L + t[2])), new BlockPos(t[0], t[1], t[2]));
+                    var base=new BlockPos(t[0],t[1],t[2]);
+                    double roll=unit(o.key + t[0]*31L,t[2]);
+                    var species=roll<.33 ? dev.freshgenerator.core.tree.TreeSpecies.JUNGLE : dev.freshgenerator.core.tree.TreeSpecies.ACACIA;
+                    if(roll<.09) dev.freshgenerator.tree.DynamicTreeWorldgen.placeSpecies(level,base,species,true,4);
+                    else dev.freshgenerator.tree.DynamicTreeWorldgen.placeSpecies(level,base,species,true);
                 }
             }
             return any;
@@ -1122,6 +1118,8 @@ public record SurfaceDebris() implements Feature {
                     // Not where the water would freeze over (the freezing of the top layer runs after this step): the
                     // climate's biome of the pool (pure; the cold zones now have springs too).
                     if (freezes((int) Math.round(px), lvl, (int) Math.round(pz))) { ok = false; break; }
+                    // Deterministic road clearance at the pool's own coordinates so every chunk agrees and cascades never flood roads.
+                    if (poolTouchesRoad(px, pz, r + RIM + 1.5)) { ok = false; break; }
                     cascade.add(new Pool(px, pz, r, lvl, j == 0));
                     double step = r + 1.2 + 1.4 * unit(key, 200 + i * 16 + j);
                     // A little sideways each step: terraces fan out like a real travertine cascade.
@@ -1131,6 +1129,30 @@ public record SurfaceDebris() implements Feature {
                 if (ok) out.add(cascade);
             }
             return out;
+        }
+
+        /** Deterministic road-clearance check at a pool's own world coordinates (identical from every chunk). */
+        boolean poolTouchesRoad(double px, double pz, double pad) {
+            if (noise == null || !level.getLevel().structureManager().shouldGenerateStructures()) return false;
+            dev.freshgenerator.road.RoadNetwork network = dev.freshgenerator.road.RoadNetwork.of(level.getLevel(), noise, random);
+            if (network == null) return false;
+            int minCx = ((int) Math.floor(px - pad)) >> 4, maxCx = ((int) Math.ceil(px + pad)) >> 4;
+            int minCz = ((int) Math.floor(pz - pad)) >> 4, maxCz = ((int) Math.ceil(pz + pad)) >> 4;
+            try {
+                for (int cz = minCz; cz <= maxCz; cz++) for (int cx = minCx; cx <= maxCx; cx++) {
+                    for (dev.freshgenerator.road.RoadNetwork.Road r : network.roadsAt(random, field, cx, cz)) {
+                        var line = r.line();
+                        if (!line.touches((int) Math.floor(px - pad), (int) Math.floor(pz - pad),
+                                (int) Math.ceil(px + pad), (int) Math.ceil(pz + pad))) continue;
+                        for (int k = 0; k < line.length(); k++) {
+                            if (Math.hypot(px - line.x[k], pz - line.z[k]) <= pad + line.half[k]) return true;
+                        }
+                    }
+                }
+            } catch (RuntimeException e) {
+                dev.freshgenerator.core.Diagnostics.warnOnce("cascade-roads", "FreshGenerator: roads unavailable to thermal cascade (" + e + ")");
+            }
+            return false;
         }
 
         /** Whether still water freezes at the block: the snow line of the world (SnowCover), the native rule of the raw
@@ -1154,7 +1176,9 @@ public record SurfaceDebris() implements Feature {
         boolean cascade(List<Pool> pools) {
             boolean any = false;
             double minX = Double.MAX_VALUE, maxX = -Double.MAX_VALUE, minZ = Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
-            for (Pool p : pools) { minX = Math.min(minX, p.x - p.r - 3); maxX = Math.max(maxX, p.x + p.r + 3); minZ = Math.min(minZ, p.z - p.r - 3); maxZ = Math.max(maxZ, p.z + p.r + 3); }
+            boolean coldSpring = !pools.isEmpty() && zoneTemperature((int) Math.round(pools.get(0).x), (int) Math.round(pools.get(0).z)) < 0.15;
+            double pad = coldSpring ? 5.5 : 3.0;
+            for (Pool p : pools) { minX = Math.min(minX, p.x - p.r - pad); maxX = Math.max(maxX, p.x + p.r + pad); minZ = Math.min(minZ, p.z - p.r - pad); maxZ = Math.max(maxZ, p.z + p.r + pad); }
             if (maxX < x0 || minX > x0 + 15 || maxZ < z0 || minZ > z0 + 15) return false;
             BlockState travertine = Blocks.CALCITE.defaultBlockState(), water = Blocks.WATER.defaultBlockState();
             for (int x = Math.max(x0, (int) Math.floor(minX)); x <= Math.min(x0 + 15, (int) Math.ceil(maxX)); x++)
@@ -1188,6 +1212,21 @@ public record SurfaceDebris() implements Feature {
                             BlockState crust = out < 1.3 && m < 0.45 ? Blocks.DYED_TERRACOTTA.pick(net.minecraft.world.item.DyeColor.ORANGE).defaultBlockState()
                                     : out < 2.3 && m < 0.55 ? Blocks.DYED_TERRACOTTA.pick(net.minecraft.world.item.DyeColor.YELLOW).defaultBlockState() : travertine;
                             clearAbove(x, g, z); set(x, g, z, crust); any = true;
+                        } else if (coldSpring && out >= 1.8 && out < 4.8 && clearance(x, z) >= 1) {
+                            // Module E3: geothermal warmth around cold-zone hot springs melts frost into a subtle mossy/fern ring.
+                            BlockState top = get(x, g, z);
+                            if ((soil(top) || top.is(Blocks.STONE) || top.is(Blocks.TUFF)) && unit(x * 19L + 7, z * 23L + 3) < 0.55 - (out - 1.8) * 0.12) {
+                                clearAbove(x, g, z);
+                                boolean moss = unit(x * 5L + 11, z * 7L + 13) < 0.62;
+                                set(x, g, z, (moss ? Blocks.MOSS_BLOCK : Blocks.GRASS_BLOCK).defaultBlockState());
+                                if (get(x, g + 1, z).isAir()) {
+                                    double fp = unit(x * 29L + 1, z * 31L + 5);
+                                    BlockState cover = fp < 0.55 ? Blocks.MOSS_CARPET.defaultBlockState()
+                                            : fp < 0.85 ? Blocks.FERN.defaultBlockState() : null;
+                                    if (cover != null && cover.canSurvive(level, at.set(x, g + 1, z))) set(x, g + 1, z, cover);
+                                }
+                                any = true;
+                            }
                         }
                         continue;
                     }
@@ -1213,5 +1252,39 @@ public record SurfaceDebris() implements Feature {
                 }
             return any;
         }
+    }
+
+    /** The top block of the ground under plants, trees and snow (ignores overhanging canopies up to 80 blocks). */
+    static int findGround(WorldGenLevel level, BlockPos.MutableBlockPos at, int x, int z) {
+        int top = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
+        int minY = Math.max(level.getMinY(), top - 80);
+        for (int y = top; y >= minY; y--) {
+            BlockState s = level.getBlockState(at.set(x, y, z));
+            if (!s.getFluidState().isEmpty()) return Integer.MIN_VALUE;
+            if (s.isAir() || s.is(Blocks.SNOW) || s.canBeReplaced()
+                    || s.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock
+                    || s.getBlock() instanceof dev.freshgenerator.tree.DynamicBranchBlock
+                    || s.is(net.minecraft.tags.BlockTags.LEAVES)
+                    || s.is(net.minecraft.tags.BlockTags.LOGS)) continue;
+            return Context.natural(s) ? y : Integer.MIN_VALUE;
+        }
+        return Integer.MIN_VALUE;
+    }
+
+    /** The ground of a desert column under plants, trees and cacti (ignores overhanging canopies up to 80 blocks). */
+    static int sandGround(WorldGenLevel level, BlockPos.MutableBlockPos at, int x, int z) {
+        int top = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
+        int minY = Math.max(level.getMinY(), top - 80);
+        for (int y = top; y >= minY; y--) {
+            BlockState s = level.getBlockState(at.set(x, y, z));
+            if (!s.getFluidState().isEmpty()) return Integer.MIN_VALUE;
+            if (s.isAir() || s.canBeReplaced() || s.is(Blocks.CACTUS) || s.is(Blocks.CACTUS_FLOWER)
+                    || s.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock
+                    || s.getBlock() instanceof dev.freshgenerator.tree.DynamicBranchBlock
+                    || s.is(net.minecraft.tags.BlockTags.LEAVES)
+                    || s.is(net.minecraft.tags.BlockTags.LOGS)) continue;
+            return s.is(Blocks.SAND) || s.is(Blocks.SANDSTONE) || s.is(Blocks.RED_SAND) || Context.natural(s) ? y : Integer.MIN_VALUE;
+        }
+        return Integer.MIN_VALUE;
     }
 }

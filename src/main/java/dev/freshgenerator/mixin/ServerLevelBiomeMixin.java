@@ -15,6 +15,8 @@ import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.RandomState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /** Current world only: the level's fallback biome resolver for unloaded chunks is a caching one (WorldBiomes: one spare
  * instance is reused by the next lookup; explorer maps no longer stall the server thread), in-game freezing keeps a lake
@@ -56,5 +58,11 @@ abstract class ServerLevelBiomeMixin {
         ServerLevel level = (ServerLevel) (Object) this;
         return dev.freshgenerator.climate.SnowCover.precipitation(dev.freshgenerator.climate.SnowCover.of(level), level,
                 biome, pos, original.call(biome, pos, seaLevel));
+    }
+
+    /** Natural winter snowfall throughfall beneath open deciduous tree crowns (blocked by spruce boughs and roofs). */
+    @Inject(method = "tickPrecipitation", at = @At("RETURN"), require = 1)
+    private void freshgenerator$canopyThroughfall(BlockPos pos, CallbackInfo ci) {
+        dev.freshgenerator.climate.SnowCover.tickCanopyThroughfall((ServerLevel) (Object) this, pos);
     }
 }

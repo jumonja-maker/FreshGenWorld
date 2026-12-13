@@ -100,7 +100,7 @@ public final class WorldSmoke implements ModInitializer {
         BlockPos.MutableBlockPos pos=new BlockPos.MutableBlockPos();
         for(int[] pair:chunks) {
             var chunk=level.getChunk(pair[0],pair[1]);
-            for(int x=0;x<16;x++)for(int z=0;z<16;z++)for(int y=-64;y<320;y++) {
+            for(int x=0;x<16;x++)for(int z=0;z<16;z++)for(int y=level.getMinY();y<=level.getMaxY();y++) {
                 pos.set(pair[0]*16+x,y,pair[1]*16+z);var block=chunk.getBlockState(pos);
                 terrainDigest.update(encoded.computeIfAbsent(block,b->(b.toString()+"\n").getBytes(StandardCharsets.UTF_8)));
                 if(block.isAir())air++;else if(block.is(Blocks.WATER))water++;else solid++;
@@ -164,7 +164,7 @@ public final class WorldSmoke implements ModInitializer {
                 String bid = c.getBiome(wx, Math.max(level.getMinY(), topY), wz).unwrapKey().map(k -> k.identifier().toString()).orElse("?");
                 spawnBiomes.merge(bid, 1, Integer::sum);
             }
-            for (int lx = 0; lx < 16; lx++) for (int lz = 0; lz < 16; lz++) for (int y = -64; y < 256; y += 4) {
+            for (int lx = 0; lx < 16; lx++) for (int lz = 0; lz < 16; lz++) for (int y = level.getMinY(); y <= level.getMaxY(); y += 4) {
                 mp.set((scx + dx) * 16 + lx, y, (scz + dz) * 16 + lz);
                 BlockState bs = c.getBlockState(mp);
                 if (bs.isAir()) air++; else if (bs.is(Blocks.WATER)) water++; else solid++;

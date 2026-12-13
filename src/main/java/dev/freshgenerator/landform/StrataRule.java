@@ -55,6 +55,7 @@ public record StrataRule(DensityFunction terrain, DensityFunction temperature, O
         lastStrata = new LastStrata(seed, s);
         return s;
     }
+    public static void clearLast() { lastStrata = null; MODELS.clear(); }
 
     @Override public MapCodec<StrataRule> codec() { return CODEC; }
 

@@ -56,6 +56,8 @@ processResources {
 java { sourceCompatibility = JavaVersion.VERSION_25; targetCompatibility = JavaVersion.VERSION_25; withSourcesJar() }
 tasks.withType(JavaCompile).configureEach { options.release = 25; options.encoding = 'UTF-8' }
 jar {
+    // Keep the generated checksum index available to the validator only.
+    exclude 'freshgenerator-worldgen-manifest.json'
     from sourceSets.core.output
     // MIT requires the licence text in every copy (code audit 24.11 K-7); mod-specific names avoid clashes.
     from('LICENSE') { rename { 'LICENSE_freshgenerator' } }
@@ -89,15 +91,19 @@ loom {
         freshgenerator_audit { sourceSet sourceSets.audit }
     }
 }
-if (System.getenv('FRESHGENERATOR_SMOKE') == 'true') {
+def smokeMode = System.getenv('FRESHGENERATOR_SMOKE') == 'true'
+def auditMode = System.getenv('FRESHGENERATOR_AUDIT') == 'true'
+if (smokeMode && auditMode) throw new GradleException('FRESHGENERATOR_SMOKE and FRESHGENERATOR_AUDIT are mutually exclusive')
+if (smokeMode) {
     loom.runs.named('server') {
         source = sourceSets.smoke
+        if (System.getenv('FG_SMOKE_RUN_DIR')) runDir System.getenv('FG_SMOKE_RUN_DIR')
         vmArg '-Xmx3G'
         vmArg '-Dfreshgenerator.integration=true'
     }
     tasks.matching { it.name == 'runServer' }.configureEach { dependsOn smokeClasses }
 }
-if (System.getenv('FRESHGENERATOR_AUDIT') == 'true') {
+if (auditMode) {
     loom.runs.named('server') {
         source = sourceSets.audit
         if (System.getenv('FG_AUDIT_RUN_DIR')) runDir System.getenv('FG_AUDIT_RUN_DIR')

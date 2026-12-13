@@ -1,7 +1,8 @@
 """Release requires exact pre-feature caves, measured remaining entrances, bounded FULL drift and structures."""
 import gzip,hashlib,json,os,pathlib,shutil,zipfile
 import xml.etree.ElementTree as E
-P=pathlib.Path;version='0.3.1-alpha.1';sha=os.environ['GITHUB_SHA']
+from release_identity import release_sha
+P=pathlib.Path;version='0.3.1-alpha.1';sha=release_sha()
 jar=P(f'build/libs/FreshGenerator-Fabric-26.3-{version}.jar');sources=jar.with_name(jar.stem+'-sources.jar')
 root='data/freshgenerator/worldgen/';weight=root+'density_function/highlands_v2/coherent/cave_weight.json';settings=root+'noise_settings/highlands_v2.json'
 allowed={weight,settings};changed=[];unchanged=classes=0

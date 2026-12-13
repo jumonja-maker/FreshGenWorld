@@ -142,19 +142,16 @@ final class CaveDressing {
             double cluster = smooth(-0.15, 0.3, CaveDecor.noise(seed, 51, x + 0.6 * y, z - 0.6 * y, 18));
             if (u < at.dripBase * cluster && !ctx.nearArtificial(x, y, z)) { speleothems(ctx, seed, x, y, z, up); return; }
         }
-        // 2. Roots of the plants above; strands of cave vines under warm humid forest.
-        if (roof && at.rooted && !lit && depth >= 2 && depth <= VINE_DEPTH && (up.is(BlockTags.BASE_STONE_OVERWORLD) || up.is(BlockTags.DIRT))
+        // 2. Strands of cave vines under warm humid cover.
+        // Underground tree roots (rooted_dirt + 3D <family>_root + hanging_roots) are grown strictly top-down
+        // by UndergroundRootSolver from actual living surface trees during VEGETAL_DECORATION (zero treeless roots).
+        if (roof && at.rooted && at.warmHumid && !lit && depth >= 2 && depth <= VINE_DEPTH
+                && (up.is(BlockTags.BASE_STONE_OVERWORLD) || up.is(BlockTags.DIRT))
                 && CaveDecor.noise(seed, 55, x, z, 7) > -0.05 && !ctx.nearArtificial(x, y, z)) {
-            // Fewer the deeper the roof lies under the soil.
             double fade = 1 - (double) depth / (VINE_DEPTH + 4);
-            if (at.warmHumid && u < (at.tropical ? 0.3 : 0.12) * fade) {
-                ctx.set(x, y + 1, z, Blocks.ROOTED_DIRT.defaultBlockState());
+            if (u < (at.tropical ? 0.3 : 0.12) * fade) {
+                ctx.set(x, y + 1, z, Blocks.MOSS_BLOCK.defaultBlockState());
                 caveVine(ctx, seed, x, y, z);
-                return;
-            }
-            if (depth <= ROOT_DEPTH && u < 0.4 * fade) {
-                ctx.set(x, y + 1, z, Blocks.ROOTED_DIRT.defaultBlockState());
-                ctx.set(x, y, z, Blocks.HANGING_ROOTS.defaultBlockState());
                 return;
             }
         }

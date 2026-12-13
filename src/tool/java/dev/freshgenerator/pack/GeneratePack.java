@@ -22,6 +22,12 @@ public final class GeneratePack {
             Files.write(path, bytes);
             generatedHashes.put(file.getKey(), HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
         }
+        // Client models are deterministic build products. The pack manifest covers data/ only.
+        for (var asset : TreeAssetGenerator.compile().entrySet()) {
+            Path path = destination.resolve(asset.getKey());
+            Files.createDirectories(path.getParent());
+            Files.writeString(path, ResourceJson.encode(asset.getValue()), StandardCharsets.UTF_8);
+        }
         JsonObject manifest = new JsonObject();
         manifest.addProperty("minecraft", "26.4");
         manifest.addProperty("format", 2);

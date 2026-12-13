@@ -1,7 +1,8 @@
 """Require attributable empirical data, unchanged geography, active native forest hook and real paired worlds."""
 import gzip,hashlib,json,os,pathlib,shutil,zipfile
 import xml.etree.ElementTree as E
-P=pathlib.Path;version='0.3.0-alpha.1';sha=os.environ['GITHUB_SHA']
+from release_identity import release_sha
+P=pathlib.Path;version='0.3.0-alpha.1';sha=release_sha()
 jar=P(f'build/libs/FreshGenerator-Fabric-26.3-{version}.jar');src=jar.with_name(jar.stem+'-sources.jar')
 old=P('dist/FreshGenerator-Fabric-26.3-0.2.4-alpha.1.jar');data=0;classes=0
 with zipfile.ZipFile(jar) as z,zipfile.ZipFile(old) as a:

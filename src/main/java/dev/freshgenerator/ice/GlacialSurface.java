@@ -16,6 +16,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
 import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 import net.minecraft.world.level.levelgen.material.MaterialSystem;
+import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap;
 import java.util.*;
 
 /** One surface-generation pass, before native features/structures. Writes only
@@ -42,7 +43,7 @@ public final class GlacialSurface {
             dev.freshgenerator.core.Diagnostics.broken("glacier-field","FreshGenerator: world settings lack the field '"+dev.freshgenerator.core.CaveAccessModel.HEIGHT_LABEL+"'; glaciers are off");
             return;
         }
-        var environment=new Environment(state,system,biomes,settings,heightField);
+        var environment=new Environment(state,system,biomes,settings,heightField,chunk.getPos());
         // No glacier on the hot ground of an active volcano (its summit crater and fresh flows): the ice filled the
         // lava pit of seed 31337 X-2701 Z-7563 above its crust (blue ice, packed ice and snow up to 17 blocks).
         var landforms=dev.freshgenerator.landform.LandformDensity.world(state,settings);
@@ -113,16 +114,19 @@ public final class GlacialSurface {
         private final SamplerContext context=SamplerContext.builder().enableCaches().build();
         private Climate.Sampler climate;
         private final BiomeResolver biomes;
-        // Primitive maps with a mixed hash: a HashMap<Long,Double> keyed by (x << 32) ^ z hashes to x ^ z, its bins
-        // turned into trees, and its lookups were an eighth of the glacier pass (bench 29.11). Same values.
-        private final it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap heights=new it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap();
-        private it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap broadHeights;
-        {heights.defaultReturnValue(Double.NaN);}
+        // The surface pass always queries all 256 columns. Store those directly and
+        // allocate a hash table only for the mountain halo or off-grid audit queries.
+        private final net.minecraft.world.level.ChunkPos home;
+        private final double[] local;
+        private Long2DoubleOpenHashMap heights, broadHeights;
         public Environment(RandomState state,MaterialSystem system,BiomeResolver biomes,NoiseGeneratorSettings settings){
-            this(state,system,biomes,settings,dev.freshgenerator.cave.DebugFields.require(settings,dev.freshgenerator.core.CaveAccessModel.HEIGHT_LABEL));
+            this(state,system,biomes,settings,dev.freshgenerator.cave.DebugFields.require(settings,dev.freshgenerator.core.CaveAccessModel.HEIGHT_LABEL),null);
         }
         Environment(RandomState state,MaterialSystem system,BiomeResolver biomes,NoiseGeneratorSettings settings,
-                    net.minecraft.world.level.levelgen.densityfunction.DensityFunction heightField){
+                    net.minecraft.world.level.levelgen.densityfunction.DensityFunction heightField,net.minecraft.world.level.ChunkPos home){
+            this.home=home;
+            local=home==null?null:new double[256];
+            if(local!=null)Arrays.fill(local,Double.NaN);
             this.state=state;this.settings=settings;this.sea=system.getSeaLevel();this.biomes=biomes;
             // Use the actual four-block terrain envelope. chunkSurfaceLevel is
             // a separate coarse sixteen-block oracle and is not the solid bed.
@@ -154,8 +158,17 @@ public final class GlacialSurface {
                 +dev.freshgenerator.core.SnowLine.PATCH*dev.freshgenerator.core.SnowLine.patch(x,z));
         }
         public double height(int x,int z){
+            if(home!=null && (x>>4)==home.x() && (z>>4)==home.z()){
+                int index=(z&15)*16+(x&15);
+                double h=local[index];
+                if(Double.isNaN(h))local[index]=h=terrainHeight.sampleValue(context,x,0,z);
+                return h;
+            }
+            if(heights==null){
+                heights=new Long2DoubleOpenHashMap();
+                heights.defaultReturnValue(Double.NaN);
+            }
             long key=((long)x<<32)^(z&0xffffffffL);
-            // Only this chunk and its small sampling halo; never a world cache.
             double v=heights.get(key);
             if(v==v)return v;
             if(heights.size()>8192)heights.clear();
@@ -238,7 +251,7 @@ public final class GlacialSurface {
         private double broadCorner(int cx,int cz){
             long key=((long)cx<<32)^(cz&0xffffffffL);
             var map=broadHeights;
-            if(map==null){map=new it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap();map.defaultReturnValue(Double.NaN);broadHeights=map;}
+            if(map==null){map=new Long2DoubleOpenHashMap();map.defaultReturnValue(Double.NaN);broadHeights=map;}
             double v=map.get(key);
             if(v==v)return v;
             if(map.size()>256)map.clear();

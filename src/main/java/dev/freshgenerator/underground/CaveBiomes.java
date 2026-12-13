@@ -102,7 +102,7 @@ public final class CaveBiomes {
         final java.util.Map<String, Holder<Biome>> byId = new java.util.HashMap<>();
         final java.util.IdentityHashMap<Holder<Biome>, String> ids = new java.util.IdentityHashMap<>();
         final java.util.IdentityHashMap<Holder<Biome>, Integer> flags = new java.util.IdentityHashMap<>();
-        static final int SF_SNOWY = 1, SF_WARM_BAND = 2;
+        static final int SF_SNOWY = 1, SF_WARM_BAND = 2, SF_SALT_HOST = 4;
         SourceHolders(BiomeSource s) {
             lush = find(s, Biomes.LUSH_CAVES); dripstone = find(s, Biomes.DRIPSTONE_CAVES);
             deepDark = find(s, Biomes.DEEP_DARK); sulfur = find(s, SULFUR_CAVES);
@@ -114,6 +114,7 @@ public final class CaveBiomes {
                 int f = 0;
                 if (dev.freshgenerator.core.LandBiomeRules.snowy(id)) f |= SF_SNOWY;
                 if (dev.freshgenerator.landform.WarmForestBand.concerns(id)) f |= SF_WARM_BAND;
+                if (dev.freshgenerator.core.LandBiomeRules.saltFlatHost(id)) f |= SF_SALT_HOST;
                 flags.put(h, f);
             }
         }
@@ -126,7 +127,8 @@ public final class CaveBiomes {
             if (f != null) return f;
             String id = id(h);
             return (dev.freshgenerator.core.LandBiomeRules.snowy(id) ? SF_SNOWY : 0)
-                    | (dev.freshgenerator.landform.WarmForestBand.concerns(id) ? SF_WARM_BAND : 0);
+                    | (dev.freshgenerator.landform.WarmForestBand.concerns(id) ? SF_WARM_BAND : 0)
+                    | (dev.freshgenerator.core.LandBiomeRules.saltFlatHost(id) ? SF_SALT_HOST : 0);
         }
     }
     private static final java.util.Map<BiomeSource, SourceHolders> SOURCE_HOLDERS = new java.util.WeakHashMap<>();
@@ -168,7 +170,7 @@ public final class CaveBiomes {
         LandformDensity.World world = LandformDensity.world(state, settings);
         if (world == null) return null;
         return new CaveBiomes(source, field, world, CaveRoomDensity.model(state, settings), CaveHallDensity.model(state, settings), state.seed(), mode,
-                iceSurface(source, state, settings, field, world, mode != Mode.CHUNK));
+                iceSurface(source, state, settings, field, world, mode == Mode.READY));
     }
     /** The same for a world whose models are already bound (the biome search: Mode.READY). */
     public static CaveBiomes ofBound(RandomState state, BiomeSource source, HydroField field) {
@@ -217,38 +219,35 @@ public final class CaveBiomes {
         HydroField field = dev.freshgenerator.hydrology.HydrologyDensity.field(state, settings);
         CaveBiomes caves = of(state, settings, source, field, Mode.PURE);
         if (caves == null) return null;
-        // Only the deep starts ask the layer (ancient cities, trial chambers, mineshafts): a surface structure reads the
-        // surface, where the layer keeps the source's biome anyway, and every column it reads cost a model of the ground
-        // (the structure starts of a mountain took 8 ms a chunk more, bench 30.11).
         NoiseBiomeResolver land = caves.iceSurface;
-        // Surface starts read the source with the warm forest band (landform.WarmForestBand: a pure function of the climate
-        // point, cheap): jungle temples stood in its oak forest and old-growth birch camps in its forest (subagent audit of
-        // 2a4fb38a, seed 42 X-1499 Z5671). The other land layers stay off this path (LandBiomeRules: 8 ms a chunk).
-        if (!(source instanceof net.minecraft.world.level.biome.MultiNoiseBiomeSource multi))
-            return (qx, qy, qz) -> (qy << 2) + 2 < STRUCTURE_TOP ? caves.on(land.getNoiseBiome(qx, qy, qz), original, land, qx, qy, qz)
-                    : original.getNoiseBiome(qx, qy, qz);
-        var band = dev.freshgenerator.landform.WarmForestBand.of(multi);
-        var climate = state.createClimateSampler(net.minecraft.world.level.levelgen.densityfunction.SamplerContext.builder().enableCaches().build());
-        // The snow line too (LandBiomeRules.snowLine, cheap: the zone temperature corners and the ground of the model): an
-        // igloo stood on snowless mountain tundra and snowy villages half on green tundra, chosen by the snowy biome of the
-        // source where the chunk stores tundra (audits of c3dd6c0b, code [4]).
-        var snow = dev.freshgenerator.climate.SnowCover.of(state, settings);
         SourceHolders holders = holdersOf(source);
-        return (qx, qy, qz) -> {
-            if ((qy << 2) + 2 < STRUCTURE_TOP) return caves.on(land.getNoiseBiome(qx, qy, qz), original, land, qx, qy, qz);
-            Holder<Biome> b = original.getNoiseBiome(qx, qy, qz);
-            int sf = holders.flags(b);
-            if (sf == 0) return b;
-            int x = (qx << 2) + 2, z = (qz << 2) + 2;
-            if (snow != null && (sf & SourceHolders.SF_SNOWY) != 0) {
+        boolean isMulti = source instanceof net.minecraft.world.level.biome.MultiNoiseBiomeSource;
+        return new NoiseBiomeResolver() {
+            private volatile dev.freshgenerator.landform.IslandBiomes saltIslands;
+            @Override public Holder<Biome> getNoiseBiome(int qx, int qy, int qz) {
+                int x = (qx << 2) + 2, y = (qy << 2) + 2, z = (qz << 2) + 2;
                 double ground = caves.terrain.at(x, z);
-                double st = snow.temperature(x, z);
-                String to = dev.freshgenerator.core.LandBiomeRules.snowLine(holders.id(b), ground,
-                        dev.freshgenerator.core.SnowLine.cold(st, x, (int) Math.floor(ground) + 1, z), st);
-                Holder<Biome> h = to == null ? null : holders.byId.get(to);
-                return h == null ? b : h;
+                int caveCeiling = Math.max(STRUCTURE_TOP, (int) Math.floor(ground) - SHALLOW);
+                if (y < caveCeiling) {
+                    return caves.on(land.getNoiseBiome(qx, qy, qz), original, land, qx, qy, qz);
+                }
+                Holder<Biome> b = land.getNoiseBiome(qx, qy, qz);
+                if (isMulti && (holders.flags(b) & SourceHolders.SF_SALT_HOST) != 0
+                        && (ground >= dev.freshgenerator.core.hydro.HydroModel.SEA_LEVEL || caves.landforms.seaFree(x, z))
+                        && y >= ground - dev.freshgenerator.core.LandBiomeRules.DEPTH) {
+                    int playa = field.playaAt(x, z);
+                    if (playa != dev.freshgenerator.core.hydro.HydroModel.NO_WATER) {
+                        HydroField.Column col = new HydroField.Column();
+                        field.column(x, z, col);
+                        if (col.playa != dev.freshgenerator.core.hydro.HydroModel.NO_WATER) {
+                            dev.freshgenerator.landform.IslandBiomes si = saltIslands;
+                            if (si == null) saltIslands = si = dev.freshgenerator.landform.IslandBiomes.of(state, caves.landforms, source, settings);
+                            if (si != null) b = si.saltFlat(b, qy, col.terrain, col.playa);
+                        }
+                    }
+                }
+                return b;
             }
-            return (sf & SourceHolders.SF_WARM_BAND) != 0 ? band.apply(multi, b, climate.sample(qx, qy, qz), x, z) : b;
         };
     }
     /** Height below which the structure checks ask the cave layer. */
@@ -367,8 +366,8 @@ public final class CaveBiomes {
 
     /** Rock a lava tube cell keeps under the lowest ground near by. */
     static final int TUBE_SHALLOW = 8;
-    /** Most the carved ground of a column stands over its ground before the rivers (the levee of HydroField, LEVEE_MAX). */
-    static final int CARVED_OVER_BASE = 4;
+    /** Maximum height added above the original ground by a river bank. */
+    static final int CARVED_OVER_BASE = HydroField.MAX_BANK_RISE;
     /** Surface temperature of a biome from which the land is not arctic for the cave layer (and its karst not cold): the
      * arctic is classified only below it. */
     static final float ARCTIC_T = 0.15f;

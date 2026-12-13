@@ -51,7 +51,11 @@ class EvidenceTest(unittest.TestCase):
   with self.assertRaises(ValueError):self.extract(data)
   self.assertFalse((self.root/'escaped').exists())
  def test_symlink_input_rejected(self):
-  (self.input/'outside.json').symlink_to(self.input/'sample.json')
+  try:
+   (self.input/'outside.json').symlink_to(self.input/'sample.json')
+  except OSError as exc:
+   if getattr(exc,'winerror',None)==1314:self.skipTest('Windows account lacks symlink privilege')
+   raise
   with self.assertRaises(ValueError):ci.pack(self.input,['*.json'],'technical-build',IDENTITY)
  def test_no_files_rejected(self):
   with self.assertRaises(ValueError):ci.pack(self.input,['missing.*'],'technical-build',IDENTITY)
@@ -93,7 +97,7 @@ class EvidenceTest(unittest.TestCase):
    if path==failing:raise OSError('last blob unavailable')
    return blobs[path]
   destination=self.root/'out'
-  with patch.dict(os.environ,IDENTITY):
+  with patch.object(ci, "provenance", return_value=ci.provenance(IDENTITY)):
    with patch.object(ci,'request',side_effect=late_failure):
     with self.assertRaisesRegex(OSError,'last blob unavailable'):
      ci.get_all(jobs,destination)

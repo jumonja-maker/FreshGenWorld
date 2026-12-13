@@ -17,14 +17,19 @@ public final class FreshWorld {
             ResourceKey.create(Registries.NOISE_SETTINGS, Identifier.parse("freshgenerator:highlands_v2"));
     private FreshWorld() { }
 
-    /** Whether a generator is the current world of the mod. */
+    /** Whether a generator is the current world of the mod (supports both keyed presets and Holder.Direct inlined settings). */
     public static boolean is(ChunkGenerator generator) {
-        return generator instanceof NoiseBasedChunkGenerator noise && noise.generatorSettings().is(SETTINGS);
+        if (!(generator instanceof NoiseBasedChunkGenerator noise)) return false;
+        var holder = noise.generatorSettings();
+        if (holder.is(SETTINGS)) return true;
+        return holder.unwrapKey().isEmpty()
+                && dev.freshgenerator.hydrology.FastChunkFill.preliminaryMatches(holder.value());
     }
 
     /** Seeded pure models of the underground of a world. */
     public record Models(long seed, Craton craton, Kimberlite pipes, CoalSeams seams) { }
     private static volatile Models last;
+    public static void clearLast() { last = null; }
 
     /** The models of the world with this seed (cheap to build; the last world's are kept). */
     public static Models models(long seed) {

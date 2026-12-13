@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 
-FAKE_GRADLE = """#!/usr/bin/env python3
+FAKE_GRADLE = """#!/usr/bin/env python
 import json
 import os
 from pathlib import Path
@@ -20,6 +20,9 @@ world = run / props['level-name']
 reused = world.exists()
 world.mkdir(exist_ok=True)
 label = os.environ['FG_AUDIT_CASE']
+if label.startswith('vanilla-'):
+    assert props['level-type'] == 'freshgenerator_audit:vanilla_control'
+    assert os.environ['FG_AUDIT_SETTINGS'] == 'minecraft:overworld'
 ok = os.environ.get('FG_TEST_FAIL_CASE') != label
 (run / 'freshgenerator-audit.json').write_text(json.dumps({
     'completed': ok, 'case': label, 'seed': int(props['level-seed']), 'reused': reused
@@ -55,8 +58,9 @@ class TechnicalStructureAuditTest(unittest.TestCase):
         output = self.root / 'step-output'
         output.write_text('')
         env = dict(os.environ, PATH=str(self.root / 'bin') + os.pathsep + os.environ['PATH'],
-                   GITHUB_OUTPUT=str(output), FG_TEST_FAIL_CASE=fail_case)
+                   GITHUB_OUTPUT=str(output), PYTHON="python", FG_TEST_FAIL_CASE=fail_case)
         env.pop('GITHUB_SHA', None)
+        env.pop('BASH_ENV', None)
         result = subprocess.run(['bash', 'scripts/technical_structure_audit.sh', str(seed)],
                                 cwd=self.root, env=env, capture_output=True, text=True)
         field, relative_path = output.read_text().strip().split('=', 1)

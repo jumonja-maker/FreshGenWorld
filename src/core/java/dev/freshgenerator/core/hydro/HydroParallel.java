@@ -82,9 +82,22 @@ final class HydroParallel {
         void await() {
             if (done.get() < n) {
                 boolean interrupted = false;
-                synchronized (this) {
-                    while (done.get() < n) {
-                        try { wait(); } catch (InterruptedException e) { interrupted = true; }
+                try {
+                    java.util.concurrent.ForkJoinPool.managedBlock(new java.util.concurrent.ForkJoinPool.ManagedBlocker() {
+                        @Override public boolean block() throws InterruptedException {
+                            synchronized (Job.this) {
+                                while (done.get() < n) Job.this.wait();
+                            }
+                            return true;
+                        }
+                        @Override public boolean isReleasable() { return done.get() >= n; }
+                    });
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                    synchronized (this) {
+                        while (done.get() < n) {
+                            try { wait(); } catch (InterruptedException ignored) { }
+                        }
                     }
                 }
                 if (interrupted) Thread.currentThread().interrupt();

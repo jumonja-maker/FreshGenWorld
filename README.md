@@ -2,7 +2,7 @@
 
 # FreshGenerator
 
-A world-generation mod for **Minecraft Java 26.4** (Fabric). It reshapes terrain, climate, biome borders, forests, glaciers and caves toward natural, logical landscapes and carves rivers, lakes and waterfalls from a drainage model, while keeping native Minecraft biomes, structures and blocks.
+FreshGenerator reshapes terrain, climate and drainage in Minecraft Java 26.4. It adds living forests, wetlands and regional village centres connected by roads.
 
 **[English](#english) · [Русский](#русский)**
 
@@ -10,17 +10,48 @@ A world-generation mod for **Minecraft Java 26.4** (Fabric). It reshapes terrain
 
 ## English
 
-### Install
+### Install 0.9.9.5 BETA
 
-1. Install **Fabric Loader 0.20.1+** and **Fabric API** (`0.169.3+26.4`+) for Minecraft **26.4**. Java **25** is required.
-2. Download `FreshGenerator-Fabric-26.4-<version>.jar` from the [latest release](https://github.com/jumonja-maker/FreshGenWorld/releases/latest) and put it into the `mods` folder.
-3. Create a new world with the normal **Default** world type: FreshGenerator replaces it, no extra option to pick.
+1. Use Minecraft Java **26.4**, Java **25+**, Fabric Loader **0.20.1+** and Fabric API **0.169.0+** for 26.4 (built with `0.169.3+26.4`).
+2. Back up your world and stop the game and server. Replace the old FreshGenerator JAR in `mods` on both client and server with [FreshGenerator-Fabric-26.4-0.9.9.5-beta.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v0.9.9.5-beta/FreshGenerator-Fabric-26.4-0.9.9.5-beta.jar). Keep only one copy.
+3. Start a new **Default** world for the full update. Existing chunks are preserved. New terrain can meet old terrain at visible seams.
 
-Existing chunks are never rebuilt; new terrain appears only in new chunks. **Start a new world for 0.9.8:** the mod now targets Minecraft 26.4 with a redesigned two-tier ice underworld, four new transitional land biomes, and updated mountain/hydrology/climate rules, so continuing an older world leaves seams where old and new chunks meet. The mod is in beta: back up your worlds.
+SHA-256 · `6537d0b1600b5e63a734bf65ccea0fa9e0d8ac75a803de632b35d93c4d0057b2`
 
 **Compatibility notes.** FreshGenerator replaces the `minecraft:normal` (Default) world preset. In its own world it switches off all cave carvers (including carvers added by other mods) and uses its own sets of shipwrecks, ocean ruins and monuments. Since 0.9.4 it also uses its own village and pillager outpost sets (`freshgenerator:villages`, `freshgenerator:pillager_outposts`, built from the vanilla lists): mods or datapacks that change the vanilla `minecraft:villages` or `minecraft:pillager_outposts` sets have no effect in a FreshGenerator world. Surface structures of other mods are not checked against its rivers and lakes. Its mixins wrap parts of chunk generation (`NoiseChunk`, `NoiseBasedChunkGenerator`, `ChunkGenerator`, `ServerLevel`, `FeaturePlacer`). **Distant Horizons 3.4.0 / 3.4.1** is supported across its worldgen/LOD modes (`RoughSurface`, `BIOMES`, `SURFACE`, `FEATURES`), and lock-free caches/thread-safety fixes improve compatibility with **C2ME**.
 
-### What's new in 0.9.8 (beta)
+### Changes since 0.9.8-beta.1
+
+**Trees and forests**
+
+- Added living trunks, branching crowns and surface and underground roots. Natural trees and saplings use 12 growth profiles covering oak, dark oak, pale oak, birch, poplar, spruce, pine, jungle, acacia, cherry, mangrove and azalea.
+- Tree height, trunk taper and crown shape now depend on species, light, exposure, slope and forest maturity. Sheltered forest interiors can grow taller trees. Natural seedlings compete for light, moisture and space.
+- Roots can reach groundwater and river banks. Water access affects growth through 15 stages. Branches distribute moisture to leaves. Mature crowns gradually fill gaps, and individual shoots can recover or die back. Flooding, erosion, fire and lightning can damage trees.
+- Cutting and explosions follow connected branches. Wood drops reflect the volume cut and whether bark was stripped. Tracked fallen wood decays in stages. Removed separate decorative log piles from forest floors. Tree decorations avoid exposed roots.
+- Snow on leaves now responds to wind and branch support. Canopy density and temperature affect snow on the ground underneath.
+
+**Water and terrain**
+
+- Swamp margins now slope into flooded hollows between raised patches. Mangrove root arches adapt to water depth. Oaks grow on hummocks. Lily pads, seagrass, ferns, moss and firefly bushes follow local water and soil conditions.
+- Corrected water levels in chains of connected lake basins. River banks rise gradually by up to five blocks where downstream water backs up above surrounding ground. Added hillside springs with rock-lined pools.
+- Added local details to riverbeds, waterfall spray zones, backwaters, dry channels, beaches and tide pools. Improved reef coverage around atolls, reduced grass strips on fjord walls and excluded inland pockets from marine structure placement.
+- Forest cover responds to volcanoes and impact craters. Woodland edges, treelines, mires, cloud forests, salt flats and highlands gained distinct ground cover.
+- Cave water is now placed after other cave decoration. Underground pools require at least six cells and two openings above the water. Ceiling roots grow down from surface trees. Reduced stray light in deep ice halls and kept glow lichen away from icicles.
+
+**Villages and roads**
+
+- Some village sites now become local centres during generation. Two villages stay ordinary. A medium centre needs neighbours on opposing sides within 1,152 blocks and 56 blocks of elevation. Large centres require at least four well-distributed neighbours and compete within 2,560 blocks.
+- Centres add houses from existing templates where terrain permits. Street position, slope and nearby buildings guide placement and separate workshops. Residents need available beds and clear spawn space. Fixed unsupported lights and broken door placement.
+- Medium villages target two golems and mix lanterns with torches. Large villages target three golems and use lanterns. Plains village squares, including abandoned ones, can now have a living oak.
+- Roads favour centres while respecting slope and crossing limits. Added hanging lanterns on fence posts along wooded roads and rare stone markers at high mountain passes.
+
+**Performance and compatibility**
+
+- Reduced repeated calculations for terrain heights, aquifers, surface rules, caves, ores, branches, leaves and village sites. Bounded tree updates per tick and improved cache cleanup when worlds close.
+- Added a chunk hash optimization for the verified Distant Horizons 3.4.1 build. Disabled the overlapping aquifer optimization when C2ME or relevant modules are present.
+- Added persistent tree blocks and per-chunk tree state. Removing the mod or downgrading can lose those blocks.
+
+### In 0.9.8 (beta)
 - **Minecraft 26.4 port:** updated to **Minecraft 26.4** (Fabric Loader 0.20.1+, Fabric API 0.169.3+26.4, Java 25, Gradle 9.8.2) with native 26.4 underground ice blocks (`icicle`, `ice_crystal`, `brittle_ice`, `powder_snow`) and cold mob variants (`frostbite`, `stray`, no slimes in upper ice caves).
 - **Two-tier Ice Underworld (~60% depth, 1:2 upper/lower):**
   - **Climate-governed permafrost lens:** covers ~60% of the underground column (tapering from ~52% at cold fringes to ~70% in Arctic/mountain cores, retreating above geothermal rock) and splits 1:2 into the upper `freshgenerator:ice_caves` (~20%) and native 26.4 `minecraft:ice_caves` (~40%).
@@ -117,7 +148,7 @@ Existing chunks are never rebuilt; new terrain appears only in new chunks. **Sta
 
 ### How the generator works
 
-Everything is built from Minecraft's own density functions, noise and material rules, compiled into a datapack at build time. Runtime hooks handle forests, glaciers, the drainage model of rivers and lakes (it decides where water stands when chunks generate; the game's own fluid rules then run unchanged) and village roads. The mod adds no new blocks; its own biomes are three cave biomes (ice caves, lava tubes, magma caves). Native biome selection, structures, aquifers and fluids stay in charge.
+The build compiles density functions, noise and material rules into a datapack. Runtime code handles forests, glaciers, waterways and village roads. Drainage sets initial water levels. Minecraft handles subsequent fluid updates.
 
 **Terrain.** One continuous height envelope replaces the native 3-D surface noise, so there are no floating islands or overhanging slabs. On top of that envelope:
 - regional landforms: massifs, ridges, plateaus with broad foothill aprons, and rare giant mountain provinces that rise on wide flanks instead of sheer walls;
@@ -126,7 +157,7 @@ Everything is built from Minecraft's own density functions, noise and material r
 - quiet eroded lowlands;
 - a smooth height ceiling instead of a flat cut.
 
-Added relief never drowns dry land below sea level, so there are no fields of puddles with grass floors. Soil does not cling to near-vertical walls: in grass-topped biomes such slopes turn into exposed rock.
+Wetlands can dip below the water table. Steep grassy slopes expose bare rock.
 
 **Biome-defined relief.** Where the climate selects a landform biome, the terrain follows the same climate fields:
 - badlands become stepped mesas, with benches of +24/+50/+80 blocks and canyons between them, and layered terracotta cliffs;
@@ -147,11 +178,7 @@ Added relief never drowns dry land below sea level, so there are no fields of pu
   - potholes on high plateaus that wind downward like real deep shafts: the shaft swings around a slow, irregular spiral, so short drops alternate with ledges instead of one straight fall.
 - Everywhere else at least 14 blocks of rock cover the caves. Native carvers are disabled; this prevents caves breaking the surface and leaving hanging water.
 
-**Forests.** Native tree features stay, but candidates are thinned and resized by ecology:
-- moisture, slope, exposure, treeline and forest edges;
-- smooth ecotones between forest types, including thinning toward treeless neighbours.
-
-Crowns may narrow but never grow past the native radius, so generated leaves do not decay. Trees keep their native soil, space and survival checks.
+**Forests.** Climate and terrain guide species selection across biome boundaries. Supported trees use connected branches and roots with native foliage. Unrecognized tree configurations can retain their original placement.
 
 **Oceans.** The shelf stays a quiet sedimentary plain; the deep floor is split into abyssal basins with rare trenches, mid-ocean ridge networks with a central rift, and isolated rounded seamounts of different heights that rise toward the light. Ridges and seamounts are young volcanic ground: their walls and crests expose smooth basalt. Elsewhere steep underwater walls expose rock, slopes carry gravel, flats hold sand (warm seas), gravel (cold seas) and clay, which collects in deep basins; the sediment lies several blocks thick. Seagrass, kelp and warm reefs thin out with depth; kelp grows in patchy forests on hard ground, and reefs prefer rock. Shipwrecks, ocean ruins and monuments are rarer; monuments keep their native foundation pillars down to the sea floor.
 
@@ -175,17 +202,48 @@ If a dependency cannot be resolved, add `--init-script scripts/central-fallback.
 
 ## Русский
 
-### Установка
+### Установка 0.9.9.5 BETA
 
-1. Установите **Fabric Loader 0.20.1+** и **Fabric API** (`0.169.3+26.4`+) для Minecraft **26.4**. Нужна Java **25**.
-2. Скачайте `FreshGenerator-Fabric-26.4-<версия>.jar` из [последнего релиза](https://github.com/jumonja-maker/FreshGenWorld/releases/latest) и положите в папку `mods`.
-3. Создайте новый мир в обычном режиме **«По умолчанию»**: его создаёт FreshGenerator, отдельно выбирать ничего не нужно.
+1. Нужны Minecraft Java **26.4**, Java **25+**, Fabric Loader **0.20.1+** и Fabric API **0.169.0+** для 26.4. Для сборки использована версия `0.169.3+26.4`.
+2. Сделайте резервную копию мира и остановите игру и сервер. Замените старый JAR FreshGenerator в `mods` на клиенте и сервере файлом [FreshGenerator-Fabric-26.4-0.9.9.5-beta.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v0.9.9.5-beta/FreshGenerator-Fabric-26.4-0.9.9.5-beta.jar). Оставьте одну копию.
+3. Для всех изменений создайте новый мир типа **«По умолчанию»**. Старые чанки сохранятся. На границе с новыми возможны швы.
 
-Существующие чанки не перестраиваются: новая генерация появляется только в новых чанках. **Для 0.9.8 создайте новый мир:** мод перенесён на Minecraft 26.4 с переработанным двухъярусным ледяным подземельем, четырьмя новыми переходными биомами суши и обновлёнными правилами гор, климата и воды — в старом мире на стыке старых и новых чанков останутся швы. Мод в стадии beta, делайте резервные копии миров.
+SHA-256 · `6537d0b1600b5e63a734bf65ccea0fa9e0d8ac75a803de632b35d93c4d0057b2`
 
 **Совместимость.** FreshGenerator заменяет набор мира `minecraft:normal` («По умолчанию»). В своём мире он выключает все карверы пещер (в том числе добавленные другими модами) и использует свои наборы кораблекрушений, подводных руин и монументов. С 0.9.4 он использует и свои наборы деревень и аванпостов разбойников (`freshgenerator:villages`, `freshgenerator:pillager_outposts`, собраны из ванильных списков): моды и датапаки, которые меняют ванильные наборы `minecraft:villages` или `minecraft:pillager_outposts`, в мире FreshGenerator не действуют. Наземные постройки других модов с его реками и озёрами не сверяются. Его миксины оборачивают части генерации чанков (`NoiseChunk`, `NoiseBasedChunkGenerator`, `ChunkGenerator`, `ServerLevel`, `FeaturePlacer`). Поддерживается **Distant Horizons 3.4.0 / 3.4.1** во всех режимах генерации LOD (`RoughSurface`, `BIOMES`, `SURFACE`, `FEATURES`), а неблокирующие кэши и потокобезопасные проходы улучшают совместимость с **C2ME**.
 
-### Что нового в 0.9.8 (beta)
+### Изменения с 0.9.8-beta.1
+
+**Деревья и леса**
+
+- Появились живые стволы, ветвящиеся кроны, поверхностные и подземные корни. Для природных деревьев и саженцев предусмотрено 12 вариантов роста. У дуба, тёмного и бледного дубов, берёзы, тополя, ели, сосны, тропического дерева, акации, вишни, мангрового дерева и азалии своя форма роста.
+- Высота, сужение ствола и форма кроны зависят от породы, света, ветра, уклона и возраста леса. В защищённой глубине леса деревья могут вырастать выше. Самосев ограничен доступом к свету, влаге и свободному месту.
+- Корни могут достигать подземных вод и берегов рек. Доступ к воде влияет на прохождение 15 стадий роста. Ветви распределяют влагу между листьями. Взрослая крона постепенно заполняет просветы, отдельные побеги могут восстанавливаться или усыхать. Затопление, подмыв, пожар и молния повреждают дерево.
+- При рубке и взрывах учитывается связь ветвей. Добыча зависит от объёма срезанной древесины и наличия коры. Древесина упавших деревьев постепенно разлагается. Убраны отдельные декоративные выкладки брёвен в лесу. Декор деревьев обходит выступающие корни.
+- Удержание снега на листве зависит от ветра и опоры ветвей. На снег под деревьями влияют густота кроны и температура.
+
+**Вода и рельеф**
+
+- Края болот плавно переходят в затопленные низины между кочками. Высота корневых арок мангров зависит от глубины воды. На кочках растут дубы. Кувшинки, морская трава, папоротники, мох и светлячковые кусты размещаются с учётом воды и грунта.
+- Исправлены уровни воды в цепочках связанных озёрных котловин. Когда подпор ниже по течению поднимает реку над землёй, берега плавно приподнимаются до пяти блоков. На склонах появились родники с каменными чашами.
+- Добавлены детали речного дна, зон брызг у водопадов, заводей, сухих русел, пляжей и приливных луж. Уточнены границы рифов у атоллов, сокращены полосы травы на стенах фьордов. Морские постройки больше не ставятся в изолированных внутренних водоёмах.
+- Вулканы и метеоритные кратеры влияют на густоту леса. Опушки, верхняя граница леса, мари, облачные леса, солончаки и высокогорья получили характерный наземный покров.
+- Вода в пещерах размещается после остального декора. Для подземного водоёма нужны хотя бы шесть ячеек и два открытых места над водой. Корни на потолках растут от деревьев на поверхности. В глубоких ледяных залах стало темнее, светящийся лишайник размещается дальше от сосулек.
+
+**Деревни и дороги**
+
+- При генерации часть деревень становится местными центрами. Пара деревень остаётся обычной. Для среднего центра нужны соседи с противоположных сторон в радиусе 1 152 блоков с перепадом высот до 56 блоков. Для крупного нужны минимум четыре соседа с разных сторон. Кандидаты в крупные центры конкурируют в радиусе 2 560 блоков.
+- Там, где позволяет рельеф, в центрах появляется больше домов из существующих шаблонов. При выборе места учитываются положение на улице, уклон и соседние здания. Мастерские стараются разнести. Число жителей ограничено кроватями и свободным местом для появления. Исправлены светильники без опоры и ошибки установки дверей.
+- Для средних деревень предусмотрены два голема и смешанное освещение из фонарей и факелов. Для крупных — три голема и фонари. На площадях равнинных деревень, включая заброшенные, теперь может расти живой дуб.
+- Дороги чаще ведут к центрам с учётом ограничений уклона и переправ. У лесных дорог появились подвесные фонари на стойках из заборов, на высоких перевалах — редкие каменные указатели.
+
+**Производительность и совместимость**
+
+- Сокращены повторные вычисления высот, подземных вод, поверхностных слоёв, пещер, руд, ветвей, листвы и площадок деревень. Ограничено число обновлений деревьев за тик. При закрытии мира улучшена очистка кэшей.
+- Добавлена оптимизация хеширования чанков для проверенной сборки Distant Horizons 3.4.1. При наличии C2ME или соответствующих модулей отключается пересекающаяся оптимизация подземных вод.
+- Появились собственные блоки деревьев и сохранение их состояния в чанках. Удаление мода или откат версии может привести к потере этих блоков.
+
+### В 0.9.8 (beta)
 - **Переход на Minecraft 26.4:** обновление под **Minecraft 26.4** (Fabric Loader 0.20.1+, Fabric API 0.169.3+26.4, Java 25, Gradle 9.8.2) с использованием нативных подземных ледяных блоков (`icicle`, `ice_crystal`, `brittle_ice`, `powder_snow`) и холодных вариантов мобов (`frostbite`, `stray`, без слизней в верхнем ярусе).
 - **Двухъярусное ледяное подземелье (~60% глубины, 1:2 верх/низ):**
   - **Климатическая линза мерзлоты:** занимает ~60% подземной толщи (от ~52% на окраине холодной зоны до ~70% в арктическом/горном ядре, отступая над геотермальной глубиной) и делится в пропорции 1:2 на верхний `freshgenerator:ice_caves` (~20%) и ванильный `minecraft:ice_caves` (~40%).
@@ -282,7 +340,7 @@ If a dependency cannot be resolved, add `--init-script scripts/central-fallback.
 
 ### Как устроен генератор
 
-Всё построено на собственных функциях плотности, шумах и правилах материалов Minecraft. При сборке они компилируются в датапак, а рантайм-хуки отвечают за леса, ледники, модель стока рек и озёр (она решает, где стоит вода при генерации чанков; дальше работают обычные правила жидкостей игры) и дороги между деревнями. Новых биомов и блоков нет: выбор биомов, структуры, водоносные слои и жидкости остаются нативными.
+При сборке функции плотности, шумы и правила материалов компилируются в датапак. Во время игры мод управляет лесами, ледниками, водоёмами и дорогами между деревнями. Модель стока задаёт начальный уровень воды. Дальнейшие обновления жидкости выполняет Minecraft.
 
 **Рельеф.** Нативный трёхмерный шум поверхности заменён единой непрерывной оболочкой высоты, поэтому нет висящих островов и нависающих плит. Поверх неё:
 - региональные формы: массивы, хребты, плато с широкими предгорьями и редкие провинции гигантских гор, которые поднимаются широкими склонами, а не отвесными стенами;
@@ -291,7 +349,7 @@ If a dependency cannot be resolved, add `--init-script scripts/central-fallback.
 - спокойные эродированные низины;
 - плавный потолок высоты вместо ровного среза.
 
-Добавочный рельеф не топит сухую землю ниже уровня моря, поэтому нет полей луж с травяным дном. На почти отвесных стенах почва не держится: в биомах с травяным покровом такие склоны становятся голой скалой.
+В болотах низины могут опускаться ниже уровня воды. На крутых травянистых склонах обнажается камень.
 
 **Рельеф по биомам.** Там, где климат выбирает биом, определяемый формой рельефа, высота строится по тем же климатическим полям:
 - бедленды — ступенчатые столовые горы с уступами +24/+50/+80 блоков, каньонами и слоистыми терракотовыми обрывами;
@@ -312,11 +370,7 @@ If a dependency cannot be resolved, add `--init-script scripts/central-fallback.
   - колодцы на высоких плато, которые вьются вниз, как настоящие глубокие шахты: ствол медленно и неровно закручивается, поэтому короткие отвесы чередуются с уступами вместо одного прямого падения.
 - В остальных местах над пещерами не меньше 14 блоков породы. Нативные карверы отключены: это защищает от пещер, выходящих на поверхность, и от зависшей воды.
 
-**Леса.** Нативные деревья сохраняются, но кандидаты прореживаются и меняют размер по экологии:
-- влажность, склон, открытость, граница леса и опушки;
-- плавные переходы между типами лесов, включая редение к безлесным соседям.
-
-Крона может сужаться, но не шире нативной, поэтому сгенерированная листва не опадает. Нативные проверки грунта, места и выживания сохраняются.
+**Леса.** Климат и рельеф влияют на выбор породы на границах биомов. У поддерживаемых деревьев связанные ветви и корни с ванильной листвой. Для нераспознанных конфигураций деревьев может сохраняться исходный способ размещения.
 
 **Океаны.** Шельф остаётся спокойной равниной с осадками; глубокое дно делится на абиссальные котловины с редкими желобами, сети срединных хребтов с рифтом и одиночные округлые подводные горы разной высоты, поднимающиеся к свету. Хребты и подводные горы — молодая вулканическая порода: на их стенах и вершинах выходит гладкий базальт. В остальных местах на подводных отвесах выходит скала, на склонах — гравий, на ровном дне — песок (тёплые моря), гравий (холодные) и глина, которая собирается в глубоких котловинах; осадки лежат слоем в несколько блоков. Морская трава, kelp и тёплые рифы редеют с глубиной; kelp растёт пятнами-лесами на твёрдом грунте, рифы предпочитают скалу. Затонувших кораблей, руин и монументов меньше; монумент стоит на нативных сваях до самого дна.
 

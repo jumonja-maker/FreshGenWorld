@@ -1477,6 +1477,30 @@ public final class HydroReach {
         };
     }
 
+    /** Ordinary wet headwater spring (non-karst resurgence): {x, z, water level, uphill dir x, uphill dir z, slope},
+     * or null when this reach is not a spring head or already opens as a karst resurgence. */
+    double[] headwater(HydroModel m) {
+        if (!wet || headRun <= 0 || length <= 4 || resurgence(m) != null) return null;
+        int level = waterLevel(m, 0);
+        if (level == HydroModel.NO_WATER) return null;
+        double[] p0 = pointAt(0), p1 = pointAt(Math.min(6, length));
+        double dx = p0[0] - p1[0], dz = p0[1] - p1[1], dl = Math.hypot(dx, dz);
+        if (dl < 1e-6) return null;
+        return new double[]{p0[0], p0[1], level, dx / dl, dz / dl, m.slope(from)};
+    }
+
+    /** Plunge pools of waterfalls on this reach whose spray margin reaches [x0..x1] x [z0..z1]:
+     * {centre x, centre z, radius, pool water level, lip water level} each. */
+    void addPlungePools(HydroModel m, int x0, int z0, int x1, int z1, java.util.List<double[]> out) {
+        if (!wet || maxX < x0 - 8 || minX > x1 + 8 || maxZ < z0 - 8 || minZ > z1 + 8) return;
+        Profile p = profile(m);
+        for (int f = 0; f < p.poolX.length; f++) {
+            double r = p.poolR[f] + 6;
+            if (p.poolX[f] + r >= x0 && p.poolX[f] - r <= x1 && p.poolZ[f] + r >= z0 && p.poolZ[f] - r <= z1)
+                out.add(new double[]{p.poolX[f], p.poolZ[f], p.poolR[f], p.poolLevel[f], p.fallTop[f]});
+        }
+    }
+
     /** Whether a column lies in this reach's channel - the channel test of {@link #evaluate}, without plunge
      * pools (geometry only: lake fills use it before any water level is known). */
     boolean inChannel(int x, int z, double[] scratch) {

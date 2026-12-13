@@ -44,13 +44,24 @@ abstract class DeepStructureMixin {
         // Nor over a submarine canyon (SeaCanyons): the start stands on the floor at its centre, and a wreck across a canyon
         // wall hung over the cut or sank into the wall (audit 30.11: 6 of 104 ocean structures of seed 20261130 stood over
         // the cut once the canyons were cut as the model has them).
-        if (id != null && (MARINE.contains(id.toString()) || id.toString().equals("minecraft:ruined_portal_ocean"))
+        if (id != null && MARINE.contains(id.toString())
                 && overCanyon(stub.get().position(), context, noise, id.toString().equals("minecraft:monument") ? 32 : 14)) return Optional.empty();
-        // No wreck, ruin or monument in a sea biome far from the sea (CoastBiomes: the pond keeps the land biome).
+        // No wreck, ruin, monument or ocean portal in a sea biome far from the sea (CoastBiomes: dry land or inland pocket).
         if (id != null && MARINE.contains(id.toString())
                 && dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value()) != null
                 && dev.freshgenerator.hydrology.CoastBiomes.inland(context.randomState(), noise.generatorSettings().value(),
                         stub.get().position().getX(), stub.get().position().getZ())) return Optional.empty();
+        // Buried treasure only on true coastal beaches (not on false inland beaches or high slopes).
+        if (id != null && id.toString().equals("minecraft:buried_treasure")) {
+            var field = dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value());
+            if (field != null) {
+                BlockPos tp = stub.get().position();
+                if (field.model().terrain().at(tp.getX(), tp.getZ()) > dev.freshgenerator.hydrology.CoastBiomes.BEACH_TOP
+                        || dev.freshgenerator.hydrology.CoastBiomes.inland(context.randomState(), noise.generatorSettings().value(), tp.getX(), tp.getZ())) {
+                    return Optional.empty();
+                }
+            }
+        }
         if (self.step() == GenerationStep.Decoration.SURFACE_STRUCTURES) return onLandform(stub, context, noise, self) ? Optional.empty() : stub;
         // Trail ruins lie buried just under the surface (their step is the underground structures'): the fill round them
         // stood as a box of 25 x 18 blocks with straight faces on the inner wall of a fresh crater (audit of c3dd6c0b, seed
@@ -143,7 +154,7 @@ abstract class DeepStructureMixin {
     /** Marine structures and the highest island ground they may stand on: wrecks, ruins and monuments under at least
      * three blocks of water, a beached wreck on the shore. */
     private static final Set<String> MARINE = Set.of("minecraft:shipwreck", "minecraft:shipwreck_beached", "minecraft:ocean_ruin_cold",
-            "minecraft:ocean_ruin_warm", "minecraft:monument");
+            "minecraft:ocean_ruin_warm", "minecraft:monument", "minecraft:ruined_portal_ocean");
 
     /** Marine structures keep off the land of volcanic islands (audit 26.11 Opus N-2: they pick their place by the ocean
      * biome, which the island kept - 20 of 28 ocean ruins and 20 of 24 shipwrecks round three islands stood on land up
@@ -187,6 +198,13 @@ abstract class DeepStructureMixin {
             double a = k * Math.PI / 6;
             int x = p.getX() + (int) Math.round(Math.cos(a) * 96), z = p.getZ() + (int) Math.round(Math.sin(a) * 96);
             if (landforms.noBuild(x, z) || inHole(landforms, context, noise, x, z)) return true;
+        }
+        // Keep surface structures off dry endorheic salt flats (playas).
+        var fieldForPlaya = dev.freshgenerator.hydrology.HydrologyDensity.field(context.randomState(), noise.generatorSettings().value());
+        if (fieldForPlaya != null && fieldForPlaya.playaAt(p.getX(), p.getZ()) != dev.freshgenerator.core.hydro.HydroModel.NO_WATER) {
+            var col = new dev.freshgenerator.core.hydro.HydroField.Column();
+            fieldForPlaya.column(p.getX(), p.getZ(), col);
+            if (col.playa != dev.freshgenerator.core.hydro.HydroModel.NO_WATER) return true;
         }
         // No village on steep ground (code audit K-07, audit 01.12: houses in cuts of 14-28 blocks and over drops).
         if (jigsaw) {

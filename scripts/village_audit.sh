@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Real baseline -> new village terrain -> exact saved-world reload, same coordinates.
 set -euo pipefail
+# These frozen comparisons splice 26.3 sources and need the original history.
+if ! grep -q '^minecraft_version=26\.3$' "$(dirname "$0")/../gradle.properties"; then
+  echo "Archived MC 26.3 comparison. Use its original checkout. For 26.4 see scripts/README.md." >&2
+  exit 2
+fi
 cd "$(dirname "$0")/.."
 seed=${1:?seed};[[ "$seed" =~ ^-?[0-9]+$ ]]
 root=$PWD;baseline=7c661cecbc42328c4ef099b034393cc36afb8b50

@@ -5,19 +5,13 @@ import dev.freshgenerator.core.hydro.HydroModel;
 import dev.freshgenerator.landform.CaveHallDensity;
 import dev.freshgenerator.landform.CaveRoomDensity;
 import dev.freshgenerator.landform.LandformDensity;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.SectionPos;
 import net.minecraft.util.context.ContextMap;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.Beardifier;
-import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.levelgen.NoiseChunk;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.densityfunction.DensityBufferPool;
@@ -41,18 +35,22 @@ import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Predicate;
 
-/** Bit-exact fast paths for FreshGenerator's chunk noise fill ({@code doFill}) and single-column height queries
- * ({@code getBaseHeight} / {@code iterateNoiseColumn}).
+/** Bit-exact sky clipping for chunk terrain generation and lazy single-column height queries.
  * <p>When {@code final_density} is proven structurally to be {@code min(squeeze((fissure - y) * c), caves) + beardifier}
- * with {@code c > 0}, every block above the chunk's strict {@link HydroAquifer#maxNonAirY} bound has strictly negative
+ * with {@code c > 0}, every block above the chunk's strict {@link #maxNonAirY} bound has strictly negative
  * density and produces {@code Blocks.AIR} with no fluid update. Clipping the sampled volume to that 4-aligned ceiling
  * skips evaluating all 3D cave networks across empty sky air (~55% of world height on plains/lowlands, ~32% on massifs),
- * and lazy/banded {@code iterateNoiseColumn} avoids constructing a 49-point {@code NoiseBasedAquifer} on clean land
+ * and lazy {@code getFirstFreeHeight} avoids constructing a 49-point {@code NoiseBasedAquifer} on clean land
  * columns and skips deep caves below the first opaque hit. */
 public final class FastChunkFill {
+    public interface FluidPickerAccess {
+        Aquifer.FluidPicker freshgenerator$fluidPicker();
+    }
+
     private record SkyClipInfo(boolean skyClip, boolean prelimIsTerrainMinus8) { }
-    private static final Map<NoiseGeneratorSettings, SkyClipInfo> SKY_CLIP = new java.util.IdentityHashMap<>();
     private record LastSkyClip(WeakReference<NoiseGeneratorSettings> settings, SkyClipInfo info) { }
+    private static final int SKY_CLIP_SLOTS = 16;
+    private static final AtomicReferenceArray<LastSkyClip> SKY_CLIP = new AtomicReferenceArray<>(SKY_CLIP_SLOTS);
     private static volatile LastSkyClip lastSkyClip;
 
     private static final Map<RandomState, HeightCache> HEIGHT_CACHES = new WeakHashMap<>();
@@ -73,27 +71,24 @@ public final class FastChunkFill {
     public static void clearCaches() {
         lastSkyClip = null;
         lastHeightCache = null;
-        synchronized (SKY_CLIP) { SKY_CLIP.clear(); }
+        for (int i = 0; i < SKY_CLIP_SLOTS; i++) SKY_CLIP.setRelease(i, null);
     }
 
     private static SkyClipInfo skyClipInfo(NoiseGeneratorSettings settings) {
         LastSkyClip l = lastSkyClip;
         if (l != null && l.settings.get() == settings) return l.info;
-        synchronized (SKY_CLIP) {
-            SkyClipInfo cached = SKY_CLIP.get(settings);
-            if (cached != null) {
-                lastSkyClip = new LastSkyClip(new WeakReference<>(settings), cached);
-                return cached;
-            }
+        int slot = System.identityHashCode(settings) & (SKY_CLIP_SLOTS - 1);
+        LastSkyClip c = SKY_CLIP.getAcquire(slot);
+        if (c != null && c.settings.get() == settings) {
+            lastSkyClip = c;
+            return c.info;
         }
         SkyClipInfo info = new SkyClipInfo(
                 matchesFinalDensity(settings.noiseRouter().finalDensity()),
                 matchesPreliminarySurface(settings));
-        synchronized (SKY_CLIP) {
-            if (SKY_CLIP.size() > 64) SKY_CLIP.clear();
-            SKY_CLIP.put(settings, info);
-        }
-        lastSkyClip = new LastSkyClip(new WeakReference<>(settings), info);
+        LastSkyClip entry = new LastSkyClip(new WeakReference<>(settings), info);
+        SKY_CLIP.setRelease(slot, entry);
+        lastSkyClip = entry;
         return info;
     }
 
@@ -160,63 +155,54 @@ public final class FastChunkFill {
                 && g.toValue() == (float) toAbs.coordinate();
     }
 
-    /** Sky-clipped, section-cached, direct-dispatch chunk fill for non-village FreshGenerator chunks. */
-    public static void doFill(NoiseChunk noiseChunk, HydroAquifer ha, ChunkAccess chunk, NoiseGeneratorSettings settings) {
-        Heightmap oceanFloor = chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.OCEAN_FLOOR_WG);
-        Heightmap worldSurface = chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.WORLD_SURFACE_WG);
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        DensityVolume fullVol = noiseChunk.volume();
-        int clippedTop = ha.maxNonAirY(fullVol);
-        DensityVolume vol = clippedTop < fullVol.maxBlockY() + 1
-                ? new DensityVolume(fullVol.sizeX(), clippedTop - fullVol.minBlockY(), fullVol.sizeZ(),
-                        fullVol.minBlockX(), fullVol.minBlockY(), fullVol.minBlockZ())
-                : fullVol;
-        BlockState defaultBlock = Blocks.STONE.defaultBlockState();
-        BlockState air = Blocks.AIR.defaultBlockState();
-        DensitySampler.Bound finalDensity = noiseChunk.cachingSamplers().get(settings.noiseRouter().finalDensity());
-        try (ScopedDensityBuffer buf = finalDensity.sampleVolume(vol)) {
-            int sizeZ = vol.sizeZ(), sizeX = vol.sizeX(), sizeY = vol.sizeY();
-            for (int iz = 0; iz < sizeZ; iz++) {
-                int bz = vol.blockZ(iz);
-                for (int ix = 0; ix < sizeX; ix++) {
-                    int bx = vol.blockX(ix);
-                    boolean fastSolidCol = ha.isFastSolidColumn(bx, bz);
-                    boolean needFloor = true, needSurface = true;
-                    int lastSecIdx = Integer.MIN_VALUE;
-                    LevelChunkSection section = null;
-                    for (int iy = sizeY - 1; iy >= 0; iy--) {
-                        int by = vol.blockY(iy);
-                        float d = buf.get(vol.indexUnchecked(ix, iy, iz));
-                        if (d > 0.0f && fastSolidCol) {
-                            int secIdx = chunk.getSectionIndex(by);
-                            if (secIdx != lastSecIdx) {
-                                lastSecIdx = secIdx;
-                                section = chunk.getSection(secIdx);
-                            }
-                            section.setBlockState(ix, SectionPos.sectionRelative(by), iz, defaultBlock, false);
-                            if (needFloor && oceanFloor.update(ix, by, iz, defaultBlock)) needFloor = false;
-                            if (needSurface && worldSurface.update(ix, by, iz, defaultBlock)) needSurface = false;
-                            continue;
-                        }
-                        BlockState state = ha.computeSubstance(bx, by, bz, d);
-                        if (state == null) state = defaultBlock;
-                        if (state == air) continue;
-                        int secIdx = chunk.getSectionIndex(by);
-                        if (secIdx != lastSecIdx) {
-                            lastSecIdx = secIdx;
-                            section = chunk.getSection(secIdx);
-                        }
-                        section.setBlockState(ix, SectionPos.sectionRelative(by), iz, state, false);
-                        if (needFloor && oceanFloor.update(ix, by, iz, state)) needFloor = false;
-                        if (needSurface && worldSurface.update(ix, by, iz, state)) needSurface = false;
-                        if (ha.shouldScheduleFluidUpdate() && !state.getFluidState().isEmpty()) {
-                            pos.set(bx, by, bz);
-                            chunk.markPosForPostProcessing(pos);
-                        }
+    /** Strict upper bound (exclusive, aligned to 4 blocks) on every non-air block in {@code volume} for MC 26.4
+     * {@code NoiseChunk} sky-clipping when beardifier, blender and village grading are absent. Returns
+     * {@code volume.maxBlockY() + 1} whenever clipping is not proven 100% bit-exact. */
+    public static int maxNonAirY(RandomState state, NoiseGeneratorSettings settings, HydroField field,
+                                 Aquifer.FluidPicker globalFluidPicker, DensityVolume volume) {
+        int fullTop = volume.maxBlockY() + 1;
+        if (globalFluidPicker == null || !canSkyClip(settings) || !preliminaryMatches(settings)) return fullTop;
+        int minX = volume.minBlockX(), maxX = volume.maxBlockX();
+        int minZ = volume.minBlockZ(), maxZ = volume.maxBlockZ();
+        int seaLevel = settings.seaLevel();
+        if (globalFluidPicker.computeFluid(minX, seaLevel, minZ).at(seaLevel) != AIR) return fullTop;
+        int maxY = Math.max(seaLevel, (int) Math.floor(field.maxTerrainBoundBox(minX - 8, minZ - 8, maxX + 8, maxZ + 8) - 8.0)) + 4;
+        if (globalFluidPicker.computeFluid(minX, maxY + 1, minZ).at(maxY + 1) != AIR) return fullTop;
+        for (double[] sp : field.springsNearChunk(minX & ~15, minZ & ~15)) {
+            int sy = (int) Math.ceil(sp[3]);
+            if (sy > maxY) maxY = sy;
+        }
+        LandformDensity.World landforms = LandformDensity.world(state, settings);
+        boolean checkLava = landforms != null && (landforms.hasLavaNear(minX, minZ) || landforms.hasLavaNear(maxX, minZ)
+                || landforms.hasLavaNear(minX, maxZ) || landforms.hasLavaNear(maxX, maxZ));
+        HydroField.Column column = new HydroField.Column();
+        HydroField.Column nb = new HydroField.Column();
+        for (int z = minZ; z <= maxZ; z++) {
+            boolean edgeZ = z == minZ || z == maxZ;
+            for (int x = minX; x <= maxX; x++) {
+                field.column(x, z, column);
+                if (column.seaFree) return fullTop;
+                int g = (int) Math.ceil(Math.max(column.terrain, column.base));
+                if (g > maxY) maxY = g;
+                if (column.wet() && column.water > maxY) maxY = column.water;
+                if (checkLava) {
+                    double lava = landforms.lavaAt(x, z);
+                    if (!Double.isNaN(lava)) {
+                        int lt = (int) Math.floor(lava);
+                        if (lt > maxY) maxY = lt;
                     }
+                }
+                if ((edgeZ || x == minX || x == maxX) && column.effectiveWater() != HydroModel.NO_WATER) {
+                    if (x == minX) { field.column(x - 1, z, nb); if (nb.wetIncludingSea()) maxY = Math.max(maxY, nb.effectiveWater()); }
+                    if (x == maxX) { field.column(x + 1, z, nb); if (nb.wetIncludingSea()) maxY = Math.max(maxY, nb.effectiveWater()); }
+                    if (z == minZ) { field.column(x, z - 1, nb); if (nb.wetIncludingSea()) maxY = Math.max(maxY, nb.effectiveWater()); }
+                    if (z == maxZ) { field.column(x, z + 1, nb); if (nb.wetIncludingSea()) maxY = Math.max(maxY, nb.effectiveWater()); }
                 }
             }
         }
+        int topExcl = (maxY + 4) & ~3;
+        int minAllowed = Math.min(fullTop, volume.minBlockY() + 4);
+        return Math.min(fullTop, Math.max(minAllowed, topExcl));
     }
 
     /** Aquifer-free lazy banded height evaluation for clean land columns.
@@ -323,36 +309,7 @@ public final class FastChunkFill {
         }
     }
 
-    /** Banded top-down evaluation of {@code iterateNoiseColumn} for height queries (column == null, predicate != null).
-     * Starts at {@link HydroAquifer#maxNonAirYForColumn} and steps down in 4-aligned bands (16 -> 32 -> 64 blocks),
-     * avoiding 3D cave evaluation above the surface and below the first opaque hit. */
-    public static OptionalInt bandedHeight(NoiseChunk noiseChunk, HydroAquifer ha, NoiseGeneratorSettings settings,
-                                           int x, int z, int minY, int maxYExcl, Predicate<BlockState> predicate) {
-        int topExcl = ha.maxNonAirYForColumn(x, z, minY, maxYExcl);
-        BlockState defaultBlock = Blocks.STONE.defaultBlockState();
-        DensitySampler.Bound finalDensity = noiseChunk.cachingSamplers().get(settings.noiseRouter().finalDensity());
-        int bandSize = 16;
-        for (int hi = topExcl; hi > minY; ) {
-            int lo = Math.max(minY, (hi - bandSize) & ~3);
-            if (lo >= hi) lo = Math.max(minY, hi - 4);
-            if (lo < minY) lo = minY;
-            DensityVolume sub = new DensityVolume(1, hi - lo, 1, x, lo, z);
-            try (ScopedDensityBuffer buf = finalDensity.sampleVolume(sub)) {
-                for (int yi = sub.sizeY() - 1; yi >= 0; yi--) {
-                    int y = sub.blockY(yi);
-                    float d = buf.get(sub.indexUnchecked(0, yi, 0));
-                    BlockState state = ha.computeSubstance(x, y, z, d);
-                    if (state == null) state = defaultBlock;
-                    if (predicate.test(state)) return OptionalInt.of(y + 1);
-                }
-            }
-            hi = lo;
-            if (bandSize < 64) bandSize <<= 1;
-        }
-        return OptionalInt.empty();
-    }
-
-    /** Per-world lock-free direct-mapped cache for {@code NoiseBasedChunkGenerator.getBaseHeight} queries. */
+    /** Per-world lock-free direct-mapped cache for {@code NoiseBasedChunkGenerator.getFirstFreeHeight} queries. */
     public static HeightCache heightCache(RandomState state, NoiseGeneratorSettings settings) {
         LastHeightCache last = lastHeightCache;
         if (last != null && last.state.get() == state) {

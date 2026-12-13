@@ -203,6 +203,22 @@ public final class CoastForms {
         return NONE;
     }
 
+    /** Whether (x, z) lies on an atoll's emerged motu (zone 1) or shallow coral reef ring (zone 2, Y60..62.4). */
+    public boolean atollRing(int x, int z) {
+        int ci = x >> 8, cj = z >> 8, ti = ci >> MASK_BITS, tj = cj >> MASK_BITS;
+        if (ti < TAG_MIN || ti > TAG_MAX || tj < TAG_MIN || tj > TAG_MAX) {
+            int z0 = reefs.atollZone(x, z, inputs);
+            return z0 == 1 || z0 == 2;
+        }
+        int tag = VALID | (ti & TAG_MASK) << TAG_BITS | (tj & TAG_MASK);
+        int flags = readFlags(ci, cj, tag);
+        int st = (flags >>> S_ATOLL) & 3;
+        if (st == 0) st = storeState(ci, cj, tag, S_ATOLL, hasAtoll(ci, cj));
+        if (st != 2) return false;
+        int z0 = reefs.atollZone(x, z, inputs);
+        return z0 == 1 || z0 == 2;
+    }
+
     /** Lock-free coarse open-sea test over the pre-coastform ground (32-block grid matching {@code SeaReach}, with a +6%
      * cell margin so marine forms that raise islets or reefs never drop a bay below SeaReach's 1024-cell cutoff).
      * Rejects marine coast forms (fjords, skerries, reefs, atolls, sea cliffs) on enclosed inland sea-level pockets whose

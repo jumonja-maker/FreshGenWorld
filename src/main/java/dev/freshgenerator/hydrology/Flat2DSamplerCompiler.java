@@ -65,6 +65,14 @@ public final class Flat2DSamplerCompiler {
     private static final Map<DensitySampler, WeakReference<Float2D>> CACHE = new WeakHashMap<>();
     private static final Map<Integer, List<StructEntry>> STRUCT_CACHE = new HashMap<>();
 
+    /** Release the IR tables too. An evaluator already handed to a world remains valid. */
+    public static void clearOnStop() {
+        synchronized (CACHE) {
+            STRUCT_CACHE.clear();
+            CACHE.clear();
+        }
+    }
+
     /** Compiled 2D evaluator at {@code y = 0} with empty {@code ContextMap}. */
     @FunctionalInterface
     public interface Float2D {
@@ -1564,7 +1572,11 @@ public final class Flat2DSamplerCompiler {
                     int tmpC = alloc.next(), tmpT = alloc.next();
                     emitRef(mv, r.coord, alloc, hasScratch);
                     mv.visitVarInsn(FSTORE, tmpC);
-                    Label notLow = new Label(), inSeg = new Label(), done = new Label();
+                    Label notNaN = new Label(), notLow = new Label(), inSeg = new Label(), done = new Label();
+                    mv.visitVarInsn(FLOAD, tmpC); mv.visitVarInsn(FLOAD, tmpC); mv.visitInsn(FCMPG); mv.visitJumpInsn(IFEQ, notNaN);
+                    emitFloat(mv, Float.NaN);
+                    mv.visitJumpInsn(GOTO, done);
+                    mv.visitLabel(notNaN);
                     mv.visitVarInsn(FLOAD, tmpC); emitFloat(mv, r.loc0); mv.visitInsn(FCMPG); mv.visitJumpInsn(IFGE, notLow);
                     if (r.d0 == 0.0f) {
                         emitFloat(mv, r.val0);
@@ -1657,9 +1669,10 @@ public final class Flat2DSamplerCompiler {
                 }
                 case IrGradXZ g -> {
                     mv.visitVarInsn(ILOAD, g.isX ? 1 : 2);
+                    mv.visitInsn(I2L);
                     emitInt(mv, g.minCoord);
                     emitInt(mv, g.maxCoord);
-                    mv.visitMethodInsn(INVOKESTATIC, INT_Mth, "clamp", DESC_III_I, false);
+                    mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "clamp", "(JII)I", false);
                     emitInt(mv, g.fromCoord);
                     mv.visitInsn(ISUB);
                     mv.visitInsn(I2F);
@@ -1816,12 +1829,18 @@ public final class Flat2DSamplerCompiler {
             emitRef(mv, coordIds[br.coordIndex()], alloc, hasScratch);
             mv.visitVarInsn(FSTORE, tmpC);
 
+            Label done = new Label();
+            Label notNaN = new Label();
+            mv.visitVarInsn(FLOAD, tmpC); mv.visitVarInsn(FLOAD, tmpC); mv.visitInsn(FCMPG); mv.visitJumpInsn(IFEQ, notNaN);
+            emitFloat(mv, Float.NaN);
+            mv.visitJumpInsn(GOTO, done);
+            mv.visitLabel(notNaN);
+
             FieldRef locsField = fields.get(objToField.get(locs));
             mv.visitVarInsn(ALOAD, 0); mv.visitFieldInsn(GETFIELD, thisInternal, locsField.name, locsField.desc);
             mv.visitVarInsn(FLOAD, tmpC);
             mv.visitMethodInsn(INVOKESTATIC, INT_FastSpline, "findInterval", DESC_FA_F_I, false);
 
-            Label done = new Label();
             Label lowLbl = new Label();
             Label highLbl = new Label();
             Label[] table = new Label[last + 1];

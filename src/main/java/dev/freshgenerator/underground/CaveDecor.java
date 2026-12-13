@@ -23,10 +23,14 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.material.Fluids;
 
 /** The rock of the new caves of the current world (user request 30.11, docs/underworld-ocean-1.0.md, sections 1, 3-7),
  * dressed after the native cave features, only with blocks of the game and only where the stored biome (CaveBiomes) or
@@ -101,11 +105,12 @@ public record CaveDecor() implements Feature {
         var boxes = CaveWater.structures(level, x0, z0, craters.isEmpty() ? 20 : 48);
         // Lakes first: the ice caves freeze them (dress), the special caves keep none.
         var halls = dev.freshgenerator.landform.CaveHallDensity.model(state, noise.generatorSettings().value());
+        CaveVoids.Source voids = (cx, cz) -> CaveVoids.get(level, cx, cz);
         CaveWater.lakes(level, x0, z0, lo, surface, cols, seed, kind, cells, minY, field, layers, landforms, halls, boxes,
-                (cx, cz) -> CaveVoids.get(level, cx, cz), p);
+                voids, p);
         // The rivers of the karst before anything grows in the passages: their water stood on the plants of a garden hall and
         // leaned on them, and an update beside it broke the plant and let it run (code review 01.12).
-        rivers(level, field, landforms, layers, x0, z0, p, q);
+        rivers(level, field, landforms, layers, x0, z0, minY, seed, boxes, cols.craters, voids, p, q);
         IceDecor ice = iceSections == null ? null : new IceDecor(level, chunk, x0, z0, boxes, craters, seed, iceSections);
         if (any) dress(level, chunk, kind, cells, x0, z0, minY, seed, surface, ground, ice, p, q);
         // The halls of the cave biomes (after the lakes: their shores take clay and dripleaf, the ice halls freeze them):
@@ -121,13 +126,13 @@ public record CaveDecor() implements Feature {
         dolineFloors(level, generator, kind, cells, field, x0, z0, minY, seed, surface, p);
         CaveDressing.dress(level, chunk, x0, z0, lo, hi, surface, ground, field, layers, cols, seed, kind, cells, minY, tubed, throat, p);
         if (any) hotRock(level, chunk, kind, cells, x0, z0, minY, seed, p);
-        // The running water last: the seeps under the rivers and lakes of the surface, the springs of the wet rock.
-        CaveWater.seeps(level, chunk, x0, z0, field, seed, craters, p);
-        CaveWater.springs(level, chunk, x0, z0, lo, surface, cols, seed, p);
         if (ice != null) ice.galleries(surface, halls, CaveVoids.get(level, x0 >> 4, z0 >> 4));
         IceCraterDecor.dress(level, x0, z0, seed, craters, boxes);
         // Run icicle heat and detached ice-scrap cleanup safely inside FEATURES (3x3 lock, before LIGHT).
         if (iceSections != null) IcicleStability.finishInFeatures(level, chunk, x0, z0, boxes);
+        // Running cave water very last so no later cave pass can plug a spring mouth or seep drop.
+        CaveWater.seeps(level, chunk, x0, z0, field, seed, craters, boxes, p);
+        CaveWater.springs(level, chunk, x0, z0, lo, surface, cols, seed, boxes, p);
     }
 
     /** The place of the columns of a chunk for its cave water and dressing. */
@@ -749,94 +754,228 @@ public record CaveDecor() implements Feature {
 
     // ---- underground rivers of the karst -------------------------------------------------------------------------------
 
-    /** Deepest water a river or lake of the karst stands over its floor at the water table. */
-    static final int RIVER_DEPTH = 5;
+    /** Deepest water a river or lake of the karst stands over its floor at the water table (covers vadose keyhole canyons). */
+    static final int RIVER_DEPTH = 8;
+    /** Rings of columns round the chunk the karst rivers read: 2 rings (20 x 20) allow a pure, symmetric, finite-radius
+     * interior/rim classification from immutable CaveVoids with zero chunk-order dependence and zero chunk-border water walls. */
+    static final int RIVER_RING = 2;
 
-    private static void rivers(WorldGenLevel level, HydroField field, LandformDensity.World landforms, UnderLayers layers,
-                               int x0, int z0, BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
+    static void rivers(WorldGenLevel level, HydroField field, LandformDensity.World landforms, UnderLayers layers,
+                       int x0, int z0, int minY, long seed, java.util.List<BoundingBox> boxes,
+                       java.util.List<IceLavaCraters.Crater> craters, CaveVoids.Source voids,
+                       BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
+        final int cx0 = x0 >> 4, cz0 = z0 >> 4;
+        CaveVoids.Snap[] snaps = new CaveVoids.Snap[9];
+        snaps[4] = voids.get(cx0, cz0);
+        if (snaps[4] == null) return;
         BaseTerrain terrain = field.model().terrain();
-        BlockState water = Blocks.WATER.defaultBlockState();
-        // The water of every column of the chunk and of the two rings round it (surface w, floor), then held: a column keeps
-        // its water only where every side at every level up to w is rock, water or a column that holds water to that level -
-        // repeated until nothing changes. Without it a source stood with a face against the air of a column skipped beside
-        // it (floor too deep, deep dark, the edge of the karst) and poured into the passages below at the first update
-        // (code review 30.11). The rings read the neighbours' blocks as their own pass left them: air and water are passage,
-        // a plant there is a plant (no water of theirs). The first ring is held too, by the second: a column of the ring
-        // that the neighbour drops for its own ring was counted as water here, and the water of this chunk stood against its
-        // air (code review 01.12). In this chunk a plant is passage: the water takes its place.
         final int m = RIVER_RING, side = 16 + 2 * m;
+        // Fast check: skip chunks completely outside any karst zone before reading neighbour chunks or climate lattice.
+        boolean anyKarst = false;
+        for (int dz = -m; dz < 16 + m && !anyKarst; dz += 4)
+            for (int dx = -m; dx < 16 + m; dx += 4)
+                if (layers.karst(x0 + dx, z0 + dz) > UnderLayers.KARST - 0.02) { anyKarst = true; break; }
+        if (!anyKarst) return;
+
+        ChunkAccess[] chunks = new ChunkAccess[9];
+        boolean region = level instanceof net.minecraft.server.level.WorldGenRegion;
+        for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
+            int idx = j * 3 + i;
+            if (idx != 4) snaps[idx] = voids.get(cx0 - 1 + i, cz0 - 1 + j);
+            if (region) chunks[idx] = level.getChunk(cx0 - 1 + i, cz0 - 1 + j);
+        }
+        int maxY = minY + level.getHeight();
+        int wx0 = x0 - 16, wz0 = z0 - 16;
+
+        // Precompute smooth climate eligibility on the 32-block HydroModel lattice covering [x0-m .. x0+15+m] (at most 3x3 nodes).
+        int gi0 = (int) Math.floor((x0 - m - 15.5) / 32.0), gj0 = (int) Math.floor((z0 - m - 15.5) / 32.0);
+        double[] climGrid = new double[9];
+        for (int jj = 0; jj < 3; jj++) for (int ii = 0; ii < 3; ii++) {
+            HydroClimate.Setting s = field.model().setting(HydroModel.nodeAt((gi0 + ii) << 5, (gj0 + jj) << 5));
+            climGrid[jj * 3 + ii] = (s == HydroClimate.Setting.ARCTIC || s == HydroClimate.Setting.DESERT || s == HydroClimate.Setting.BADLANDS) ? 1.0 : 0.0;
+        }
+
         int[] wl = new int[side * side], fl = new int[side * side];
         boolean any = false;
         for (int dz = -m; dz < 16 + m; dz++) for (int dx = -m; dx < 16 + m; dx++) {
             int i = (dz + m) * side + dx + m;
             wl[i] = Integer.MIN_VALUE;
             int x = x0 + dx, z = z0 + dz;
-            HydroClimate.Setting setting = field.model().setting(HydroModel.nodeAt(x, z));
-            if (setting == HydroClimate.Setting.DESERT || setting == HydroClimate.Setting.BADLANDS) continue;
+            double k = layers.karst(x, z);
+            if (k <= UnderLayers.KARST) continue;
+            // Smooth bilinear climate blend (eliminates 32-block HydroModel grid cliffs along chunk borders).
+            double gx = (x - 15.5) / 32.0 - gi0, gz = (z - 15.5) / 32.0 - gj0;
+            int ci = Math.clamp((int) Math.floor(gx), 0, 1), cj = Math.clamp((int) Math.floor(gz), 0, 1);
+            double fx = Math.clamp(gx - ci, 0, 1), fz = Math.clamp(gz - cj, 0, 1);
+            double sx = fx * fx * (3 - 2 * fx), sz = fz * fz * (3 - 2 * fz);
+            double c0 = climGrid[cj * 3 + ci] + (climGrid[cj * 3 + ci + 1] - climGrid[cj * 3 + ci]) * sx;
+            double c1 = climGrid[(cj + 1) * 3 + ci] + (climGrid[(cj + 1) * 3 + ci + 1] - climGrid[(cj + 1) * 3 + ci]) * sx;
+            double climateBlock = c0 + (c1 - c0) * sz;
+            if (climateBlock >= 0.90) continue;
+
             double ground = terrain.at(x, z);
-            if (layers.karst(x, z) <= UnderLayers.KARST - 0.05) continue;
+            if (ground < 58 || UnderLayers.coastal(terrain, x, z)) continue;
             double geo = layers.geothermal(landforms, x, z);
-            if (!layers.karstRegion(x, z, 0, ground < 58, setting == HydroClimate.Setting.ARCTIC, geo) || UnderLayers.coastal(terrain, x, z)) continue;
-            int w = (int) Math.floor(layers.table(terrain, x, z));
+            if (geo >= 0.20) continue;
+
+            // Smoothly taper the water table downward near karst, climate, geothermal, coastal and deep-dark margins so
+            // underground rivers naturally shallow onto their beds instead of stopping in abrupt cliffs.
+            double baseTable = layers.table(terrain, x, z);
+            double karstDrop = 6.0 * (1.0 - smooth01(UnderLayers.KARST, UnderLayers.KARST + 0.025, k));
+            double climDrop = 6.0 * smooth01(0.15, 0.90, climateBlock);
+            double geoDrop = 6.0 * smooth01(0.14, 0.20, geo);
+            double groundDrop = 6.0 * (1.0 - smooth01(58.0, 66.0, ground));
+            double deepDrop = 0.0;
+            if (baseTable < layers.deepTop(x, z) + 8.0) {
+                double quiet = layers.quiet(x, z, geo, false);
+                deepDrop = 6.0 * smooth01(0.42, 0.50, quiet);
+            }
+            double drop = Math.max(Math.max(karstDrop, climDrop), Math.max(Math.max(geoDrop, groundDrop), deepDrop));
+            int w = (int) Math.floor(baseTable - drop + 0.22 * noise(seed, 71, x, z, 11));
             if (w < UnderLayers.KARST_FLOOR || w > ground - 14) continue;
-            boolean own = dx >= 0 && dx < 16 && dz >= 0 && dz < 16;
-            int k = kindOf(level.getBiome(x, w, z));
-            if (k == DEEP || k == MAGMA || isIce(k)) continue;
-            // The water surface lies in the open passage; below it, the floor within RIVER_DEPTH blocks - a block that holds
-            // water (a plant on the floor is no floor: the water stood on it and ran out when it broke).
-            if (!open(level.getBlockState(p.set(x, w, z)), own)) continue;
+            if (IceCraterDecor.thermal(craters, x, w, z)) continue;
+
+            int si = (x - wx0) >> 4, sj = (z - wz0) >> 4;
+            int sIdx = sj * 3 + si;
+            CaveVoids.Snap snap = snaps[sIdx];
+            if (snap == null) continue;
+            ChunkAccess ch = chunks[sIdx];
+            int biomeKind = kindOf(ch != null ? ch.getBiome(x, w, z) : level.getBiome(x, w, z));
+            if (biomeKind == DEEP || biomeKind == MAGMA || isIce(biomeKind)) continue;
+
+            // Read immutable post-noise voids so neighbour decoration order (moss carpets, stalagmites, rims) cannot alter wl/fl.
+            if (!riverOpen(snap, ch, level, minY, maxY, x, w, z, p)) continue;
             int floor = w - 1;
-            while (floor >= w - RIVER_DEPTH && open(level.getBlockState(q.set(x, floor, z)), own)) floor--;
-            if (floor < w - RIVER_DEPTH || !holds(level.getBlockState(q.set(x, floor, z)))) continue;
+            while (floor >= w - RIVER_DEPTH && riverOpen(snap, ch, level, minY, maxY, x, floor, z, q)) floor--;
+            if (floor < w - RIVER_DEPTH || !riverSolid(snap, ch, level, minY, maxY, x, floor, z, q)) continue;
+            if (!boxes.isEmpty() && CaveWater.nearPiece(boxes, x, floor + 1, w, z)) continue;
             wl[i] = w; fl[i] = floor;
-            any |= own;
+            if (dx >= 0 && dx < 16 && dz >= 0 && dz < 16) any = true;
         }
         if (!any) return;
-        for (boolean changed = true; changed; ) {
-            changed = false;
-            for (int dz = 1 - m; dz < 15 + m; dz++) for (int dx = 1 - m; dx < 15 + m; dx++) {
-                int i = (dz + m) * side + dx + m;
-                if (wl[i] == Integer.MIN_VALUE) continue;
-                boolean held = true;
-                for (int d = 0; d < 4 && held; d++) {
-                    int nx = dx + SIDES[d][0], nz = dz + SIDES[d][1], n = (nz + m) * side + nx + m;
-                    for (int y = fl[i] + 1; y <= wl[i] && held; y++) {
-                        if (wl[n] != Integer.MIN_VALUE && fl[n] < y && wl[n] >= y) continue;
-                        if (!holds(level.getBlockState(p.set(x0 + nx, y, z0 + nz)))) held = false;
-                    }
+
+        // Classify interior water columns on [-1..16] (symmetric across every chunk border because m = 2).
+        // A column is interior water iff every face neighbour at every level y in (fl, wl] is either solid rock or a valid
+        // river column (wl[n] >= y && fl[n] < y). Exposed boundary columns with at least one interior water neighbour become
+        // solid-founded travertine/rock rims holding the river watertight with zero floating water walls and zero cascade across chunks.
+        boolean[] interior = new boolean[side * side];
+        for (int dz = -1; dz <= 16; dz++) for (int dx = -1; dx <= 16; dx++) {
+            int i = (dz + m) * side + dx + m;
+            if (wl[i] == Integer.MIN_VALUE) continue;
+            boolean ok = true;
+            for (int d = 0; d < 4 && ok; d++) {
+                int nx = dx + SIDES[d][0], nz = dz + SIDES[d][1], n = (nz + m) * side + nx + m;
+                int wx = x0 + nx, wz = z0 + nz;
+                int si = (wx - wx0) >> 4, sj = (wz - wz0) >> 4;
+                int sIdx = sj * 3 + si;
+                CaveVoids.Snap nSnap = snaps[sIdx];
+                ChunkAccess nCh = chunks[sIdx];
+                for (int y = fl[i] + 1; y <= wl[i] && ok; y++) {
+                    if (wl[n] != Integer.MIN_VALUE && fl[n] < y && wl[n] >= y) continue;
+                    if (!riverSolid(nSnap, nCh, level, minY, maxY, wx, y, wz, p)) ok = false;
                 }
-                if (!held) { wl[i] = Integer.MIN_VALUE; changed = true; }
             }
+            interior[i] = ok;
         }
+
+        BlockState water = Blocks.WATER.defaultBlockState();
+        BlockState calcite = Blocks.CALCITE.defaultBlockState();
+        BlockState dripstone = Blocks.DRIPSTONE_BLOCK.defaultBlockState();
+        BlockState deepslate = Blocks.DEEPSLATE.defaultBlockState();
+        BlockState stone = Blocks.STONE.defaultBlockState();
+
         for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
             int i = (dz + m) * side + dx + m;
             if (wl[i] == Integer.MIN_VALUE) continue;
-            for (int y = fl[i] + 1; y <= wl[i]; y++) {
-                // A block that holds water in itself (a waterlogged dripstone, slab, stair) stays, wet: water written over a
-                // drowned stalagmite left its tip standing on a plain source, which cannot bear it (audit 03.12, seed
-                // 374220604683044450 X6692 Y-28 Z-7480).
-                BlockState now = level.getBlockState(p.set(x0 + dx, y, z0 + dz));
-                if (now.hasProperty(BlockStateProperties.WATERLOGGED)) {
-                    if (!now.getValue(BlockStateProperties.WATERLOGGED)) level.setBlock(p, now.setValue(BlockStateProperties.WATERLOGGED, true), 2);
-                    continue;
+            int wx = x0 + dx, wz = z0 + dz;
+            if (interior[i]) {
+                for (int y = fl[i] + 1; y <= wl[i]; y++) {
+                    BlockState now = level.getBlockState(p.set(wx, y, wz));
+                    if (IceDecor.nativeIceFeature(now)) continue;
+                    // A block that holds water in itself (a waterlogged dripstone, slab, stair) stays, wet: water written over a
+                    // drowned stalagmite left its tip standing on a plain source, which cannot bear it (audit 03.12, seed
+                    // 374220604683044450 X6692 Y-28 Z-7480).
+                    if (now.hasProperty(BlockStateProperties.WATERLOGGED)) {
+                        if (!now.getValue(BlockStateProperties.WATERLOGGED)) level.setBlock(p, now.setValue(BlockStateProperties.WATERLOGGED, true), 2);
+                        continue;
+                    }
+                    if (now.isAir() || now.getFluidState().is(Fluids.WATER) || (now.is(Blocks.ICE) && y < wl[i])
+                            || CaveWater.drowns(now) || (now.getFluidState().isEmpty() && now.is(BlockTags.WASHED_AWAY_BY_FLUIDS))) {
+                        if (y == wl[i] && now.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                                && now.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER
+                                && level.getBlockState(q.set(wx, y + 1, wz)).is(now.getBlock())) {
+                            level.setBlock(q, Blocks.AIR.defaultBlockState(), 2);
+                        }
+                        level.setBlock(p.set(wx, y, wz), water, 2);
+                    }
                 }
-                level.setBlock(p, water, 2);
+            } else {
+                // Exposed border column: only build a solid-founded rim where it directly holds back an interior water neighbour.
+                int rimTop = Integer.MIN_VALUE;
+                for (int d = 0; d < 4; d++) {
+                    int nx = dx + SIDES[d][0], nz = dz + SIDES[d][1], n = (nz + m) * side + nx + m;
+                    if (interior[n] && fl[i] < wl[n]) {
+                        int top = Math.min(wl[i], wl[n]);
+                        if (top > rimTop) rimTop = top;
+                    }
+                }
+                if (rimTop == Integer.MIN_VALUE || rimTop <= fl[i]) continue;
+                boolean waterStep = false;
+                for (int d = 0; d < 4; d++) {
+                    int nx = dx + SIDES[d][0], nz = dz + SIDES[d][1], n = (nz + m) * side + nx + m;
+                    if (wl[n] != Integer.MIN_VALUE && wl[n] < rimTop) { waterStep = true; break; }
+                }
+                for (int y = fl[i] + 1; y <= rimTop; y++) {
+                    BlockState now = level.getBlockState(p.set(wx, y, wz));
+                    if (IceDecor.nativeIceFeature(now)) continue;
+                    // Never overwrite existing full solid rock/ore; replace air, water, ice, plants or thin non-full dripstone.
+                    if (!now.isAir() && now.getFluidState().isEmpty() && !now.is(Blocks.ICE)
+                            && !CaveWater.drowns(now) && !now.is(BlockTags.WASHED_AWAY_BY_FLUIDS)
+                            && !now.is(Blocks.POINTED_DRIPSTONE)) continue;
+                    if (y == rimTop && now.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                            && now.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER
+                            && level.getBlockState(q.set(wx, y + 1, wz)).is(now.getBlock())) {
+                        level.setBlock(q, Blocks.AIR.defaultBlockState(), 2);
+                    }
+                    BlockState rimBlock;
+                    if (y == rimTop) {
+                        double u = unit(seed ^ 0x470B5L, wx, y, wz);
+                        if (waterStep) rimBlock = u < 0.65 ? calcite : dripstone;
+                        else rimBlock = u < 0.45 ? dripstone : (y < 0 ? deepslate : stone);
+                    } else {
+                        rimBlock = y < 0 ? deepslate : stone;
+                    }
+                    level.setBlock(p.set(wx, y, wz), rimBlock, 2);
+                }
             }
         }
     }
-    /** Rings of columns round the chunk the karst rivers read. Two rings (the inner held by the outer) took 61 -> 20
-     * spills of an underground window (seed 2718281828 X400 Z500) but left 330 of ~800 blocks of river water; one ring
-     * keeps 530 with the spills of 9d73e920 (60) - cave water that runs on underground, no defect by the project's rules
-     * (leaks are judged on the surface). The water on garden plants (audit 01.12 B6) is gone with either: the rivers
-     * come before the halls are dressed. */
-    static final int RIVER_RING = 1;
-    /** Open passage for the karst water: in this chunk (passage), in a neighbour's air and water only - a plant there was
-     * set where the neighbour's own pass put no water. */
-    private static boolean open(BlockState s, boolean own) { return own ? passage(s) : s.isAir() || s.getFluidState().is(FluidTags.WATER); }
-    /** A block of open passage the karst water fills: air, water already standing there, or a block the water washes away
-     * (BlockTags.WASHED_AWAY_BY_FLUIDS: plants, lichen, vines, moss carpets). Not lava. */
-    static boolean passage(BlockState s) {
-        return s.isAir() || s.getFluidState().is(FluidTags.WATER) || s.getFluidState().isEmpty() && s.is(BlockTags.WASHED_AWAY_BY_FLUIDS);
+
+    private static BlockState riverBlock(ChunkAccess ch, WorldGenLevel level, int minY, int maxY, int x, int y, int z, BlockPos.MutableBlockPos p) {
+        if (ch != null && y >= minY && y < maxY)
+            return ch.getSection((y - minY) >> 4).getBlockState(x & 15, y & 15, z & 15);
+        return level.getBlockState(p.set(x, y, z));
+    }
+
+    private static boolean riverOpen(CaveVoids.Snap snap, ChunkAccess ch, WorldGenLevel level, int minY, int maxY, int x, int y, int z, BlockPos.MutableBlockPos p) {
+        if (snap == null) return false;
+        BlockState now = riverBlock(ch, level, minY, maxY, x, y, z, p);
+        if (snap.open(x, y, z)) return !now.getFluidState().is(Fluids.LAVA) && !IceDecor.nativeIceFeature(now);
+        // Vanilla dripstone_cluster digs 1-block water pools into noise rock right before CaveDecor; treat those water cells
+        // as open bed so the floor scan reaches the rock beneath instead of rejecting the column at chunk borders.
+        return now.getFluidState().is(Fluids.WATER);
+    }
+
+    private static boolean riverSolid(CaveVoids.Snap snap, ChunkAccess ch, WorldGenLevel level, int minY, int maxY, int x, int y, int z, BlockPos.MutableBlockPos p) {
+        if (snap == null || snap.open(x, y, z)) return false;
+        return holds(riverBlock(ch, level, minY, maxY, x, y, z, p));
+    }
+
+    private static double smooth01(double a, double b, double x) {
+        if (x <= a) return 0;
+        if (x >= b) return 1;
+        double t = (x - a) / (b - a);
+        return t * t * (3 - 2 * t);
     }
     /** A block that holds the karst water beside or under it: no fluid, and not washed away by it (rock, earth, a
      * speleothem) - a fern or a strand of lichen in the wall of a neighbour held the water until an update broke it (code
@@ -864,12 +1003,16 @@ public record CaveDecor() implements Feature {
             double u = unit(seed ^ 0x5EED, x, top, z);
             p.set(x, top + 1, z);
             if (u < 0.010) {
-                if (tree == null) {
-                    boolean warm = field.model().setting(HydroModel.nodeAt(x, z)) == HydroClimate.Setting.TROPICAL;
-                    tree = level.registryAccess().lookupOrThrow(Registries.FEATURE)
-                            .getOptional(Identifier.withDefaultNamespace(warm ? "jungle_tree_no_vine" : "oak")).orElse(null);
+                var snow = dev.freshgenerator.climate.SnowCover.of(level.getLevel());
+                boolean frozenDoline = snow != null && snow.cold(x, top + 1, z);
+                if (!frozenDoline) {
+                    if (tree == null) {
+                        boolean warm = field.model().setting(HydroModel.nodeAt(x, z)) == HydroClimate.Setting.TROPICAL;
+                        tree = level.registryAccess().lookupOrThrow(Registries.FEATURE)
+                                .getOptional(Identifier.withDefaultNamespace(warm ? "jungle_tree_no_vine" : "oak")).orElse(null);
+                    }
+                    if (tree != null) tree.place(level, generator, RandomSource.create(GradientNoise.mix(seed ^ x * 31L ^ z * 17L)), p.immutable());
                 }
-                if (tree != null) tree.place(level, generator, RandomSource.create(GradientNoise.mix(seed ^ x * 31L ^ z * 17L)), p.immutable());
             } else if (u < 0.40) level.setBlock(p, Blocks.SHORT_GRASS.defaultBlockState(), 2);
             else if (u < 0.52) level.setBlock(p, Blocks.FERN.defaultBlockState(), 2);
         }
@@ -893,6 +1036,9 @@ public record CaveDecor() implements Feature {
      * noise again. */
     private record Noise(long key, GradientNoise noise) { }
     private static final java.util.concurrent.atomic.AtomicReferenceArray<Noise> NOISES = new java.util.concurrent.atomic.AtomicReferenceArray<>(64);
+    public static void clearLast() {
+        for (int i = 0; i < 64; i++) NOISES.setRelease(i, null);
+    }
     /** A seeded 2-D noise of the decoration (about -0.7..0.7), period in blocks. */
     static double noise(long seed, int salt, double x, double z, double period) {
         long key = seed * 31 + salt;

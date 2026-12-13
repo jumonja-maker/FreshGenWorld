@@ -13,7 +13,7 @@ fi
 scratch=$(mktemp -d "$PWD/build/structure-worlds-$seed.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 for mode in fg vanilla;do
- label="$mode-$seed";preset=minecraft:normal;expected=minecraft:overworld
+ label="$mode-$seed";preset=freshgenerator_audit:vanilla_control;expected=minecraft:overworld
  if [ "$mode" = fg ];then preset=freshgenerator:world;expected=freshgenerator:highlands_v2;fi
  run="$scratch/$mode"
  mkdir -p "$run"
@@ -50,7 +50,7 @@ PROPS
   grep -q 'FRESHGENERATOR_ENVELOPE_PASS' "$report/$label.log"
  fi
 done
-python3 - "$seed" "$report" "$source_commit" <<'PY'
+"${PYTHON:-python3}" - "$seed" "$report" "$source_commit" <<'PY'
 import hashlib
 import json
 import pathlib

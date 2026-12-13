@@ -79,27 +79,27 @@ public final class CaveSpot {
     }
 
     /** A place to stand (the block of the feet: {x, y, z}) in the cell column (qx, qz) in a wanted cave biome, the highest
-     * one, or null (also once the search has spent BUDGET on places: the search runs on the server thread). */
+     * one, or null (also once the search has exhausted its deterministic column probe budget on the server thread). */
     public int[] find(int qx, int qz, Predicate<Holder<Biome>> wanted) {
         if (spent >= columnBudget) return null;
-        long t0 = System.nanoTime();
         boolean was = dev.freshgenerator.hydrology.HydrologyDensity.readBuiltOnly(true);
         try {
             held = false;
+            spent++;
             int[] s = findIn(qx, qz, wanted);
             if (s != null || !held) return s;
             // The probe column may hold the biome but has no place to stand: the cell columns round it, over the square the
             // probe stands for (the search steps 32 blocks; small caves of a rare biome fell between the probes - lush caves
             // 1.4 km from the spawn of seed 13579 were not found, audit 30.11).
             for (int[] o : AROUND) {
-                if (spent + (System.nanoTime() - t0) >= columnBudget) break;
+                if (spent >= columnBudget) break;
+                spent++;
                 s = findIn(qx + o[0], qz + o[1], wanted);
                 if (s != null) return s;
             }
             return null;
         } finally {
             dev.freshgenerator.hydrology.HydrologyDensity.readBuiltOnly(was);
-            spent += System.nanoTime() - t0;
         }
     }
     /** Cell columns round a probe (cells of 4 blocks): two and four cells out. */
@@ -108,24 +108,24 @@ public final class CaveSpot {
             {4, 4}, {4, -4}, {-4, 4}, {-4, -4}};
     /** Whether the last column read may hold the wanted biome (its fields allow it). */
     private boolean held;
-    /** Time a search may spend on places to stand (ns): a search that fails holds the server thread about as long as a
-     * failed native one (10-13 s, audit 30.11). */
-    static final long BUDGET = 10_000_000_000L;
-    private long spent;
-    private long columnBudget = BUDGET;
+    /** Deterministic probe budget (columns checked) replacing wall-clock nanoTime so /locate biome is CPU-speed independent. */
+    static final int BUDGET = 4096;
+    private int spent;
+    private int columnBudget = BUDGET;
 
     /** A search limited to the ice tiers can inspect exact hall sites as well as the native grid columns. */
     public void reserveHallSearch() { columnBudget = BUDGET * 3 / 4; }
 
     public net.minecraft.core.BlockPos iceHallSpot(net.minecraft.server.level.ServerLevel server, int ox, int oz,
                                                     int radius, Predicate<Holder<Biome>> wanted, int remainingChecks) {
-        long deadline = System.nanoTime() + Math.max(0L, BUDGET - spent);
+        int hallBudget = Math.max(0, BUDGET - spent);
         int cell = dev.freshgenerator.core.CaveHalls.CELL, ci = Math.floorDiv(ox, cell), cj = Math.floorDiv(oz, cell);
         int rings = radius / cell + 1;
         for (int r = 0; r <= rings; r++) {
             for (int dj = -r; dj <= r; dj++) for (int di = -r; di <= r; di++) {
                 if (Math.max(Math.abs(di), Math.abs(dj)) != r) continue;
-                if (remainingChecks <= 0 || System.nanoTime() >= deadline) return null;
+                if (remainingChecks <= 0 || hallBudget <= 0) return null;
+                hallBudget--;
                 var h = caves.iceHall(ci + di, cj + dj, wanted);
                 if (h == null) continue;
                 // Pillars can stand in the very centre. Choose a genuinely open floor from the carved shape.
@@ -135,7 +135,7 @@ public final class CaveSpot {
                     if (dx * dx + dz * dz > (long) radius * radius) continue;
                     int y = (int)Math.ceil(h.floor(x, z)) + 1;
                     if (h.density(x, y + 2, z, 2) >= 0 || IceLavaCraters.possibleThermal(seed, x, y, z)) continue;
-                    if (remainingChecks-- <= 0 || System.nanoTime() >= deadline) return null;
+                    if (remainingChecks-- <= 0 || hallBudget-- <= 0) return null;
                     var at = refine(server, new int[] {x, y, z}, wanted);
                     if (at != null) {
                         dx = (long)at.getX() - ox; dz = (long)at.getZ() - oz;

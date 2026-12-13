@@ -14,7 +14,7 @@ import java.util.List;
 /** A village as the road planner sees it: its buildings (roads keep off them), its streets and street ends (where a
  * road starts), its centre and its kind. Plain data of the village the world really builds (the same Structure.generate,
  * the same water rule). */
-record VillagePlan(int x, int z, int y, String type, int[][] buildings, int[][] streets, List<RoadRouter.Exit> exits, int[] box) {
+record VillagePlan(int x, int z, int y, String type, int[][] buildings, int[][] streets, List<RoadRouter.Exit> exits, int[] box, int tier) {
     /** Street ends are the preferred starts; other street pieces cost a little more. */
     static final double STREET_BIAS = 12;
 
@@ -42,7 +42,7 @@ record VillagePlan(int x, int z, int y, String type, int[][] buildings, int[][] 
         String type = named >= 0 ? structureId.substring(named + "village_".length()) : structureId; // a datapack's village keeps its id
         return new VillagePlan((all.minX() + all.maxX()) / 2, (all.minZ() + all.maxZ()) / 2, y, type,
                 buildings.toArray(new int[0][]), streets.toArray(new int[0][]), List.copyOf(exits),
-                new int[]{all.minX(), all.minZ(), all.maxX(), all.maxZ()});
+                new int[]{all.minX(), all.minZ(), all.maxX(), all.maxZ()}, dev.freshgenerator.village.VillageDetails.tier(start));
     }
 
     /** Whether a column is inside a building (with a margin). */

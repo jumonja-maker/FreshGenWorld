@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Unmodified A/A references, candidate and reload, with identical read-only observers.
 set -euo pipefail
+# These frozen comparisons splice 26.3 sources and need the original history.
+if ! grep -q '^minecraft_version=26\.3$' "$(dirname "$0")/../gradle.properties"; then
+  echo "Archived MC 26.3 comparison. Use its original checkout. For 26.4 see scripts/README.md." >&2
+  exit 2
+fi
 cd "$(dirname "$0")/.."
 seed=${1:-42};scope=${2:-fresh};[[ "$seed" =~ ^-?[0-9]+$ ]];[[ "$scope" = fresh || "$scope" = normal ]]
 root=$PWD;reference=319c9060109ff29e894a35e45d92f604f845d2c5;candidate=$(git rev-parse HEAD)

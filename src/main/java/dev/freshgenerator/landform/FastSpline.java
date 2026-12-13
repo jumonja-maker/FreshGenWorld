@@ -105,6 +105,7 @@ public final class FastSpline {
         public float a() { return a; }
         public float b() { return b; }
         public float eval(float c) {
+            if (Float.isNaN(c)) return Float.NaN;
             if (c < loc0) return d0 == 0.0f ? val0 : val0 + d0 * (c - loc0);
             if (!(c < loc1)) return d1 == 0.0f ? val1 : val1 + d1 * (c - loc1);
             float t = (c - loc0) / span;
@@ -142,6 +143,7 @@ public final class FastSpline {
         }
         public DensitySampler coord() { return coord; }
         public float eval(float c) {
+            if (Float.isNaN(c)) return Float.NaN;
             int i = findInterval(locs, c);
             if (i < 0) {
                 float d = derivs[0];
@@ -182,6 +184,7 @@ public final class FastSpline {
             }
         }
         public float eval(float c) {
+            if (Float.isNaN(c)) return Float.NaN;
             int i = findInterval(locs, c);
             if (i < 0) {
                 float d = derivs[0];
@@ -282,6 +285,7 @@ public final class FastSpline {
             if (node instanceof LeafBranchNode lb) return lb.eval(st.coord(coords, lb.coordIndex));
             BranchNode br = (BranchNode) node;
             float c = st.coord(coords, br.coordIndex);
+            if (Float.isNaN(c)) return Float.NaN;
             float[] locs = br.locs, derivs = br.derivs;
             int i = findInterval(locs, c);
             int last = locs.length - 1;
@@ -343,6 +347,7 @@ public final class FastSpline {
                 bufs[ci] = buf;
             }
             float c = buf.get(idx);
+            if (Float.isNaN(c)) return Float.NaN;
             float[] locs = br.locs, derivs = br.derivs;
             int i = findInterval(locs, c);
             int last = locs.length - 1;
