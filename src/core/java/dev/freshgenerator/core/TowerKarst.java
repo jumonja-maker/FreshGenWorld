@@ -143,6 +143,19 @@ public final class TowerKarst {
         }
         return out;
     }
+    /** Difference above the local slope, which need not coincide with the lowest point at the tower foot. */
+    public double uplift(int x, int z, CoastForms.Inputs in) {
+        return uplift(x, z, in, null);
+    }
+
+    double uplift(int x, int z, CoastForms.Inputs in, Fjords fjords) {
+        double roof = apply(x, z, Double.NEGATIVE_INFINITY, in);
+        if (roof == Double.NEGATIVE_INFINITY) return 0;
+        double before = in.ground(x, z);
+        if (fjords != null) before = fjords.apply(x, z, before, in);
+        return Math.max(0, roof - before);
+    }
+
     /** How far the towers raise the ground at (x, z) over their own foot (0 away from them): the drainage model carves its
      * valleys into the ground under a tower and keeps the tower standing on it (a valley side within 100 blocks of every
      * stream cut the towers of a lowland down to a stump of 6 blocks, seed 8675309 X-5510 Z3558). */

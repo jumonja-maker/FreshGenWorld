@@ -87,7 +87,7 @@ public final class DynamicTreeWorldgen {
     }
     /** null delegates to the unmodified native feature, false is an ordinary rejected candidate. */
     public static Boolean selected(WorldGenLevel level,ChunkGenerator generator,BlockPos origin,TreeFeature feature) {
-        if(!FreshWorld.is(generator))return null;
+        if(!dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level,generator))return null;
         String biome=biome(level,origin); TreeSpecies s=identify(feature,biome);
         if(s==null)return null;
         boolean bush=feature.foliagePlacer() instanceof BushFoliagePlacer;
@@ -102,17 +102,18 @@ public final class DynamicTreeWorldgen {
     public static boolean placeSpecies(WorldGenLevel level,BlockPos origin,TreeSpecies species,boolean forced,int pulseBudget) {
         if(pulseBudget<1 || pulseBudget>TreeGrowthSolver.MAX_AGE)throw new IllegalArgumentException("Invalid tree pulse budget");
         var generator=level.getLevel().getChunkSource().getGenerator();
-        if(!FreshWorld.is(generator))return false;
+        if(!dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level,generator))return false;
         return place(level,generator,origin,species,forced,pulseBudget,species==TreeSpecies.JUNGLE && pulseBudget<=5,false,false,biome(level,origin));
     }
-    private static String biome(WorldGenLevel level,BlockPos p) {
+    static String biome(WorldGenLevel level,BlockPos p) {
         return level.getBiome(p).unwrapKey().map(key->key.identifier().toString()).orElse("");
     }
     private static TreeSiteForces understory(TreeSiteForces f) {
         var s=f.site();
         return TreeSiteForces.of(new TreeSiteForces.Site(s.seed(),s.x(),s.y(),s.z(),s.biome(),s.gx(),s.gz(),s.convexity(),
                 s.temperature(),s.moisture(),s.snowMargin(),s.wetDistance(),s.aboveWater(),s.aquifer(),s.competition(),
-                s.exposure(),s.edgeLightX(),s.edgeLightZ(),s.toWaterX(),s.toWaterZ(),Math.min(.09,s.cohort()),s.stand()));
+                s.exposure(),s.edgeLightX(),s.edgeLightZ(),s.toWaterX(),s.toWaterZ(),Math.min(.09,s.cohort()),s.stand()),
+                false,f.heightScale());
     }
     /** Safe terrain-read gate in MC 26.4: WorldGenRegion.hasChunk returns true out to radius 8 (STRUCTURE_STARTS),
      * whereas TERRAIN is only guaranteed within writeRadius (the write zone of WorldGenRegion / DhLitWorldGenRegion). */
@@ -190,9 +191,13 @@ public final class DynamicTreeWorldgen {
             if(!species.family().equals(recruited.family()))giant=false;
             species=recruited;
         }
+        if(!forced && !dev.freshgenerator.underground.FreshWorldSettings.of(level)
+                .retainsSpeciesAt(species,level.getSeed(),origin.getX(),origin.getZ())) {
+            return false;
+        }
         bush=bush && species==TreeSpecies.JUNGLE;
         if(bush)site=understory(site);
-        TreeCorridor guard=new TreeCorridor(level,(NoiseBasedChunkGenerator)generator,origin);
+        TreeCorridor guard=new TreeCorridor(level,generator instanceof NoiseBasedChunkGenerator nb ? nb : null,origin);
         if(!guard.allows(origin) || !guard.allows(origin.below()))return false;
         long seed=LiveTreeGrowthRuntime.individualSeed(level.getSeed(),origin,species);
         double variety=(GradientNoise.mix(seed^0x636f686f7274L)>>>11)*0x1.0p-53;
@@ -263,21 +268,43 @@ public final class DynamicTreeWorldgen {
         WeakReference<RandomState> state=new WeakReference<>(null);
         final HashMap<Long,int[]> chunks=new HashMap<>();
         WeakReference<WorldGenRegion> pieceRegion=new WeakReference<>(null);
+        int pieceCenterX=Integer.MIN_VALUE, pieceCenterZ=Integer.MIN_VALUE;
         List<PieceGuard> regionPieces=List.of();
+        void reset() {
+            state=new WeakReference<>(null);
+            chunks.clear();
+            pieceRegion=new WeakReference<>(null);
+            pieceCenterX=Integer.MIN_VALUE;
+            pieceCenterZ=Integer.MIN_VALUE;
+            regionPieces=List.of();
+        }
     }
     private record PieceGuard(BoundingBox box, boolean building) {}
-    private static volatile ThreadLocal<RoadCache> roadsByWorker=ThreadLocal.withInitial(RoadCache::new);
-    public static void clearOnStop() { roadsByWorker.remove();roadsByWorker=ThreadLocal.withInitial(RoadCache::new); }
+    private static final java.util.WeakHashMap<Thread,RoadCache> ROAD_CACHES=new java.util.WeakHashMap<>();
+    private static final ThreadLocal<RoadCache> roadsByWorker=ThreadLocal.withInitial(()->{
+        RoadCache c=new RoadCache();
+        synchronized(ROAD_CACHES) { ROAD_CACHES.put(Thread.currentThread(),c); }
+        return c;
+    });
+    public static void clearOnStop() {
+        synchronized(ROAD_CACHES) {
+            for(RoadCache c:ROAD_CACHES.values()) if(c!=null) c.reset();
+            ROAD_CACHES.clear();
+        }
+        roadsByWorker.remove();
+    }
 
-    /** Lock-free read of surface structure pieces overlapping a WorldGenRegion's write zone (cached per region).
+    /** Lock-free read of surface structure pieces overlapping a WorldGenRegion's write zone (cached per region+chunk).
      * STRUCTURE_STARTS and STRUCTURE_REFERENCES are complete across the full 17x17 region before any feature runs,
      * so village decor trees placed during SURFACE_STRUCTURES also see houses/streets that have not placed blocks yet. */
-    private static List<PieceGuard> regionPieces(WorldGenLevel level) {
+    private static List<PieceGuard> regionPieces(WorldGenLevel level, BlockPos origin) {
         if(!(level instanceof WorldGenRegion region) || !region.getLevel().structureManager().shouldGenerateStructures())
             return List.of();
+        ChunkPos center=dev.freshgenerator.village.VillageTerrainPlan.isDistantHorizonsRegion(region)
+                ? new ChunkPos(origin.getX() >> 4, origin.getZ() >> 4) : region.getCenter();
         RoadCache cache=roadsByWorker.get();
-        if(cache.pieceRegion.get()==region)return cache.regionPieces;
-        ChunkPos center=region.getCenter();
+        if(cache.pieceRegion.get()==region && cache.pieceCenterX==center.x() && cache.pieceCenterZ==center.z())
+            return cache.regionPieces;
         int minX=(center.x()-1)<<4, maxX=((center.x()+1)<<4)+15;
         int minZ=(center.z()-1)<<4, maxZ=((center.z()+1)<<4)+15;
         Set<StructureStart> starts=null;
@@ -322,12 +349,14 @@ public final class DynamicTreeWorldgen {
             if(!list.isEmpty())out=list;
         }
         cache.pieceRegion=new WeakReference<>(region);
+        cache.pieceCenterX=center.x();
+        cache.pieceCenterZ=center.z();
         cache.regionPieces=out;
         return out;
     }
 
     static boolean structureBlocked(WorldGenLevel level, BlockPos p) {
-        List<PieceGuard> pieces=regionPieces(level);
+        List<PieceGuard> pieces=regionPieces(level, p);
         if(pieces.isEmpty())return false;
         int x=p.getX(), y=p.getY(), z=p.getZ();
         for(PieceGuard g:pieces) {
@@ -343,7 +372,8 @@ public final class DynamicTreeWorldgen {
         return false;
     }
     private static int[] roads(ServerLevel server,NoiseBasedChunkGenerator gen,int cx,int cz) {
-        if(!server.structureManager().shouldGenerateStructures() || RoadNetwork.isPlanning())return NO_ROAD;
+        if(gen==null || !server.structureManager().shouldGenerateStructures() || RoadNetwork.isPlanning()
+                || !dev.freshgenerator.underground.FreshWorldSettings.of(server).villageRoadsEnabled())return NO_ROAD;
         RandomState state=server.getChunkSource().randomState(); RoadCache cache=roadsByWorker.get();
         if(cache.state.get()!=state) { cache.chunks.clear();cache.state=new WeakReference<>(state); }
         long key=((long)cx<<32)^(cz&0xffffffffL);
@@ -368,7 +398,7 @@ public final class DynamicTreeWorldgen {
         final List<BoundingBox> buildings; final List<BoundingBox> streets;
         TreeCorridor(WorldGenLevel level,NoiseBasedChunkGenerator gen,BlockPos origin) {
             this.level=level;this.gen=gen;this.origin=origin;Arrays.fill(ceiling,Integer.MAX_VALUE);
-            List<PieceGuard> all=regionPieces(level);
+            List<PieceGuard> all=regionPieces(level, origin);
             List<BoundingBox> bList=null, sList=null;
             if(!all.isEmpty()) {
                 int ox=origin.getX(), oy=origin.getY(), oz=origin.getZ();

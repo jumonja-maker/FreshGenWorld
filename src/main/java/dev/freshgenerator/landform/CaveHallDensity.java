@@ -425,6 +425,11 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
             int slot = ((x >> 2) * 73 + (z >> 2) * 151) & 1023;
             var known = frostColumns.getAcquire(slot);
             if (known != null && known.x == x && known.z == z) return known.band;
+            double base = ground.at(x, z);
+            if (base < 58) {
+                frostColumns.setRelease(slot, new FrostColumn(x, z, UnderLayers.IceBand.NONE));
+                return UnderLayers.IceBand.NONE;
+            }
             WorkerSlot ws = worker();
             NoiseBiomeResolver surface = ws.frostSurface;
             if (surface == null) {
@@ -432,7 +437,6 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
                 surface = CaveBiomes.iceSurface(generator.getBiomeSource(), worldState, generator.generatorSettings().value(), field, landforms);
                 ws.frostSurface = surface;
             }
-            double base = ground.at(x, z);
             var biome = surface.getNoiseBiome(x >> 2, Math.min((int)Math.floor(base) + 2, 312) >> 2, z >> 2);
             var band = layers.iceBand(x, z, base, biome, this, landforms);
             frostColumns.setRelease(slot, new FrostColumn(x, z, band));

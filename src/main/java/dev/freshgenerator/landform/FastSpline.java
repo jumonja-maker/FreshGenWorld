@@ -265,17 +265,25 @@ public final class FastSpline {
             }
         }
 
+        static boolean ownerAlive(java.lang.ref.WeakReference<Thread> ref) {
+            Thread owner = ref == null ? null : ref.get();
+            return owner != null && owner.isAlive();
+        }
+
         private PointState acquireState() {
             Thread cur = Thread.currentThread();
             long tid = cur.threadId();
-            int idx = (int) tid & POOL_MASK;
-            PointState st = pool.getAcquire(idx);
-            if (st != null && st.tid == tid) return st.busy ? null : st;
-            if (st == null || st.thread == null || st.thread.get() == null || !st.thread.get().isAlive()) {
-                PointState next = new PointState(tid, cur);
-                if (pool.compareAndSet(idx, st, next)) return next;
-                PointState now = pool.getAcquire(idx);
-                if (now != null && now.tid == tid) return now.busy ? null : now;
+            int base = (int) ((tid ^ (tid >>> 7)) * 0x9E3779B9L) & POOL_MASK;
+            for (int step = 0; step < 4; step++) {
+                int idx = (base + step) & POOL_MASK;
+                PointState st = pool.getAcquire(idx);
+                if (st != null && st.tid == tid) return st.busy ? null : st;
+                if (st == null || !ownerAlive(st.thread)) {
+                    PointState next = new PointState(tid, cur);
+                    if (pool.compareAndSet(idx, st, next)) return next;
+                    PointState now = pool.getAcquire(idx);
+                    if (now != null && now.tid == tid) return now.busy ? null : now;
+                }
             }
             return null;
         }
@@ -326,27 +334,23 @@ public final class FastSpline {
             return evalPoint(root, tmp);
         }
 
-        private float evalVol(Node node, SamplerContext context, DensityVolume volume, ScopedDensityBuffer[] bufs, int idx) {
-            if (node instanceof ConstNode c) return c.value;
-            if (node instanceof LeafBranchNode lb) {
-                int ci = lb.coordIndex;
-                ScopedDensityBuffer buf = bufs[ci];
-                if (buf == null) {
-                    buf = context.acquireBuffer(volume);
-                    coords[ci].sampleVolume(context, buf, volume);
-                    bufs[ci] = buf;
-                }
-                return lb.eval(buf.get(idx));
-            }
-            BranchNode br = (BranchNode) node;
-            int ci = br.coordIndex;
+        private ScopedDensityBuffer coordinate(int ci, SamplerContext context, DensityVolume volume, ScopedDensityBuffer[] bufs) {
             ScopedDensityBuffer buf = bufs[ci];
             if (buf == null) {
                 buf = context.acquireBuffer(volume);
+                bufs[ci] = buf; // owned by sampleVolume's finally even when the child throws
                 coords[ci].sampleVolume(context, buf, volume);
-                bufs[ci] = buf;
             }
-            float c = buf.get(idx);
+            return buf;
+        }
+
+        private float evalVol(Node node, SamplerContext context, DensityVolume volume, ScopedDensityBuffer[] bufs, int idx) {
+            if (node instanceof ConstNode c) return c.value;
+            if (node instanceof LeafBranchNode lb) {
+                return lb.eval(coordinate(lb.coordIndex, context, volume, bufs).get(idx));
+            }
+            BranchNode br = (BranchNode) node;
+            float c = coordinate(br.coordIndex, context, volume, bufs).get(idx);
             if (Float.isNaN(c)) return Float.NaN;
             float[] locs = br.locs, derivs = br.derivs;
             int i = findInterval(locs, c);

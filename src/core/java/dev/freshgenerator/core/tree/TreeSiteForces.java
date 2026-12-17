@@ -61,9 +61,15 @@ public final class TreeSiteForces {
     private final double slope, downX, downZ, windX, windZ, groundwater, exposure, snow, photoX, photoZ, clone;
     private final boolean dry, wet, alpine;
     private final boolean plantedGroup;
+    private final double heightScale;
 
     private TreeSiteForces(Site site, boolean plantedGroup) {
+        this(site, plantedGroup, 1.0);
+    }
+
+    private TreeSiteForces(Site site, boolean plantedGroup, double heightScale) {
         this.plantedGroup = plantedGroup;
+        this.heightScale = Double.isFinite(heightScale) && heightScale > 0 ? heightScale : 1.0;
         this.site = site;
         String key = site.biome();
         int ns = key.indexOf(':');
@@ -108,7 +114,11 @@ public final class TreeSiteForces {
     }
 
     public static TreeSiteForces of(Site site) { return of(site, false); }
-    public static TreeSiteForces of(Site site, boolean plantedGroup) { return new TreeSiteForces(Objects.requireNonNull(site), plantedGroup); }
+    public static TreeSiteForces of(Site site, boolean plantedGroup) { return new TreeSiteForces(Objects.requireNonNull(site), plantedGroup, 1.0); }
+    public static TreeSiteForces of(Site site, boolean plantedGroup, double heightScale) {
+        return new TreeSiteForces(Objects.requireNonNull(site), plantedGroup, heightScale);
+    }
+    public double heightScale() { return heightScale; }
     public static TreeSiteForces flat() {
         return of(new Site(0, 0, 72, 0, "plains", 0, 0, 0, .1, .1, 128, Double.POSITIVE_INFINITY,
                 Double.POSITIVE_INFINITY, 0, .1, 0, 0, 0, 0, 0, .5));
@@ -152,9 +162,10 @@ public final class TreeSiteForces {
         double roll = GradientNoise.unit(site.seed ^ 0x35ecc017L, site.x, site.z);
         return switch (biome) {
             case "salt_flat", "volcanic_field" -> null;
-            case "cloud_forest" -> roll < .76 ? TreeSpecies.JUNGLE : TreeSpecies.OAK;
+            case "cloud_forest" -> roll < .76 ? TreeSpecies.JUNGLE : roll < .98 ? TreeSpecies.OAK : TreeSpecies.AZALEA;
             case "monsoon_forest" -> site.convexity > .2 && groundwater < .25 && roll < .36 ? TreeSpecies.ACACIA
-                    : roll < .75 ? TreeSpecies.JUNGLE : TreeSpecies.OAK;
+                    : roll < .75 ? TreeSpecies.JUNGLE
+                    : (groundwater > .45 && roll >= .982) ? TreeSpecies.AZALEA : TreeSpecies.OAK;
             case "dry_woodland" -> roll < .4 ? TreeSpecies.ACACIA : TreeSpecies.OAK;
             case "alpine_heath" -> site.snowMargin < -3 || site.exposure > .92 ? null
                     : roll < .44 ? TreeSpecies.SPRUCE : roll < .73 ? TreeSpecies.PINE : TreeSpecies.BIRCH;
@@ -240,11 +251,24 @@ public final class TreeSiteForces {
             // The tropical emergent already receives a separate giant envelope below.
             case JUNGLE -> 19.0 + (st.stratum() == ForestStandModel.CanopyStratum.EMERGENT ? 2.5 : 5.0) * canopy;
             case ACACIA -> 10.5;
-            case CHERRY -> 13.0;
+            case CHERRY -> {
+                // Grove maturity is capped for open habitats. Only sheltered, well-fed trees
+                // can substantially overtop the lower canopy.
+                double vigour = GradientNoise.unit(site.seed ^ 0x42B9E47AL, site.x, site.z);
+                double depth = ramp(.16, .94, st.interiority());
+                double shelter = ramp(.15, .82, st.disturbanceShield()) * (1 - .62 * exposure);
+                double resource = ramp(.18, .72, sIdx);
+                double upperShare = ramp(.12, .8, .72 * vigour + .28 * cohort);
+                double release = depth * shelter * (.35 + .65 * resource) * (.34 + .66 * upperShare);
+                double suppressed = ramp(.48, .94, competition()) * (1 - upperShare);
+                double bog = (1 - ramp(.5, 2.4, site.aboveWater)) * (1 - ramp(1, 5, site.wetDistance));
+                yield (11.0 + 3.0 * vigour + 9.0 * release) * (1 - .32 * suppressed)
+                        * (1 - .24 * bog) * (1 - .25 * snow);
+            }
             case MANGROVE -> 15.5;
             case AZALEA -> 7.5;
         };
-        double effMat = species == TreeSpecies.CHERRY ? Math.max(0.55, mat) : mat;
+        double effMat = species == TreeSpecies.CHERRY ? .49 + .35 * mat : mat;
         double h = base * (0.66 + 0.42 * sIdx) * (0.76 + 0.44 * effMat) * (0.86 + 0.24 * cohort);
         // Smooth edge-to-interior stature ramp so forest margins taper naturally into open biomes and deep massifs grow tall.
         if (!plantedGroup && species != TreeSpecies.ACACIA && species != TreeSpecies.AZALEA
@@ -286,7 +310,21 @@ public final class TreeSiteForces {
                 default -> h;
             };
             case FLAGGED -> Math.min(h, species == TreeSpecies.ACACIA ? 6 + 3 * cohort : 7 + 5 * cohort);
-            case CLOUD -> Math.min(h, 11 + 10 * cohort);
+            case CLOUD -> {
+                double limit = 11 + 10 * cohort;
+                if ((!site.biome.equals("freshgenerator:cloud_forest") && !site.biome.equals("cloud_forest"))
+                        || (species != TreeSpecies.OAK && species != TreeSpecies.JUNGLE))
+                    yield Math.min(h, limit);
+                // Sheltered ravines can support taller crowns. Keep the existing stratum and
+                // cohort, but let exposed upper ridges limit even dominant, mature trees.
+                double ridge = ramp(.03, .95, site.convexity);
+                double altitude = ramp(122, 200, site.y);
+                double wind = unit(.48 * ridge + .32 * exposure + .20 * altitude);
+                double shelter = (1 - wind) * (.40 + .60 * ramp(-.08, .78, -site.convexity))
+                        * ramp(-.06, .23, site.moisture);
+                yield Math.min(h * (1 + .20 * shelter - .18 * wind),
+                        limit + (5 + 3 * cohort) * shelter - (4 + 3 * cohort) * wind);
+            }
             case EMERGENT -> Math.max(h, plantedGroup ? 31 + 13 * cohort : 21 + (11 + 13 * cohort * (0.55 + 0.45 * sIdx)) * deepCore * ramp(0.50, 0.90, mat));
             case UNDERSTORY -> 2 + 2 * cohort;
             case DRY -> species == TreeSpecies.OAK ? Math.min(h, 6 + 3.5 * cohort) : h;
@@ -300,6 +338,7 @@ public final class TreeSiteForces {
                     ? WetlandTrees.height(site, h, groundwater, exposure, false) : h;
             default -> h;
         };
+        if (heightScale != 1.0) h *= heightScale;
         return Math.clamp((int) Math.round(h), 2, species.maxHeight());
     }
 

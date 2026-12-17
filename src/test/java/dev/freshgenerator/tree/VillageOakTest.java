@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import org.junit.jupiter.api.BeforeAll;
@@ -93,5 +94,25 @@ class VillageOakTest {
         assertTrue(VillageOak.replace(w.level, ORIGIN, Rotation.NONE, ALL, true));
         for (int h = 1; h <= 7; h++) assertSame(TreeBlocks.branch(WoodFamily.OAK, false), w.get(p.above(h)).getBlock());
         assertTrue(w.get(p.west().above(3)).is(Blocks.COBWEB));
+    }
+
+    @Test void zombieCobwebOnTopCrownStillConvertsAndUnpersistsTemplateLeaves() {
+        var p = ORIGIN.offset(5, 0, 5);
+        var w = square(p);
+        // Simulate template leaves placed with PERSISTENT=true and zombie cobweb on top crown leaf.
+        for (var e : Map.copyOf(w.blocks).entrySet()) {
+            if (e.getValue().is(Blocks.OAK_LEAVES)) {
+                w.blocks.put(e.getKey(), e.getValue().setValue(LeavesBlock.PERSISTENT, true).setValue(LeavesBlock.DISTANCE, 7));
+            }
+        }
+        w.blocks.put(p.above(8), Blocks.COBWEB.defaultBlockState());
+        w.blocks.put(p.above(5).east(2), Blocks.OAK_LEAVES.defaultBlockState()
+                .setValue(LeavesBlock.PERSISTENT, true).setValue(LeavesBlock.DISTANCE, 7));
+        assertFalse(VillageOak.replace(w.level, ORIGIN, Rotation.NONE, ALL, false));
+        assertTrue(VillageOak.replace(w.level, ORIGIN, Rotation.NONE, ALL, true));
+        VillageOak.unpersistCrown(w.level, ORIGIN, Rotation.NONE, ALL);
+        assertFalse(w.get(p.above(5).east(2)).getValue(LeavesBlock.PERSISTENT));
+        assertEquals(2, w.get(p.above(5).east(2)).getValue(LeavesBlock.DISTANCE));
+        assertTrue(w.get(p.above(8)).is(Blocks.COBWEB));
     }
 }

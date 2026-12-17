@@ -1,22 +1,17 @@
 package dev.freshgenerator.hydrology;
 
-import dev.freshgenerator.core.GradientNoise;
 import dev.freshgenerator.core.LandBiomeRules;
 import dev.freshgenerator.core.hydro.HydroClimate;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.core.hydro.HydroModel;
+import dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory;
 import net.minecraft.core.Direction;
-import net.minecraft.core.Holder;
-import net.minecraft.tags.BiomeTags;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.MultifaceBlock;
-import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.SeaPickleBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
@@ -24,28 +19,21 @@ import net.minecraft.world.level.levelgen.Heightmap;
 
 import java.util.List;
 
-/** Natural water, arid-wash and coastal micro-decorations (Modules B1-B5, C1-C2, D1-D3):
+/** Natural water, arid-wash and coastal micro-decorations (Modules B1-B3, B5, C1-C2, D1, D3):
  * <ul>
  * <li><b>B1</b>: sparse underwater seagrass in calm lowland river reaches and lake shallows (none in fast mountain streams);</li>
  * <li><b>B2</b>: mossy/fern mist halo around waterfall plunge pools;</li>
  * <li><b>B3</b>: subtle stone-and-fern spring cradles at slope headwater stream origins (zero water changes);</li>
- * <li><b>B4</b>: rare sun-bleached driftwood logs stranded on wide forested-river gravel/sand bars;</li>
  * <li><b>B5</b>: rare warm dusk firefly-bush pockets beside oxbows and sheltered still waters;</li>
  * <li><b>C1</b>: ephemeral dry washes (wadis) along {@code HydroField.DRY} in arid lands;</li>
  * <li><b>C2</b>: narrow capillary mud/halophyte transition ring around salt-flat playas;</li>
  * <li><b>D1</b>: upper-beach foredune marram grass (dry grass anchoring sandy crests);</li>
- * <li><b>D2</b>: rare storm-cast driftwood on open ocean beaches (never crafted-looking kelp blocks);</li>
  * <li><b>D3</b>: watertight rock tidepools on stony shores at Y63 with moss, seagrass and rare warm sea pickles.</li>
  * </ul>
  * Every placement obeys a triple rarity gate (niche x large patch x local fill), writes only own columns,
  * keeps clear of villages and roads, and checks survival/stability invariants. */
 final class WaterCoastDecor {
     private WaterCoastDecor() { }
-
-    private static final int RIVER_DRIFT_CELL = 192;
-    private static final double RIVER_DRIFT_CHANCE = 0.35;
-    private static final int OCEAN_DRIFT_CELL = 192;
-    private static final double OCEAN_DRIFT_CHANCE = 0.35;
 
     static boolean place(DecorClearance ctx, HydroField.Column[] cols, HydroClimate.Setting[] settings) {
         boolean any = false;
@@ -66,6 +54,8 @@ final class WaterCoastDecor {
             int x = ctx.x0 + dx, z = ctx.z0 + dz;
             HydroField.Column c = cols[idx];
             HydroClimate.Setting s = settings[idx];
+            int probeY = c.wet() ? c.water : Math.max(63, (int) Math.floor(c.terrain) + 1);
+            if (!ctx.decorEnabledAt(x, probeY, z, DecorCategory.HYDRO_DECOR)) continue;
             if (c.wet()) {
                 any |= submergedRiverbed(ctx, x, z, c, s);
                 continue;
@@ -83,11 +73,9 @@ final class WaterCoastDecor {
                 any |= coastalBeachAndTidepool(ctx, x, z, dx, dz);
             }
         }
-        // Site-based passes with fast chunk gates: B2 (waterfall spray), B3 (headwater springs), B4/D2 (driftwood).
+        // Site-based passes with fast chunk gates: B2 (waterfall spray), B3 (headwater springs).
         any |= waterfallMist(ctx);
         any |= headwaterSprings(ctx);
-        any |= riverDriftwood(ctx, cols);
-        if (nearSea) any |= oceanDriftwood(ctx);
         return any;
     }
 
@@ -170,8 +158,14 @@ final class WaterCoastDecor {
                             any = true;
                         }
                     } else if (p < 0.42 * fade) {
+                        BlockState floor = ctx.get(x, g, z);
                         BlockState mc = Blocks.MOSS_CARPET.defaultBlockState();
-                        if (mc.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) { ctx.set(x, g + 1, z, mc); any = true; }
+                        if (floor.getFluidState().isEmpty()
+                                && floor.isFaceSturdy(ctx.level, ctx.at.set(x, g, z), Direction.UP)
+                                && mc.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) {
+                            ctx.set(x, g + 1, z, mc);
+                            any = true;
+                        }
                     }
                 }
                 // Rare dim glow_lichen tucked strictly under overhanging wet rock beside the spray.
@@ -197,7 +191,11 @@ final class WaterCoastDecor {
         for (double[] hw : heads) {
             double hx = hw[0], hz = hw[1], upX = hw[3], upZ = hw[4], sl = hw[5];
             int waterLvl = (int) hw[2];
-            if (sl < 0.12 || sl > 0.72) continue;
+            if (sl < 0.12) {
+                any |= seepBanks(ctx, hw);
+                continue;
+            }
+            if (sl > 0.72) continue;
             if (ctx.unit(0x5921_6EADL, Math.round(hx), Math.round(hz)) >= 0.60) continue;
             HydroClimate.Setting s = ctx.field.model().setting(HydroModel.nodeAt((int) Math.floor(hx), (int) Math.floor(hz)));
             if (s == HydroClimate.Setting.DESERT || s == HydroClimate.Setting.BADLANDS) continue;
@@ -242,62 +240,32 @@ final class WaterCoastDecor {
         return any;
     }
 
-    // ---- B4: Rare stranded river driftwood on wide forested-catchment gravel/sand bars -----------------------------
-    private static boolean riverDriftwood(DecorClearance ctx, HydroField.Column[] cols) {
-        // Fast gate: only chunks with a wide river nearby can hold stranded river driftwood.
-        boolean nearWide = false;
-        for (int i = 0; i < 256; i++) {
-            if (cols[i].wetDistance <= 6.0 && cols[i].nearWater != HydroModel.NO_WATER && (cols[i].width >= 6.0 || cols[i].wetDistance <= 4.0)) {
-                nearWide = true; break;
+    /** Dark sediment in the dry swale, restricted to the first two bank rows beside water.
+     * The cold rim stays mineral. Leave trees, their roots, crops and structures untouched. */
+    private static boolean seepBanks(DecorClearance ctx, double[] hw) {
+        int hx = (int) Math.round(hw[0]), hz = (int) Math.round(hw[1]), y = (int) hw[2];
+        var c = new HydroField.Column();
+        boolean changed = false;
+        for (int z = Math.max(ctx.z0, hz - 6); z <= Math.min(ctx.z0 + 15, hz + 6); z++)
+            for (int x = Math.max(ctx.x0, hx - 6); x <= Math.min(ctx.x0 + 15, hx + 6); x++) {
+                double dx = x - hw[0], dz = z - hw[1];
+                if (dx * dx + dz * dz > 36 || dx * hw[3] + dz * hw[4] < -1.5) continue;
+                ctx.field.column(x, z, c);
+                if (c.wetIncludingSea() || c.nearWater != y || c.wetDistance > 1.6) continue;
+                int g = ctx.surfaceGround(x, z);
+                if (g < y || g > y + 1 || !ctx.get(x, g + 1, z).isAir()) continue;
+                var top = ctx.get(x, g, z);
+                if (!(top.is(Blocks.DIRT) || top.is(Blocks.COARSE_DIRT) || top.is(Blocks.GRASS_BLOCK)
+                        || top.is(Blocks.SAND) || top.is(Blocks.GRAVEL))) continue;
+                if (!ctx.clear(x, z, 4, 3) || ctx.nearArtificial(x, g, z)) continue;
+                double u = ctx.unit(0x532A_7031L, x, z);
+                if (u > 0.94 - 0.35 * c.wetDistance) continue;
+                Block sediment = ctx.freezes(x, y, z) ? Blocks.ANDESITE
+                        : u < 0.32 && c.wetDistance < 0.9 ? Blocks.MUD : Blocks.COARSE_DIRT;
+                ctx.set(x, g, z, sediment.defaultBlockState());
+                changed = true;
             }
-        }
-        if (!nearWide) return false;
-        boolean any = false;
-        int reach = 6;
-        for (int ci = Math.floorDiv(ctx.x0 - reach, RIVER_DRIFT_CELL); ci <= Math.floorDiv(ctx.x0 + 15 + reach, RIVER_DRIFT_CELL); ci++)
-            for (int cj = Math.floorDiv(ctx.z0 - reach, RIVER_DRIFT_CELL); cj <= Math.floorDiv(ctx.z0 + 15 + reach, RIVER_DRIFT_CELL); cj++) {
-                long key = GradientNoise.mix(ctx.seed ^ 0x6472696674L ^ (ci * 0x9E3779B97F4A7C15L) ^ (cj * 0xC2B2AE3D27D4EB4FL));
-                if (GradientNoise.unit(key, 1, 2) >= RIVER_DRIFT_CHANCE) continue;
-                int sx = ci * RIVER_DRIFT_CELL + 20 + (int) (GradientNoise.unit(key, 3, 4) * (RIVER_DRIFT_CELL - 40));
-                int sz = cj * RIVER_DRIFT_CELL + 20 + (int) (GradientNoise.unit(key, 5, 6) * (RIVER_DRIFT_CELL - 40));
-                if (sx + 132 < ctx.x0 || sx - 132 > ctx.x0 + 15 || sz + 132 < ctx.z0 || sz - 132 > ctx.z0 + 15) continue;
-                double[] river = ctx.field.wideRiverNear(sx, sz, 110, 6.0);
-                if (river == null) continue;
-                int rx = (int) Math.floor(river[0]), rz = (int) Math.floor(river[1]);
-                // Quick bounding check before projecting onto the bank.
-                if (rx + 22 < ctx.x0 || rx - 22 > ctx.x0 + 15 || rz + 22 < ctx.z0 || rz - 22 > ctx.z0 + 15) continue;
-                HydroClimate.Setting setting = ctx.field.model().setting(HydroModel.nodeAt(rx, rz));
-                if (setting == HydroClimate.Setting.DESERT || setting == HydroClimate.Setting.BADLANDS
-                        || setting == HydroClimate.Setting.ARCTIC) continue;
-                int[] bank = findRiverBarAnchor(ctx, rx, rz, (int) river[2], key);
-                if (bank == null) continue;
-                int bx = bank[0], bz = bank[1], waterLvl = (int) river[2];
-                if (bx + 5 < ctx.x0 || bx - 5 > ctx.x0 + 15 || bz + 5 < ctx.z0 || bz - 5 > ctx.z0 + 15) continue;
-                int anchorY = ctx.generator.getFirstFreeHeight(bx, bz, Heightmap.Types.OCEAN_FLOOR_WG, ctx.level, ctx.state) - 1;
-                if (anchorY < waterLvl || anchorY > waterLvl + 2) continue;
-                int len = 2 + (int) (GradientNoise.unit(key, 9, 10) * 3); // 2..4 blocks
-                boolean alongX = GradientNoise.unit(key, 11, 12) < 0.5;
-                Block log = bleachedWoodFor(DecorClearance.biomeId(ctx.regionBiome(bx, anchorY + 1, bz)), setting);
-                any |= placeDriftwoodLog(ctx, bx, bz, anchorY, len, alongX, log, key);
-            }
-        return any;
-    }
-
-    private static int[] findRiverBarAnchor(DecorClearance ctx, int rx, int rz, int waterLvl, long key) {
-        HydroField.Column c = new HydroField.Column();
-        double baseAng = GradientNoise.unit(key, 7, 8) * Math.PI * 2;
-        for (int ray = 0; ray < 8; ray++) {
-            double a = baseAng + ray * (Math.PI / 4.0);
-            double ux = Math.cos(a), uz = Math.sin(a);
-            for (int step = 3; step <= 14; step++) {
-                int px = (int) Math.round(rx + ux * step), pz = (int) Math.round(rz + uz * step);
-                ctx.field.column(px, pz, c);
-                if (!c.wet() && c.wetDistance >= 1.2 && c.wetDistance <= 3.5 && Math.abs(c.terrain - (waterLvl + 1)) <= 1.2) {
-                    return new int[]{px, pz};
-                }
-            }
-        }
-        return null;
+        return changed;
     }
 
     // ---- B5: Rare warm dusk firefly-bush backwaters ---------------------------------------------------------------
@@ -391,19 +359,30 @@ final class WaterCoastDecor {
         if (ctx.get(x, g + 1, z).isAir()) {
             double p = ctx.unit(0xBAD1_F102L, x, z);
             if (p < 0.0055 && ctx.clear(x, z, 5, 3) && !ctx.nearArtificial(x, g + 1, z) && !nearCactus(ctx, x, g + 1, z)) {
-                // Rare lone thorny scrub or miniature desert acacia bush (~1 per ~180-260 blocks of dry wash).
-                if (s == HydroClimate.Setting.SAVANNA && ctx.unit(0xBAD1_ACA1L, x, z) < 0.35 && top.is(Blocks.COARSE_DIRT)) {
-                    ctx.set(x, g, z, Blocks.ACACIA_LOG.defaultBlockState().setValue(RotatedPillarBlock.AXIS, Direction.Axis.Y));
-                    BlockState leaf = Blocks.ACACIA_LEAVES.defaultBlockState().setValue(LeavesBlock.DISTANCE, 1).setValue(LeavesBlock.PERSISTENT, false);
-                    ctx.set(x, g + 1, z, leaf);
-                    for (Direction d : Direction.Plane.HORIZONTAL) {
-                        int nx = x + d.getStepX(), nz = z + d.getStepZ();
-                        if (ctx.own(nx, nz) && ctx.get(nx, g + 1, nz).isAir() && !ctx.get(nx, g, nz).isAir()
-                                && ctx.unit(0xBAD1_1EAFL, nx, nz) < 0.65) {
-                            ctx.set(nx, g + 1, nz, leaf.setValue(LeavesBlock.DISTANCE, 2));
+                // Rare lone thorny scrub or miniature dynamic desert acacia shrub (~1 per ~180-260 blocks of dry wash).
+                int lx = x & 15, lz = z & 15;
+                if (s == HydroClimate.Setting.SAVANNA && lx >= 1 && lx <= 14 && lz >= 1 && lz <= 14
+                        && ctx.unit(0xBAD1_ACA1L, x, z) < 0.35 && top.is(Blocks.COARSE_DIRT)
+                        && ctx.get(x, g + 2, z).isAir()) {
+                    BlockState rootSoil = dev.freshgenerator.tree.DynamicRootySoilBlock.stateFor(
+                            top, dev.freshgenerator.core.tree.TreeSpecies.ACACIA, 15);
+                    if (rootSoil != null) {
+                        ctx.set(x, g, z, rootSoil);
+                        ctx.set(x, g + 1, z, dev.freshgenerator.tree.TreeBlocks
+                                .branch(dev.freshgenerator.tree.WoodFamily.ACACIA, false)
+                                .nodeState(3, false, 1 << Direction.DOWN.ordinal()));
+                        BlockState leaf = Blocks.ACACIA_LEAVES.defaultBlockState()
+                                .setValue(LeavesBlock.DISTANCE, 1).setValue(LeavesBlock.PERSISTENT, false);
+                        ctx.set(x, g + 2, z, leaf);
+                        for (Direction d : Direction.Plane.HORIZONTAL) {
+                            int nx = x + d.getStepX(), nz = z + d.getStepZ();
+                            if (ctx.get(nx, g + 1, nz).isAir() && !ctx.get(nx, g, nz).isAir()
+                                    && ctx.unit(0xBAD1_1EAFL, nx, nz) < 0.65) {
+                                ctx.set(nx, g + 1, nz, leaf);
+                            }
                         }
+                        return true;
                     }
-                    return true;
                 }
                 BlockState bush = Blocks.BUSH.defaultBlockState();
                 if (bush.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) { ctx.set(x, g + 1, z, bush); return true; }
@@ -424,29 +403,31 @@ final class WaterCoastDecor {
     // ---- C2: Capillary transition collar around salt-flat playas --------------------------------------------------
     private static boolean playaRim(DecorClearance ctx, int x, int z) {
         double d = ctx.field.playaDistance(x, z);
-        if (d <= 0.0 || d > 4.5) return false;
-        int g = ctx.surfaceGround(x, z);
-        if (g == Integer.MIN_VALUE || ctx.freezes(x, g + 1, z)) return false;
-        if (!ctx.clear(x, z, 3, 2)) return false;
-        BlockState top = ctx.get(x, g, z);
-        if (top.is(Blocks.CALCITE) || top.is(Blocks.DIORITE)) return false; // leave the salt crust untouched
-        if (ctx.get(x, g + 1, z).is(Blocks.CACTUS) || ctx.get(x, g + 1, z).is(Blocks.CACTUS_FLOWER)) return false;
+        if (d <= 0.0 || d > 6) return false;
+        int g = ctx.surfaceGround(x,z);
+        if (g == Integer.MIN_VALUE || !ctx.get(x,g+1,z).isAir()
+                || ctx.ownBiomeId(x,g+1,z).equals(dev.freshgenerator.core.LandBiomeRules.SALT_FLAT)
+                || !ctx.clear(x,z,4,3) || ctx.nearArtificial(x,g,z)) return false;
+        BlockState top = ctx.get(x,g,z);
         if (!(top.is(Blocks.SAND) || top.is(Blocks.RED_SAND) || top.is(Blocks.COARSE_DIRT)
-                || top.is(Blocks.GRASS_BLOCK) || top.is(Blocks.DIRT) || top.is(Blocks.GRAVEL))) return false;
+                || top.is(Blocks.GRASS_BLOCK) || top.is(Blocks.PACKED_MUD) || top.is(Blocks.DIRT)
+                || top.is(Blocks.GRAVEL))) return false;
         boolean any = false;
-        double n = ctx.patch(x, z, 18, 6300, 2900);
-        if (d <= 2.8 + 0.9 * n && ctx.unit(0x5A17_21A1L, x, z) < 0.65 - 0.14 * d) {
-            BlockState crust = (d <= 1.8 && ctx.unit(0x5A17_C205L, x, z) < 0.55)
-                    ? Blocks.PACKED_MUD.defaultBlockState() : Blocks.COARSE_DIRT.defaultBlockState();
-            ctx.clearSoftAbove(x, g, z);
-            ctx.set(x, g, z, crust);
-            any = true;
+        double n = ctx.patch(x,z,13,6300,2900);
+        double u = ctx.unit(0x5A1721A1L,x,z);
+        if (d < 3.4 + 1.1*n && u < .86 - .15*d) {
+            BlockState crust = (u < .32 - .05*d ? Blocks.CALCITE : d < 2 ? Blocks.PACKED_MUD : Blocks.COARSE_DIRT)
+                    .defaultBlockState();
+            if (crust.canSurvive(ctx.level,ctx.at.set(x,g,z))) {
+                ctx.set(x,g,z,crust);
+                any = true;
+            }
         }
-        if (d >= 1.0 && ctx.get(x, g + 1, z).isAir()) {
-            double p = ctx.unit(0x5A17_4A10L, x, z);
-            if (p < 0.105) {
-                BlockState flora = p < 0.072 ? Blocks.SHORT_DRY_GRASS.defaultBlockState() : Blocks.DEAD_BUSH.defaultBlockState();
-                if (flora.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) { ctx.set(x, g + 1, z, flora); any = true; }
+        if (d >= 1 && ctx.unit(0x5A174A10L,x,z) < .081 * HabitatDecor.stand(n,ctx.patch(x,z,4,918,-714),0)) {
+            var flora = (u < .65 ? Blocks.SHORT_DRY_GRASS : Blocks.DEAD_BUSH).defaultBlockState();
+            if (flora.canSurvive(ctx.level,ctx.at.set(x,g+1,z))) {
+                ctx.set(x,g+1,z,flora);
+                any = true;
             }
         }
         return any;
@@ -519,96 +500,5 @@ final class WaterCoastDecor {
             if (ctx.get(x + d.getStepX(), y, z + d.getStepZ()).is(Blocks.CACTUS)) return true;
         }
         return false;
-    }
-
-    // ---- D2: Rare storm-cast driftwood logs on open ocean beaches -------------------------------------------------
-    private static boolean oceanDriftwood(DecorClearance ctx) {
-        boolean any = false;
-        int reach = 6;
-        for (int ci = Math.floorDiv(ctx.x0 - reach, OCEAN_DRIFT_CELL); ci <= Math.floorDiv(ctx.x0 + 15 + reach, OCEAN_DRIFT_CELL); ci++)
-            for (int cj = Math.floorDiv(ctx.z0 - reach, OCEAN_DRIFT_CELL); cj <= Math.floorDiv(ctx.z0 + 15 + reach, OCEAN_DRIFT_CELL); cj++) {
-                long key = GradientNoise.mix(ctx.seed ^ 0x73746f726dL ^ (ci * 0x9E3779B97F4A7C15L) ^ (cj * 0xC2B2AE3D27D4EB4FL));
-                if (GradientNoise.unit(key, 1, 2) >= OCEAN_DRIFT_CHANCE) continue;
-                int sx = ci * OCEAN_DRIFT_CELL + 20 + (int) (GradientNoise.unit(key, 3, 4) * (OCEAN_DRIFT_CELL - 40));
-                int sz = cj * OCEAN_DRIFT_CELL + 20 + (int) (GradientNoise.unit(key, 5, 6) * (OCEAN_DRIFT_CELL - 40));
-                if (sx + 34 < ctx.x0 || sx - 34 > ctx.x0 + 15 || sz + 34 < ctx.z0 || sz - 34 > ctx.z0 + 15) continue;
-                int[] spot = findBeachStormSpot(ctx, sx, sz, key);
-                if (spot == null) continue;
-                int bx = spot[0], bz = spot[1];
-                if (bx + 5 < ctx.x0 || bx - 5 > ctx.x0 + 15 || bz + 5 < ctx.z0 || bz - 5 > ctx.z0 + 15) continue;
-                if (ctx.coastShelter(bx, bz) >= 0.48) continue;
-                Holder<Biome> raw = ctx.regionBiome(bx, 65, bz);
-                if (!raw.is(BiomeTags.IS_BEACH) || raw.is(Biomes.SNOWY_BEACH)) continue;
-                if (ctx.freezes(bx, 65, bz)) continue;
-                int anchorY = ctx.generator.getFirstFreeHeight(bx, bz, Heightmap.Types.OCEAN_FLOOR_WG, ctx.level, ctx.state) - 1;
-                if (anchorY < 63 || anchorY > 66) continue;
-                int len = 2 + (int) (GradientNoise.unit(key, 9, 10) * 2); // 2..3 blocks
-                boolean alongX = GradientNoise.unit(key, 11, 12) < 0.5;
-                HydroClimate.Setting setting = ctx.field.model().setting(HydroModel.nodeAt(bx, bz));
-                Block log = bleachedWoodFor(DecorClearance.biomeId(raw), setting);
-                any |= placeDriftwoodLog(ctx, bx, bz, anchorY, len, alongX, log, key);
-            }
-        return any;
-    }
-
-    private static int[] findBeachStormSpot(DecorClearance ctx, int sx, int sz, long key) {
-        double h0 = ctx.model(sx, sz);
-        if (h0 < 52 || h0 > 76) return null;
-        double baseAng = GradientNoise.unit(key, 7, 8) * Math.PI * 2;
-        for (int k = 0; k < 12; k++) {
-            double a = baseAng + k * (Math.PI / 6.0);
-            for (int r = 0; r <= 27; r += 3) {
-                int px = (int) Math.round(sx + Math.cos(a) * r), pz = (int) Math.round(sz + Math.sin(a) * r);
-                double h = ctx.model(px, pz);
-                if (h >= 63.4 && h <= 65.8 && ctx.slope(px, pz) <= 0.28) return new int[]{px, pz};
-            }
-        }
-        return null;
-    }
-
-    /** Places the own-chunk segments of a horizontal stripped driftwood log resting cleanly on flat dry ground
-     * at one uniform height (no floating ends or stair-stepped segments). */
-    private static boolean placeDriftwoodLog(DecorClearance ctx, int cx, int cz, int targetY, int len,
-                                             boolean alongX, Block logBlock, long key) {
-        int half = len / 2;
-        BlockState log = logBlock.defaultBlockState().setValue(RotatedPillarBlock.AXIS, alongX ? Direction.Axis.X : Direction.Axis.Z);
-        boolean any = false;
-        for (int i = -half; i < len - half; i++) {
-            int x = alongX ? cx + i : cx;
-            int z = alongX ? cz : cz + i;
-            if (!ctx.own(x, z)) continue;
-            int g = ctx.surfaceGround(x, z);
-            if (g != targetY) continue;
-            if (!ctx.clear(x, z, 5, 4) || ctx.nearArtificial(x, g + 1, z)) continue;
-            BlockState base = ctx.get(x, g, z);
-            if (!(base.is(Blocks.SAND) || base.is(Blocks.RED_SAND) || base.is(Blocks.GRAVEL)
-                    || base.is(Blocks.MUD) || base.is(Blocks.CLAY) || DecorClearance.isSoil(base))) continue;
-            BlockState above = ctx.get(x, g + 1, z);
-            if (!above.isAir() && !above.canBeReplaced() && !above.is(Blocks.SHORT_DRY_GRASS) && !above.is(Blocks.SHORT_GRASS)) continue;
-            ctx.clearSoftAbove(x, g, z);
-            ctx.set(x, g + 1, z, log);
-            any = true;
-            // Subtle gravel pocket right beside one end of the stranded log.
-            if (i == -half) {
-                int gx = alongX ? x : x + 1, gz = alongX ? z + 1 : z;
-                if (ctx.own(gx, gz) && GradientNoise.unit(key, 15, 16) < 0.6) {
-                    int gg = ctx.surfaceGround(gx, gz);
-                    if (gg == g && (ctx.get(gx, gg, gz).is(Blocks.SAND) || ctx.get(gx, gg, gz).is(Blocks.GRASS_BLOCK))) {
-                        BlockState below = ctx.get(gx, gg - 1, gz);
-                        if (!below.isAir() && below.getFluidState().isEmpty()) ctx.set(gx, gg, gz, Blocks.GRAVEL.defaultBlockState());
-                    }
-                }
-            }
-        }
-        return any;
-    }
-
-    private static Block bleachedWoodFor(String biomeId, HydroClimate.Setting setting) {
-        if (biomeId.contains("birch")) return Blocks.STRIPPED_BIRCH_LOG;
-        if (biomeId.contains("dappled")) return Blocks.STRIPPED_POPLAR_LOG;
-        if (setting == HydroClimate.Setting.BOREAL || setting == HydroClimate.Setting.ALPINE || biomeId.contains("taiga") || biomeId.contains("spruce")) {
-            return Blocks.STRIPPED_SPRUCE_LOG;
-        }
-        return Blocks.STRIPPED_OAK_LOG;
     }
 }

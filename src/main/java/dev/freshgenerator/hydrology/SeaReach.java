@@ -7,6 +7,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.lang.ref.WeakReference;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -25,9 +26,11 @@ public final class SeaReach {
     private static final int SLOT_BITS = 9, SLOT_MASK = (1 << SLOT_BITS) - 1;
     private static final long VALID = 1L << 40, OPEN = 1L << 41;
     private static final VarHandle SLOT = MethodHandles.arrayElementVarHandle(long[].class);
-    private static final Map<RandomState, SeaReach> WORLDS = new WeakHashMap<>();
-    private static final Map<BaseTerrain, SeaReach> BY_TERRAIN = new WeakHashMap<>();
-    private record Last(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<SeaReach> reach) { }
+    // The live hydrology inputs own the reach. Neither index may own it: reach -> terrain would
+    // otherwise keep the weak terrain key (and both memo tables) alive after closing a world.
+    private static final Map<RandomState, WeakReference<SeaReach>> WORLDS = new WeakHashMap<>();
+    private static final Map<BaseTerrain, WeakReference<SeaReach>> BY_TERRAIN = new WeakHashMap<>();
+    private record Last(WeakReference<RandomState> state, WeakReference<SeaReach> reach) { }
     private static final java.util.concurrent.atomic.AtomicReferenceArray<Last> LAST = new java.util.concurrent.atomic.AtomicReferenceArray<>(4);
 
     private final BaseTerrain terrain;
@@ -36,7 +39,15 @@ public final class SeaReach {
     private SeaReach(BaseTerrain terrain) { this.terrain = terrain; }
     /** Shared sea reach for a BaseTerrain (reused by HydroModel.sampleNode and CoastBiomes/IslandBiomes). */
     static SeaReach forTerrain(BaseTerrain terrain) {
-        synchronized (WORLDS) { return BY_TERRAIN.computeIfAbsent(terrain, SeaReach::new); }
+        synchronized (WORLDS) {
+            WeakReference<SeaReach> ref = BY_TERRAIN.get(terrain);
+            SeaReach reach = ref == null ? null : ref.get();
+            if (reach == null) {
+                reach = new SeaReach(terrain);
+                BY_TERRAIN.put(terrain, new WeakReference<>(reach));
+            }
+            return reach;
+        }
     }
 
     /** The sea reach of a world (one per RandomState, sharing its drainage model's BaseTerrain instance). */
@@ -49,9 +60,14 @@ public final class SeaReach {
         }
         SeaReach reach;
         synchronized (WORLDS) {
-            reach = WORLDS.computeIfAbsent(state, s -> BY_TERRAIN.computeIfAbsent(terrain, SeaReach::new));
+            WeakReference<SeaReach> ref = WORLDS.get(state);
+            reach = ref == null ? null : ref.get();
+            if (reach == null) {
+                reach = forTerrain(terrain);
+                WORLDS.put(state, new WeakReference<>(reach));
+            }
         }
-        LAST.setRelease(slot, new Last(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(reach)));
+        LAST.setRelease(slot, new Last(new WeakReference<>(state), new WeakReference<>(reach)));
         return reach;
     }
 

@@ -112,6 +112,16 @@ public final class DynamicRootySoilBlock extends Block implements BonemealableBl
     }
     @Override protected void randomTick(BlockState state,ServerLevel level,BlockPos pos,RandomSource random) {
         int stage=state.getValue(STAGE);
+        var stemState=level.getBlockState(pos.above());
+        boolean strippedStem=stemState.getBlock() instanceof DynamicBranchBlock sb && sb.stripped();
+        if (strippedStem) {
+            if (TreeVitality.hasRecord(level, pos)) {
+                TreeVitality.remove(level, pos);
+                CrownMemory.save(level, pos, CrownMemory.EMPTY);
+                TreeDynamicsScheduler.forget(level, pos);
+            }
+            return;
+        }
         if (stage==15 && random.nextInt(12)==0 && level.getGameTime()-CrownMemory.get(level,pos).lastTick()>=24000
                 && TreeVitality.get(level,pos).stage()!=Stage.SNAG)
             TreeDynamicsScheduler.enqueue(level,pos,TreeDynamicsScheduler.Trigger.VITALITY_RECHECK);
@@ -153,10 +163,12 @@ public final class DynamicRootySoilBlock extends Block implements BonemealableBl
     @Override protected void affectNeighborsAfterRemoval(BlockState old,ServerLevel level,BlockPos pos,boolean piston) {
         super.affectNeighborsAfterRemoval(old,level,pos,piston);
         if (!level.getBlockState(pos).is(this)) {
-            CrownMemory.save(level,pos,CrownMemory.EMPTY);
-            PlantedCohorts.remove(level, pos);
-            TreeVitality.remove(level, pos);
-            TreeDynamicsScheduler.forget(level, pos);
+            TreeWrites.afterRemoval(level,pos,p -> {
+                CrownMemory.save(level,p,CrownMemory.EMPTY);
+                PlantedCohorts.remove(level, p);
+                TreeVitality.remove(level, p);
+                TreeDynamicsScheduler.forget(level, p);
+            });
         }
     }
     @Override public BlockState playerWillDestroy(Level level,BlockPos pos,BlockState state,Player player) {

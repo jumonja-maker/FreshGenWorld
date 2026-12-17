@@ -4,6 +4,7 @@ import com.mojang.serialization.MapCodec;
 import dev.freshgenerator.core.hydro.HydroClimate;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.core.hydro.HydroModel;
+import dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.Identifier;
@@ -22,16 +23,79 @@ public record HydroDecor() implements Feature {
     public static final Identifier ID = Identifier.parse("freshgenerator:hydro_decor");
     public static final MapCodec<HydroDecor> CODEC = MapCodec.unit(new HydroDecor());
 
+    // Bedrock windows beside rapids. Work below the soil cap of a bank, or under
+    // actual water on a bed. Never displace a plant, root, structure or fluid.
+    private static boolean scourBed(DecorClearance ctx, HydroField.Column c, HydroField.Column adjacent, int x, int z) {
+        boolean wet = c.wet();
+        int y = (int)Math.ceil(c.terrain) - 1;
+        boolean cascade = false;
+        if (wet) {
+            if (!torrent(c)) return false;
+            cascade = c.kind == HydroField.POOL || c.hold - c.water >= 3;
+            if (!ctx.get(x, y + 1, z).is(Blocks.WATER)) return false;
+        } else {
+            if (c.nearWater < y - 8 || c.nearWater >= y || c.nearWater < 63) return false;
+            for (int step = 0; step < 4; step++) {
+                ctx.field.column(x + (step == 0 ? 1 : step == 1 ? -1 : 0),
+                        z + (step == 2 ? 1 : step == 3 ? -1 : 0), adjacent);
+                if (adjacent.wet() && torrent(adjacent) && adjacent.water < y) {
+                    cascade = true;
+                    break;
+                }
+            }
+            if (!cascade) return false;
+            y--;
+        }
+        double patch = ctx.patch(x, z, 7, 772, -207);
+        if (patch < (cascade ? -.24 : .02) || !ctx.clear(x, z, 3, 2) || ctx.nearArtificial(x,y,z)) return false;
+        var rock = patch > .22 ? Blocks.ANDESITE : patch < -.10 ? Blocks.TUFF : Blocks.STONE;
+        boolean changed = false;
+        for (int depth = 0; depth < (wet ? 1 : 3); depth++) {
+            int by = y - depth;
+            var b = ctx.get(x, by, z);
+            if (!(b.is(Blocks.DIRT) || b.is(Blocks.COARSE_DIRT) || b.is(Blocks.SAND) || b.is(Blocks.GRAVEL)
+                    || b.is(Blocks.CLAY) || b.is(Blocks.MUD))) break;
+            ctx.set(x, by, z, rock.defaultBlockState());
+            changed = true;
+        }
+        return changed;
+    }
+
+    private static boolean torrent(HydroField.Column c) {
+        return (c.kind == HydroField.RIVER && c.width < 7 && c.hold > c.water)
+                || (c.kind == HydroField.POOL && c.width > 0 && c.base - c.water >= 2);
+    }
+
     @Override public MapCodec<HydroDecor> codec() { return CODEC; }
 
     private static final class Scratch {
-        final HydroField.Column[] cols = new HydroField.Column[256];
-        final HydroClimate.Setting[] settings = new HydroClimate.Setting[256];
-        Scratch() { for (int i = 0; i < 256; i++) cols[i] = new HydroField.Column(); }
+        HydroField.Column[] cols;
+        HydroClimate.Setting[] settings;
+        Scratch() { init(); }
+        void init() {
+            if (cols != null) return;
+            cols = new HydroField.Column[256];
+            settings = new HydroClimate.Setting[256];
+            for (int i = 0; i < 256; i++) cols[i] = new HydroField.Column();
+            synchronized (SCRATCHES) { SCRATCHES.put(Thread.currentThread(), this); }
+        }
+        void clear() { cols = null; settings = null; }
     }
-    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
+    private static final java.util.WeakHashMap<Thread, Scratch> SCRATCHES = new java.util.WeakHashMap<>();
+    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(() -> {
+        Scratch s = new Scratch();
+        synchronized (SCRATCHES) { SCRATCHES.put(Thread.currentThread(), s); }
+        return s;
+    });
 
-    public static void clearLast() { DecorClearance.clearLast(); }
+    public static void clearLast() {
+        DecorClearance.clearLast();
+        synchronized (SCRATCHES) {
+            for (Scratch s : SCRATCHES.values()) if (s != null) s.clear();
+            SCRATCHES.clear();
+        }
+        SCRATCH.remove();
+    }
 
     @Override public boolean place(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos origin) {
         if (!(generator instanceof NoiseBasedChunkGenerator noise)) return false;
@@ -42,14 +106,17 @@ public record HydroDecor() implements Feature {
         var snow = dev.freshgenerator.climate.SnowCover.of(level.getLevel());
         int x0 = origin.getX() & ~15, z0 = origin.getZ() & ~15;
         Scratch scratch = SCRATCH.get();
+        scratch.init();
         HydroField.Column[] cols = scratch.cols;
         HydroClimate.Setting[] settingsArr = scratch.settings;
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         boolean placed = false;
+        HydroField.Column neighbour = new HydroField.Column();
         // The pattern of chosen columns depends on the world seed (and a salt of this layer), never on the chunk
         // order: the same suitable water gives different pads in different worlds.
         long salt = level.getSeed() * 0x2545F4914F6CDD1DL ^ 0x5DEECE66DL;
         DecorClearance ctx = new DecorClearance(level, noise, state, field, snow, x0, z0);
+        boolean allowHydroChunk = ctx.anyProbeDecorEnabled(DecorCategory.HYDRO_DECOR);
         for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
             int idx = (dz << 4) | dx;
             int x = x0 + dx, z = z0 + dz;
@@ -57,14 +124,20 @@ public record HydroDecor() implements Feature {
             field.column(x, z, c);
             HydroClimate.Setting s = field.model().setting(HydroModel.nodeAt(x, z));
             settingsArr[idx] = s;
+            if (!allowHydroChunk) continue;
+            if (c.wetDistance <= 1 && c.base >= 65
+                    && ctx.decorEnabledAt(x, Math.max(63, (int) Math.ceil(c.terrain)), z, DecorCategory.HYDRO_DECOR))
+                placed |= scourBed(ctx, c, neighbour, x, z);
             if (!c.wet()) {
                 // Green ribbon along rivers of dry land: wet sand turns to grass with short plants, sugar cane at
                 // the water's edge (audit 22.11 G-2: desert rivers had bare sand banks). Respect roads/villages.
                 if ((s == HydroClimate.Setting.DESERT || s == HydroClimate.Setting.BADLANDS || s == HydroClimate.Setting.SAVANNA)
                         && c.wetDistance <= RIPARIAN && ctx.clear(x, z, 2.0, 2.0)
+                        && ctx.decorEnabledAt(x, Math.max(63, (int) Math.floor(c.terrain) + 1), z, DecorCategory.HYDRO_DECOR)
                         && riparian(level, x, z, c.wetDistance, salt, at)) placed = true;
                 continue;
             }
+            if (!ctx.decorEnabledAt(x, c.water, z, DecorCategory.HYDRO_DECOR)) continue;
             // Lily pads: shallow calm water only (2 blocks), in patches (a low-frequency seeded noise), never spread
             // evenly over a whole lake (audit 22.11 G-4).
             if (c.water - c.terrain > 2.5) continue;
@@ -107,10 +180,12 @@ public record HydroDecor() implements Feature {
         }
         placed |= dev.freshgenerator.tree.OpenBiomeRecruitment.decorate(level,x0,z0);
         placed |= WetlandDecor.hummockOak(ctx);
-        placed |= WaterCoastDecor.place(ctx, cols, settingsArr);
-        placed |= HillsideSprings.place(ctx, settings, cols, settingsArr);
+        if (allowHydroChunk) {
+            placed |= WaterCoastDecor.place(ctx, cols, settingsArr);
+            placed |= HillsideSprings.place(ctx, settings, cols, settingsArr);
+            placed |= WetlandDecor.place(ctx, cols);
+        }
         placed |= BiomeMicroDecor.place(ctx, settings, cols, settingsArr);
-        placed |= WetlandDecor.place(ctx, cols);
         return placed;
     }
 

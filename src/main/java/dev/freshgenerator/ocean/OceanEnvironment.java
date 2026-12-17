@@ -1,5 +1,6 @@
 package dev.freshgenerator.ocean;
 
+import dev.freshgenerator.underground.FreshWorld;
 import dev.freshgenerator.core.EcotoneModel;
 import dev.freshgenerator.core.OceanEcology;
 import net.minecraft.core.BlockPos;
@@ -23,8 +24,7 @@ public final class OceanEnvironment {
 
     public static OceanEnvironment create(WorldGenLevel level, ChunkGenerator generator) {
         if (!(generator instanceof NoiseBasedChunkGenerator noise)) return null;
-        String id = noise.generatorSettings().unwrapKey().map(k -> k.identifier().toString()).orElse("");
-        if (!id.equals("freshgenerator:highlands_v2")) return null;
+        if (!FreshWorld.is(noise)) return null;
         return new OceanEnvironment(level, level.getSeed());
     }
     public static boolean hint(String configuredFeature) { return OceanEcology.community(configuredFeature) != OceanEcology.Community.NONE; }

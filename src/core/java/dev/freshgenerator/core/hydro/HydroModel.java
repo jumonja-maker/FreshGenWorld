@@ -684,6 +684,7 @@ public final class HydroModel {
         volatile boolean playaDone;
         /** Outlet channel from the shore to the outlet river (lazy; NO_OUTLET when none is needed). */
         volatile HydroOutlet outlet;
+        volatile HydroOutlet[] inlets;
         Group(Flood flood, long[] interior, long[] pits, int kind, long deepest) {
             this.flood = flood; this.interior = interior; this.pits = pits; this.kind = kind; this.deepest = deepest;
         }
@@ -1939,6 +1940,25 @@ public final class HydroModel {
         }
     }
 
+    /** Built only after the basin's water mask is final. Never request a tile from here.
+     * A reach with a basin receiver starts at an interior node with an incoming donor. */
+    HydroOutlet[] inlets(Group g) {
+        var cached = g.inlets;
+        if (cached != null) return cached;
+        if (water(g) == NO_WATER || g.mask == null) return new HydroOutlet[0];
+        ArrayList<HydroOutlet> list = new ArrayList<>();
+        for (long u : g.interior) {
+            if (donorMask(u) == 0 || channel(u) != 2 || down(u) != BASIN_FLAG) continue;
+            HydroReach r = reach(u);
+            if (r == null || r.end != HydroReach.INTO_LAKE || basinOf(u) != g) continue;
+            HydroOutlet inlet = HydroOutlet.inlet(this, g, r);
+            if (inlet != null) list.add(inlet);
+        }
+        // Pure, immutable plans. Concurrent first readers may duplicate the calculation rather
+        // than wait on a basin lock while resolving another basin upstream.
+        return g.inlets = list.toArray(HydroOutlet[]::new);
+    }
+
     /** Outlet channel of a lake whose block-scale shore lies away from the start of its outlet river, or null. */
     public HydroOutlet outlet(Group g) {
         HydroOutlet o = g.outlet;
@@ -2152,6 +2172,77 @@ public final class HydroModel {
             out.add(g);
         }
         return out;
+    }
+
+    /** Fast cold-tile salt flat (playa) check for one column (x, z), mathematically identical to scanning
+     * {@code HydroField.Tile.pans} over {@code basinsNear(i0, j0, i1, j1)}. Aborts any downstream walk once elevation
+     * drops below {@code ceil(hXZ - 1e-6) - PLAYA_DEPTH} (since {@code h(deepest) <= h(cur)} along steepest descent, no
+     * basin below that height can flood (x, z) at {@code floor(h(deepest)) + PLAYA_DEPTH}), and skips {@code decided(g)}
+     * whenever the basin's elevation, box, or climate cannot cover (x, z). */
+    int playaAtCold(int x, int z, int i0, int j0, int i1, int j1) {
+        double hXZ = terrain.at(x, z);
+        double minPitH = Math.ceil(hXZ - 1e-6) - PLAYA_DEPTH;
+        java.util.HashSet<Group> seen = null;
+        for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
+            long n = node(i, j);
+            if (ocean(n)) continue;
+            long cur = n;
+            boolean aborted = false;
+            int steps = 0;
+            while (true) {
+                Tile t = tile(cur);
+                int k = idx(cur);
+                long known = (long) LONGS.getOpaque(t.term, k);
+                if (known != NONE) {
+                    if (known == OCEAN_ID || h(known) < minPitH) { aborted = true; break; }
+                    cur = known;
+                    break;
+                }
+                if (ocean(cur) || t.h[k] < minPitH) { aborted = true; break; }
+                byte r = receiver(cur);
+                if (r == PIT) break;
+                if (r == OCEAN || ++steps > 100_000) { aborted = true; break; }
+                cur = nb(cur, r);
+            }
+            if (aborted) continue;
+            Group g = group(cur);
+            if (g.kind != Group.BASIN || !g.flood.contains(n)) continue;
+            if (seen == null) seen = new java.util.HashSet<>(4);
+            if (!seen.add(g)) continue;
+            if (!canCoverPlaya(g, x, z, hXZ)) continue;
+            decided(g);
+            if (g.pan) {
+                HydroLakes.Mask p = playa(g);
+                if (p != null && p.contains(x, z)) return p.level;
+            }
+        }
+        return NO_WATER;
+    }
+
+    private boolean canCoverPlaya(Group g, int x, int z, double hXZ) {
+        if (g.sink || g.ponor || g.preLevel == NO_WATER || g.flood.beyond == NONE) return false;
+        int maxTarget = Math.min((int) Math.floor(h(g.deepest)) + PLAYA_DEPTH, g.preLevel);
+        if (hXZ > maxTarget + 1e-6) return false;
+        int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (long k : g.flood.region) {
+            int kx = x(k), kz = z(k);
+            if (kx < minX) minX = kx;
+            if (kx > maxX) maxX = kx;
+            if (kz < minZ) minZ = kz;
+            if (kz > maxZ) maxZ = kz;
+        }
+        if (x < minX - HydroLakes.MARGIN || x > maxX + HydroLakes.MARGIN
+                || z < minZ - HydroLakes.MARGIN || z > maxZ + HydroLakes.MARGIN) return false;
+        if ((long) (maxX - minX + 2 * HydroLakes.MARGIN + 1) * (maxZ - minZ + 2 * HydroLakes.MARGIN + 1) > HydroLakes.BOX_MAX) {
+            return false;
+        }
+        Tile dt = tile(g.deepest);
+        int dk = idx(g.deepest);
+        boolean aboveSea = dt.h[dk] >= SEA_LEVEL || inputs.seaFree(dt.x[dk], dt.z[dk]);
+        if (!aboveSea) return false;
+        HydroClimate.Params cp = paramsAt(g.deepest);
+        double arid = Math.max(cp.arid(), g.aridShare), semi = Math.max(cp.semiArid(), g.semiShare);
+        return dev.freshgenerator.core.LandBiomeRules.playaClimate(arid, semi, dt.t[dk], dt.m[dk], Math.max(dt.h[dk], g.preLevel));
     }
 
     /** Dry basins with a salt flat among the basins of a node rectangle (as lakesNear). */

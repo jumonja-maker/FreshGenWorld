@@ -12,7 +12,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = '0.9.9.5-beta'
+VERSION = '1.0.0'
 CANDIDATE = ROOT / f'build/libs/FreshGenerator-Fabric-26.4-{VERSION}.jar'
 BASELINE = ROOT.parent / 'FreshGenerator-Workspace/release-0.9.1/baseline-0.9.0-alpha.1.jar'
 DIST_BASELINE = ROOT / 'dist/FreshGenerator-Fabric-26.3-0.9.0-alpha.1.jar'
@@ -49,6 +49,9 @@ ADDED = frozenset({DATA + 'karst/' + n + '.json' for n in KARST_ADDED}
 CHANGED = frozenset({'data/freshgenerator/worldgen/noise/highlands_v2/karst/doline.json', DATA + 'karst/pothole.json', DATA + 'karst/doline.json', DATA + 'karst/pothole_allow.json', DATA + 'landscape/coast_height.json',
                      DATA + 'landscape/giant.json', DATA + 'landscape/uplift.json', DATA + 'landscape/height_unguarded.json', DATA + 'regions/biome_vegetation.json', DATA + 'regions/biome_temperature.json', DATA + 'coherent/height.json', 'data/freshgenerator/worldgen/material_rule/highlands_v2/biome_surface.json', 'data/freshgenerator/worldgen/material_rule/highlands_v2/under_biome_surface.json', CLASS + 'core/ForestComposition.class', CLASS + 'core/ForestEcology.class', CLASS + 'forest/NativeTreeGrowth.class', CLASS + 'forest/NativeForestPalette.class', DATA + 'landscape/climate/biome_continents.json', 'data/freshgenerator/worldgen/noise_settings/highlands_v2.json', 'data/freshgenerator/worldgen/material_rule/highlands_v2/surface.json', CLASS + 'core/KarstModel.class', CLASS + 'core/GlacialIce.class', CLASS + 'ice/GlacialSurface$Environment.class', CLASS + 'ice/GlacialSurface.class', CLASS + 'forest/ForestEnvironment.class', CLASS + 'core/LandscapeMaterials$Cover.class',
                      CLASS + 'mixin/ForestPlacementMixin.class',
+                     # FG-05: these three adapters now delegate world selection to FreshWorld.
+                     CLASS + 'mixin/GlacialIcebergMixin.class', CLASS + 'mixin/VillageFarmSupportMixin.class',
+                     CLASS + 'village/VillageLakeGuard.class',
                      CLASS + 'core/LandscapeMaterials.class', CLASS + 'mixin/CaveCarverMixin.class', CLASS + 'surface/EcotonePolicy.class',
                      CLASS + 'surface/EcotoneSurfaceRule$1.class', CLASS + 'surface/EcotoneSurfaceRule$2.class',
                      CLASS + 'surface/EcotoneSurfaceRule.class', CLASS + 'village/VillageTerrainModel.class', CLASS + 'core/ForestEcotone.class',
@@ -153,6 +156,7 @@ LAND_BIOME_ADDED = frozenset({'data/minecraft/tags/worldgen/biome/' + t + '.json
                              | {CLASS + 'core/Fjords' + s + '.class' for s in ('', '$Fjord', '$Inputs')}
                              # coast forms (user request 04.12): skerries, karst towers, coral reefs and atolls, pure core models
                              | {CLASS + 'core/' + c + '.class' for c in ('CoastForms', 'CoastForms$Inputs', 'CoastForms$OpenSea', 'CoastForms$OpenSea$Ground',
+                                                                    'CoastForms$UpliftCorner',
                                                                     'Skerries', 'Skerries$Islet', 'Skerries$Site',
                                                                     'TowerKarst', 'TowerKarst$Province', 'TowerKarst$Tower',
                                                                     'CoralReefs', 'CoralReefs$Atoll', 'CoralReefs$Reef')}
@@ -207,6 +211,54 @@ CLIMATE_ADDED = frozenset({DATA + 'landscape/climate/' + w + '_' + a + '.json' f
                           | {'data/freshgenerator/worldgen/noise/highlands_v2/landscape/climate/' + d + '_' + f + '.json'
                              for d in ('dither_coarse', 'dither_fine', 'dither_detail') for f in 'tm'})
 CLIMATE_PACKAGES = (CLASS + 'climate/', CLASS + 'core/IslandClimate', CLASS + 'core/NodeTable')
+# World-coupled 3D wind, free falling leaves/needles, and multi-spectrum physical rain (26.4).
+# Archived clouds/sky/weather-fronts/audio remain strictly excluded outside src/.
+LEAVES_WIND_TEXTURES = {
+    **{'assets/freshgenerator/textures/particle/' + n + '.png': 16 for n in (
+        'leaf_broad', 'leaf_oval', 'leaf_small', 'leaf_petal', 'falling_needle')},
+    'assets/freshgenerator/textures/particle/azalea_firefly.png': 32,
+    'assets/freshgenerator/textures/weather/raindrops.png': 128,
+}
+LEAVES_WIND_CLIENT_MIXINS = (
+    'ClientLevelRainSplashMixin', 'CreateWorldScreenMixin', 'FallingParticlesLeavesBlockMixin',
+    'OptionsScreenParticlesMixin',
+    'WeatherEffectRendererMixin', 'WeatherRenderStateMixin',
+    'WorldCreationUiStateMixin', 'WorldTypeEntryMixin',
+)
+WORLD_EDITOR_CLIENT_PREFIXES = (
+    CLASS + 'client/FreshWorldEditorScreen',
+    CLASS + 'client/FreshWorldPresetEditor',
+    CLASS + 'client/FreshWorldUiBridge',
+    CLASS + 'client/ModCompatDetector',
+)
+WORLD_EDITOR_ADDED = frozenset({
+    'data/terrablender/tags/dimension_type/overworld_regions.json',
+    CLASS + 'forest/ForestEnvironment$1.class',
+    CLASS + 'mixin/MinecraftServerWorldConfigMixin.class',
+    CLASS + 'mixin/TerraBlenderCompatMixin.class',
+    CLASS + 'mixin/VillageWaterMixin$1.class',
+})
+LEAVES_WIND_ADDED = frozenset(
+    set(LEAVES_WIND_TEXTURES)
+    | {CLASS + 'mixin/client/' + n + '.class' for n in LEAVES_WIND_CLIENT_MIXINS}
+    | {CLASS + 'core/climate/' + n + '.class' for n in (
+        'LeafAerodynamics', 'LeafAerodynamics$Profile', 'LeafAerodynamics$WetCrown',
+        'ObstacleDeflection',
+        'RainSpectrum', 'RainSpectrum$Regime',
+        'WindField', 'WindField$Phase', 'WindField$Wind')}
+    | {CLASS + 'client/' + n + '.class' for n in (
+        'AerodynamicLeafParticle', 'AerodynamicLeafParticle$1',
+        'AzaleaFireflyEngine', 'AzaleaFireflyEngine$1',
+        'AzaleaFireflyEngine$ChunkAnchors', 'AzaleaFireflyEngine$CrownAnchor',
+        'AzaleaFireflyEngine$CrownShape', 'AzaleaFireflyEngine$FireflyEntry',
+        'AzaleaFireflyParticle',
+        'ChunkCanopyIndex', 'ChunkCanopyIndex$Entry', 'ChunkCanopyIndex$Pick',
+        'ClientWindState', 'FreshParticleSettings', 'FreshParticlesScreen', 'FreshParticlesScreen$IntSlider', 'FreshWeatherState',
+        'LeafFallEngine', 'LeafFallEngine$1', 'LeafFallEngine$Column', 'LeafFallEngine$Ticket',
+        'LeafHorizon', 'LeafHorizon$Target',
+        'LeafVisualProfile', 'LeafVisualProfile$Shape',
+        'PhysicalRainEngine', 'PhysicalRainEngine$1', 'PhysicalRainRenderer', 'RainTrace')}
+)
 CLIMATE_CHANGED = frozenset({DATA + 'landscape/climate/' + n + '.json' for n in ('regional_temperature', 'regional_vegetation', 'zone_temperature', 'biome_moisture',
                                                                                     'altitude_cooling', 'surface_continents')})
 MC264_PRESETS = ('balanced_v1', 'balanced_v2', 'highlands_v1', 'highlands_v2')
@@ -258,7 +310,8 @@ TREE_ASSETS = {TREE_ASSET_PREFIXES[0] + b + '.json' for b in TREE_BLOCKS} | {
     for skin in TREE_ROOT_SKINS for piece in ('root_core', 'root_sleeve')
     for r in range(1, 7)}
 TREE_ADDED = TREE_TAGS | TREE_ASSETS | {CLASS + "mixin/" + name + ".class" for name in (
-    "LivingSaplingMixin", "LivingAzaleaMixin", "LivingFallenTreeMixin", "LivingWorldTreeMixin",
+    "LivingSaplingMixin", "LivingAzaleaMixin", "AzaleaCrownLightMixin", "LivingFallenTreeMixin", "LivingWorldTreeMixin",
+    "PaleHeartSupportMixin", "PaleResinSupportMixin",
     "DeadwoodReplacementMixin", "ProtoDeadwoodReplacementMixin", "LivingTreeFireMixin", "LivingTreeLightningMixin", "LivingTreeDestructionMixin")}
 TREE_CHANGED = {CLASS + 'FreshGenerator.class', 'assets/freshgenerator/lang/en_us.json', 'assets/freshgenerator/lang/ru_ru.json'}
 
@@ -353,6 +406,31 @@ def baseline_contract(baseline=None):
     return contract
 
 
+def validate_leaves_wind(archive, names):
+    """Ensure only leaves+wind remain (no leftover atmosphere runtime, shaders, or weather audio)."""
+    leftover = {n for n in names if n.startswith((
+        CLASS + 'climate/Weather', CLASS + 'climate/Atmosphere',
+        CLASS + 'climate/Horizon', CLASS + 'climate/ClientHorizon', CLASS + 'climate/StormLightning',
+        CLASS + 'climate/FreshAtmosphereConfig', 'assets/freshgenerator/shaders/',
+        'assets/freshgenerator/sounds/', 'assets/freshgenerator/textures/environment/'))
+        or n == 'assets/freshgenerator/sounds.json'}
+    require(not leftover, f'Archived atmosphere files leaked into JAR: {sorted(leftover)}')
+    config = json.loads(archive.read('freshgenerator.mixins.json'))
+    require(config.get('package') == 'dev.freshgenerator.mixin', 'Unexpected mixin package')
+    common = set(config['mixins'])
+    client = set(config['client'])
+    require({'client.' + n for n in LEAVES_WIND_CLIENT_MIXINS} <= client, 'Missing FallingParticlesLeavesBlockMixin')
+    require(not (common & client), 'Mixins registered twice across logical sides')
+    require(not any(n.startswith('client.') for n in common | set(config.get('server', ()))),
+            'Client-only mixin on the dedicated server')
+    for name, size in LEAVES_WIND_TEXTURES.items():
+        png = archive.read(name)
+        w, h = (size, size) if isinstance(size, int) else size
+        dims = w.to_bytes(4, 'big') + h.to_bytes(4, 'big')
+        require(png.startswith(b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR' + dims + b'\x08\x06')
+                and png.endswith(b'IEND\xaeB`\x82') and b'IDAT' in png, f'Invalid RGBA texture: {name}')
+
+
 def validate(candidate=CANDIDATE, baseline=None):
     candidate = Path(candidate)
     contract = baseline_contract(baseline)
@@ -382,8 +460,14 @@ def validate(candidate=CANDIDATE, baseline=None):
         require(all(CLASS + n + '.class' in tree_classes for n in ('tree/TreeBlocks', 'tree/DynamicBranchBlock',
                 'tree/DynamicSurfaceRootBlock', 'tree/DynamicRootySoilBlock', 'core/tree/TreeGrowthSolver',
                 'tree/DynamicTreeWorldgen', 'tree/DynamicDeadwood', 'client/tree/TreeColors')), 'Living tree runtime incomplete')
+        world_editor_client = {n for n in added if n.startswith(WORLD_EDITOR_CLIENT_PREFIXES) and n.endswith('.class')}
+        require(CLASS + 'client/FreshWorldEditorScreen.class' in world_editor_client
+                and CLASS + 'client/FreshWorldPresetEditor.class' in world_editor_client,
+                'Interactive FreshGenWorld editor screen missing')
         expected_added = expected_added | UNDERGROUND_ADDED | LAND_BIOME_ADDED | MC264_ADDED | TREE_ADDED | tree_classes
+        expected_added |= LEAVES_WIND_ADDED | WORLD_EDITOR_ADDED | world_editor_client
         require(added - hydro_classes - world - underground == expected_added, f'Unreviewed additions: {sorted((added - hydro_classes - world - underground) ^ expected_added)}')
+        validate_leaves_wind(z, names)
         changed = {n for n in set(old) & set(new) if old[n] != new[n]}
         expected_changed = CHANGED | HYDRO_CHANGED | CLIMATE_CHANGED | WORLD_CHANGED | LAND_BIOME_CHANGED | MC264_CHANGED | TREE_CHANGED
         require(changed == expected_changed, f'Unreviewed or missing changes: {sorted(changed ^ expected_changed)}')

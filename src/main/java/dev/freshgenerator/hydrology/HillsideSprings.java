@@ -58,6 +58,8 @@ final class HillsideSprings {
                 || centerSet == HydroClimate.Setting.ARCTIC) return false;
         double centerH = ctx.model(cx, cz);
         if (centerH < MIN_Y || centerH > MAX_Y) return false;
+        if (!ctx.decorEnabledAt(cx, (int) Math.floor(centerH) + 1, cz,
+                dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.HYDRO_DECOR)) return false;
         if (ctx.slope(cx, cz) < 0.24) return false;
 
         // Deterministic chunk-level rarity gate: richer in karst provinces (~1/16 suitable slope chunks),
@@ -303,7 +305,7 @@ final class HillsideSprings {
             } else if (u < 0.42 && DecorClearance.isSoil(top)) {
                 decor = Blocks.FERN.defaultBlockState();
             } else if (temp > 0.35 && DecorClearance.isSoil(top)) {
-                decor = Blocks.AZALEA.defaultBlockState();
+                decor = Blocks.FERN.defaultBlockState();
             } else {
                 decor = Blocks.MOSS_CARPET.defaultBlockState();
             }

@@ -576,6 +576,38 @@ class HydroModelTest {
         assertEquals(HydroClimate.Setting.WETLAND, HydroClimate.setting(0.05, 0.10, 0.65, 66, false));
     }
 
+    @Test void loweredShoreReceivesTributariesAcrossQueryTiles() {
+        HydroModel model = new HydroModel(pitPlane(0, 0.15), 7);
+        var basin = model.decided(model.group(model.terminal(HydroModel.nodeAt(300, 0))));
+        // Lower the spill ceiling before computing the real contained mask. Cropping the
+        // surface by hand leaves the original lake floating high above the valley floor.
+        basin.preLevel = 89;
+        int y = model.water(basin);
+        assertEquals(89, y);
+        assertTrue(basin.mask.count > 0);
+        var field = new HydroField(model);
+        var c = new HydroField.Column();
+        var plans = model.inlets(basin);
+        assertEquals(3, plans.length);
+        assertTrue(java.util.Arrays.stream(plans).anyMatch(p -> p.length > 70));
+        assertTrue(java.util.Arrays.stream(plans).anyMatch(p -> (int)p.ax >> 7 != (int)p.bx >> 7));
+        for (var inlet : plans) {
+            assertTrue(basin.mask.contains((int)inlet.ax,(int)inlet.az));
+            assertTrue(inlet.length > 15);
+            // Read backwards, including the tile boundary, at intervals shorter than a block.
+            for (int i = inlet.px.length-1; i > 0; i--) {
+                for (int j = 0; j <= 8; j++) {
+                    double t = j / 8.0;
+                    int x = (int)Math.round(inlet.px[i] * (1-t) + inlet.px[i-1] * t);
+                    int z = (int)Math.round(inlet.pz[i] * (1-t) + inlet.pz[i-1] * t);
+                    field.column(x, z, c);
+                    assertTrue(c.wet(), "gap at " + x + "," + z);
+                    assertEquals(y, c.water);
+                }
+            }
+        }
+    }
+
     /** Iteration 51: a lake whose outlet reach starts 2..half+2 blocks from the lake edge still gets an overflow notch so
      * no 1-block dry stone sill severs lake water from the river. */
     @Test void shortOutletGapBuildsOverflowNotchWithoutDrySill() {

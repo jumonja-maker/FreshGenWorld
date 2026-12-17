@@ -168,6 +168,7 @@ public final class ForestWorldMemo {
 
     // The native caching resolver owns mutable sampling state. Disjoint workers never share one.
     private final Map<Thread,NoiseBiomeResolver> resolvers=new WeakHashMap<>();
+    private final Map<Thread,NoiseBiomeResolver> macroResolvers=new WeakHashMap<>();
     synchronized NoiseBiomeResolver resolver(RandomState state,
             net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator,
             dev.freshgenerator.core.hydro.HydroField hydrology) {
@@ -181,12 +182,21 @@ public final class ForestWorldMemo {
             // Mod land biomes (LandBiomeRules, WarmForestBand, SnowLine): the forest model reads the actual stored
             // land biome (alpine_heath, dry_woodland, fen, monsoon_forest, cloud_forest, mire, tundra, cold_steppe...)
             // so ecotones blend across them and bogs/steppes/tundra are not overgrown with source forest density.
-            var islands=dev.freshgenerator.landform.IslandBiomes.of(state,generator.generatorSettings().value(),multi);
+            var islands=dev.freshgenerator.landform.IslandBiomes.forFallback(state,generator.generatorSettings().value(),multi);
             var ground=hydrology==null?null:hydrology.model().terrain();
             if(islands!=null&&ground!=null){
-                source=(qx,qy,qz)->{var b=raw.getNoiseBiome(qx,qy,qz);
+                var coast=dev.freshgenerator.hydrology.CoastBiomes.of(state,generator.generatorSettings().value(),multi,hydrology,true);
+                var forms=dev.freshgenerator.landform.LandformDensity.boundWorld(state);
+                source=(qx,qy,qz)->{
                     int bx=(qx<<2)+2,bz=(qz<<2)+2;
-                    return islands.mayReplace(b,bx,bz)?islands.land(b,qx,qy,qz,ground.at(bx,bz)):b;};
+                    double base=ground.at(bx,bz);
+                    var b=dev.freshgenerator.hydrology.HydroBiomes.landAbove(raw,qx,qy,qz,base,
+                            forms!=null&&forms.seaFree(bx,bz),islands,coast);
+                    if (dev.freshgenerator.core.LandBiomeRules.saltFlatHost(biomeId(b))
+                            && dev.freshgenerator.hydrology.HydroBiomes.readable(hydrology,bx,bz))
+                        return islands.saltFlat(b,qy,base,hydrology.playaAt(bx,bz));
+                    return b;
+                };
             }else{
                 var band=dev.freshgenerator.landform.WarmForestBand.of(multi);
                 var climate=state.createClimateSampler(net.minecraft.world.level.levelgen.densityfunction.SamplerContext.builder().enableCaches().build());
@@ -220,6 +230,50 @@ public final class ForestWorldMemo {
     static long quartKey(int qx, int qy, int qz) {
         return mix(((long) (qx & 0xFFFFFF) << 34) | ((long) (qz & 0xFFFFFF) << 10) | (qy & 0x3FF));
     }
+    /** Distant 64/128-block interiority rings reuse resolved chunk cells when present and skip 17-neighbour BFS on
+     * ungenerated distant vertices; chunk-local biome() calls still use resolver() with full coherence. */
+    private synchronized NoiseBiomeResolver macroResolver(RandomState state,
+            net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator,
+            dev.freshgenerator.core.hydro.HydroField hydrology) {
+        Thread worker=Thread.currentThread();
+        NoiseBiomeResolver cached=macroResolvers.get(worker); if(cached!=null)return cached;
+        if(hydrology==null||!(generator.getBiomeSource() instanceof net.minecraft.world.level.biome.MultiNoiseBiomeSource multi)){
+            var fallback=resolver(state,generator,hydrology);
+            macroResolvers.put(worker,fallback);
+            return fallback;
+        }
+        var islands=dev.freshgenerator.landform.IslandBiomes.forFallback(state,generator.generatorSettings().value(),multi);
+        if(islands==null){
+            var fallback=resolver(state,generator,hydrology);
+            macroResolvers.put(worker,fallback);
+            return fallback;
+        }
+        var raw=multi.createCachingResolver(state);
+        var ground=hydrology.model().terrain();
+        var coast=dev.freshgenerator.hydrology.CoastBiomes.of(state,generator.generatorSettings().value(),multi,hydrology,true);
+        var forms=dev.freshgenerator.landform.LandformDensity.boundWorld(state);
+        NoiseBiomeResolver source=(qx,ignored,qz)->{
+            int bx=(qx<<2)+2,bz=(qz<<2)+2;
+            double base=ground.at(bx,bz);
+            int qy=((int)Math.floor(base))>>2;
+            var b=islands.resolveMacro(raw.getNoiseBiome(qx,qy,qz),qx,qy,qz,base,
+                    forms!=null&&forms.seaFree(bx,bz),coast);
+            if(dev.freshgenerator.core.LandBiomeRules.saltFlatHost(biomeId(b))
+                    && dev.freshgenerator.hydrology.HydroBiomes.readable(hydrology,bx,bz))
+                return islands.saltFlat(b,qy,base,hydrology.playaAt(bx,bz));
+            return b;
+        };
+        macroResolvers.put(worker,source);
+        return source;
+    }
+
+    /** Both forest cover grids sample the actual surface, including mountain belts above Y80. */
+    private NoiseBiomeResolver surfaceResolver(RandomState state,
+            net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator,
+            dev.freshgenerator.core.hydro.HydroField hydrology) {
+        return macroResolver(state, generator, hydrology);
+    }
+
     /** Smooth macro-forest interiority [0..1] sampled across 64- and 128-block rings on a 32-block grid
      * with bilinear interpolation. Pure noise-biome lookup: zero chunk reads, ~0.25 biome queries/chunk. */
     public double macroInteriority(RandomState state,
@@ -227,7 +281,7 @@ public final class ForestWorldMemo {
             dev.freshgenerator.core.hydro.HydroField hydrology, int x, int z) {
         int gx = Math.floorDiv(x, 32), gz = Math.floorDiv(z, 32);
         double fx = (x - (gx << 5)) / 32.0, fz = (z - (gz << 5)) / 32.0;
-        var source = resolver(state, generator, hydrology);
+        var source = surfaceResolver(state, generator, hydrology);
         double i00 = interiorityAtVertex(gx, gz, source);
         double i10 = interiorityAtVertex(gx + 1, gz, source);
         double i01 = interiorityAtVertex(gx, gz + 1, source);
@@ -235,6 +289,36 @@ public final class ForestWorldMemo {
         double a = i00 + (i10 - i00) * fx;
         double b = i01 + (i11 - i01) * fx;
         return Math.clamp(a + (b - a) * fz, 0.0, 1.0);
+    }
+
+    /** Cherry groves are open habitats. Their 0.28 cover score should stay low in the general
+     * forest model, yet a cherry needs to distinguish a wide grove from a sliver at a meadow.
+     * Use the same immutable biome cache, never the loaded status of neighbouring chunks. */
+    public double cherryInteriority(RandomState state,
+            net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator,
+            dev.freshgenerator.core.hydro.HydroField hydrology, int x, int z) {
+        int gx = Math.floorDiv(x, 32), gz = Math.floorDiv(z, 32);
+        double fx = (x - (gx << 5)) / 32.0, fz = (z - (gz << 5)) / 32.0;
+        var source = surfaceResolver(state, generator, hydrology);
+        double sum = 0;
+        for (int i = 0; i <= 1; i++) for (int j = 0; j <= 1; j++) {
+            double score = 0;
+            for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                double near = cherryCover(gx + i + dx, gz + j + dz, source);
+                double far = cherryCover(gx + i + 2 * dx, gz + j + 2 * dz, source);
+                score += near * (0.55 + 0.45 * far);
+            }
+            sum += score * (i == 0 ? 1 - fx : fx) * (j == 0 ? 1 - fz : fz);
+        }
+        double t = Math.clamp((sum / 8 - 0.34) / 0.66, 0, 1);
+        return t * t * (3 - 2 * t);
+    }
+
+    private double cherryCover(int gx, int gz, NoiseBiomeResolver source) {
+        String id = biomeId(source.getNoiseBiome(gx << 3, 20, gz << 3));
+        return id.equals("minecraft:cherry_grove") ? 1.0
+                : 0.65 * dev.freshgenerator.core.ForestStandModel.forestCoverWeight(id);
     }
 
     private float interiorityAtVertex(int gx, int gz, NoiseBiomeResolver source) {
@@ -260,8 +344,8 @@ public final class ForestWorldMemo {
         long key = mix(((long) gx << 32) ^ (gz & 0xFFFFFFFFL));
         Float hit = forestCoverGrid.get(key);
         if (hit != null) return hit;
-        // Sample surface quart height (y ~ 80 -> qy = 20) from the pure land biome source.
-        Holder<Biome> b = biome(gx << 3, 20, gz << 3, source);
+        // surfaceResolver chooses the height from terrain when available.
+        Holder<Biome> b = source.getNoiseBiome(gx << 3, 20, gz << 3);
         float w = (float) dev.freshgenerator.core.ForestStandModel.forestCoverWeight(biomeId(b));
         if (forestCoverGrid.size() > 65536) forestCoverGrid.clear();
         forestCoverGrid.put(key, w);

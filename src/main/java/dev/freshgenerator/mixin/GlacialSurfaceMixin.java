@@ -1,5 +1,6 @@
 package dev.freshgenerator.mixin;
 
+import dev.freshgenerator.underground.FreshWorld;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
@@ -29,8 +30,7 @@ abstract class GlacialSurfaceMixin {
             at=@At(value="INVOKE", target="Lnet/minecraft/world/level/levelgen/ChunkTerrainBuilder;fillChunk(Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/NoiseChunk;Lnet/minecraft/world/level/chunk/CarvingMask;)V"), require=1)
     private void freshgenerator$glacialSurface(ChunkTerrainBuilder builder, ChunkAccess chunk, NoiseChunk noise, CarvingMask mask,
             Operation<Void> original, @Local(argsOnly=true) RandomState state, @Local(argsOnly=true) Set<Holder<Biome>> possibleBiomes) {
-        if(!this.settings.unwrapKey().map(k->k.identifier().toString()).orElse("")
-                .equals("freshgenerator:highlands_v2")) {
+        if(!FreshWorld.matches(this.settings)) {
             original.call(builder,chunk,noise,mask);
             return;
         }
@@ -53,6 +53,11 @@ abstract class GlacialSurfaceMixin {
                     dev.freshgenerator.landform.LandformSurfaceScope.forget(corners);
                 }
                 GlacialSurface.apply(chunk,state,state.materialSystem(),chunk,possibleBiomes,this.settings.value());
+                dev.freshgenerator.hydrology.CloudForestSoil.apply(chunk, state, this.settings.value(), possibleBiomes);
+                dev.freshgenerator.hydrology.AridHighlandsSoil.apply(chunk, state, this.settings.value(), possibleBiomes);
+                dev.freshgenerator.hydrology.SemiDesertSoil.apply(chunk, state, this.settings.value(),
+                        ((NoiseBasedChunkGenerator)(Object)this).getBiomeSource(), possibleBiomes);
+                dev.freshgenerator.hydrology.BiomeSoil.apply(chunk, state, this.settings.value(), world, possibleBiomes);
             } finally {
                 dev.freshgenerator.landform.LandformSurfaceScope.exit(landforms);
             }

@@ -31,6 +31,9 @@ public final class DuneField {
         crest = new GradientNoise(seed ^ 0x510E527FADE682D1L);
     }
 
+    /** Positive displacement along this axis goes from the stoss slope towards the lee side. */
+    public double windAngle() { return Math.atan2(sin, cos); }
+
     public double height(double x, double z) {
         double s = x * cos + z * sin, t = -x * sin + z * cos;
         // Bent crests: the warp (in spacings) varies slowly along and across the field.

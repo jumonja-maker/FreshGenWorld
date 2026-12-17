@@ -106,6 +106,50 @@ class IceTierTest {
         }
     }
 
+    @Test void sameFallbackResolverRevisitsItsCeilingWhenTheValleyIsCarved() {
+        var registry = new MappedRegistry<Biome>(Registries.BIOME, Lifecycle.stable());
+        var surface = registry.register(Biomes.FROZEN_PEAKS, biome(-0.9f), RegistrationInfo.BUILT_IN);
+        var upper = registry.register(CaveBiomes.UPPER_ICE_CAVES, biome(-0.5f), RegistrationInfo.BUILT_IN);
+        registry.bindAllTagsToEmpty();
+        registry.freeze();
+        int[] reads = {0};
+        NoiseBiomeResolver land = (qx, qy, qz) -> { reads[0]++; return surface; };
+        var source = new BiomeSource() {
+            @Override protected MapCodec<? extends BiomeSource> codec() { throw new UnsupportedOperationException(); }
+            @Override protected Stream<Holder<Biome>> collectPossibleBiomes() { return Stream.of(surface, upper); }
+            @Override public NoiseBiomeResolver createResolver(Climate.Sampler sampler) { return land; }
+        };
+        var island = new dev.freshgenerator.core.hydro.HydroInputs() {
+            public double height(int x, int z) { return 40 + 24 * Math.exp(-((double)x*x + (double)z*z) / 90000); }
+            public double continents(int x, int z) { return height(x,z) < 57 ? -0.3 : 0.2; }
+            public double temperature(int x, int z) { return 0.1; }
+            public double moisture(int x, int z) { return 0.9; }
+            public double erosion(int x, int z) { return 0.8; }
+            public boolean wetlandRelief() { return true; }
+        };
+        var field = new HydroField(new HydroModel(island, 123));
+        var world = LandformDensity.worldOf(new LandformDensity(new ConstantFunction(64)).compileSampler(new Compile(123)));
+        var fallback = new CaveBiomes(source, field, world, null, null, 123, CaveBiomes.Mode.READY, land);
+        // Quart (4, 12, -8) has centre (18, 50, -30). Before incision the lowest ground is > 60.
+        assertSame(upper, fallback.on(surface, land, 4, 12, -8));
+        assertSame(upper, fallback.on(surface, land, 4, 12, -8));
+        assertEquals(1, reads[0]);
+        assertFalse(field.ready(18, -30));
+        assertTrue(field.terrainAt(18, -30) < 60);
+        assertTrue(field.ready(18, -30));
+        assertSame(surface, fallback.on(surface, land, 4, 12, -8));
+        assertSame(surface, fallback.on(surface, land, 4, 12, -8));
+        assertEquals(2, reads[0]);
+        // At X2 the centre is already warm. The western five-block sample crosses into a cold tile.
+        fallback.on(surface, land, 0, 12, -8);
+        fallback.on(surface, land, 0, 12, -8);
+        assertEquals(3, reads[0]);
+        assertFalse(field.ready(-3, -30));
+        field.terrainAt(-3, -30);
+        fallback.on(surface, land, 0, 12, -8);
+        assertEquals(4, reads[0], "warming only a neighbour must also refresh the column");
+    }
+
     private static Biome biome(float temperature) {
         return new Biome.BiomeBuilder().temperature(temperature).downfall(0.5f).hasPrecipitation(true)
                 .specialEffects(new BiomeSpecialEffects.Builder().waterColor(0x1b59a3).build())

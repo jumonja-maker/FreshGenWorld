@@ -6,7 +6,7 @@ import java.util.*;
 
 /** The underground and the ocean of the current world (user request 30.11, docs/underworld-ocean-1.0.md): the features in
  * the mod's namespace (each a no-op outside the current world; the mod adds them to the overworld biomes) and the cave
- * biomes of the mod. The biomes are built from the native dripstone caves: the same spawns, ores and steps, without the
+ * biomes of the mod. The biomes are built from the native dripstone caves: adapted spawns, the same ores and steps, without the
  * dripstone, with their own climate, fog, water and music. Nothing native is replaced; the overworld tag only gains the
  * three cave biomes (they belong to the overworld: mineshafts and trial chambers may start in them). */
 public final class UndergroundCompiler {
@@ -65,7 +65,7 @@ public final class UndergroundCompiler {
         a.addProperty("minecraft:visual/fog_color", "#2364ab");
         a.addProperty("minecraft:visual/water_fog_color", "#165094");
         particles(a, "minecraft:snowflake", 0.0028);
-        spawns(a, true, false);
+        spawns(a, true);
         features(b, List.of(), List.of("minecraft:amethyst_geode"), List.of(), List.of(), List.of());
         return b;
     }
@@ -76,7 +76,8 @@ public final class UndergroundCompiler {
         effects(b, "#3f76e4");
         JsonObject a = b.getAsJsonObject("attributes");
         a.addProperty("minecraft:visual/fog_color", "#4a4440");
-        spawns(a, false, false);
+        particles(a, "minecraft:ash", 0.002);
+        spawns(a, false);
         features(b, List.of("minecraft:lake_lava_underground"), List.of(), List.of(), List.of("minecraft:glow_lichen"), List.of());
         return b;
     }
@@ -89,7 +90,7 @@ public final class UndergroundCompiler {
         music(a, "minecraft:music.overworld.deep_dark");
         a.addProperty("minecraft:visual/fog_color", "#5c2d1c");
         particles(a, "minecraft:white_ash", 0.012);
-        spawns(a, false, true);
+        spawns(a, false);
         features(b, List.of("minecraft:lake_lava_underground"), List.of("minecraft:amethyst_geode"), List.of(), List.of(), List.of("minecraft:spring_lava"));
         return b;
     }
@@ -113,7 +114,7 @@ public final class UndergroundCompiler {
         m.add("default", d);
         attributes.add("minecraft:audio/background_music", m);
     }
-    private static void particles(JsonObject attributes, String particle, double probability) {
+    static void particles(JsonObject attributes, String particle, double probability) {
         JsonObject type = new JsonObject();
         type.addProperty("type", particle);
         JsonObject one = new JsonObject();
@@ -127,16 +128,13 @@ public final class UndergroundCompiler {
         attributes.add("minecraft:visual/ambient_particles", p);
     }
 
-    /** The native cave spawns of dripstone caves: strays instead of most skeletons in the cold; no slimes and no glow
-     * squid in any of the three biomes; no drowned in the ice caves and on the hot bottom (in the dry lava tubes they
-     * stay in the list but find no water to spawn in). Code audit 01.12 (06 2.16): the comment now says what the code
-     * does. */
-    private static void spawns(JsonObject attributes, boolean cold, boolean hot) {
+    /** Dripstone cave spawns without aquatic mobs and slimes. The cold tier replaces most skeletons. */
+    private static void spawns(JsonObject attributes, boolean cold) {
         JsonObject spawns = attributes.getAsJsonObject("minecraft:gameplay/natural_mob_spawns").getAsJsonObject("argument").getAsJsonObject("spawns_by_category");
         JsonArray monsters = spawns.getAsJsonArray("monster"), kept = new JsonArray();
         for (JsonElement e : monsters) {
             String type = e.getAsJsonObject().get("type").getAsString();
-            if (type.equals("minecraft:slime") || type.equals("minecraft:drowned") && (cold || hot)) continue;
+            if (type.equals("minecraft:slime") || type.equals("minecraft:drowned")) continue;
             if (cold && type.equals("minecraft:skeleton")) {
                 JsonObject stray = e.getAsJsonObject().deepCopy();
                 stray.addProperty("type", "minecraft:stray");

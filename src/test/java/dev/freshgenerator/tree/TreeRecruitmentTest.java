@@ -68,6 +68,24 @@ class TreeRecruitmentTest {
         assertFalse(TreeRecruitment.clear(w.level,at,4));
     }
 
+    @Test void bankFollowsRootWaterEvenWhenVegetationFillsThePool() {
+        TreeTestFixture.initBlocks();
+        var w = new TreeTestFixture.MiniWorld(64);
+        var at = new BlockPos(-16,65,15);
+        var edge = at.west(3).below(2);
+        for (var plant : java.util.List.of(Blocks.SEAGRASS, Blocks.TALL_SEAGRASS, Blocks.KELP,
+                Blocks.KELP_PLANT, Blocks.BUBBLE_COLUMN)) {
+            w.blocks.put(edge, plant.defaultBlockState());
+            assertTrue(TreeRecruitment.nearWater(w.level, at), plant.toString());
+            assertFalse(TreeRecruitment.nearWater(w.level, at.east()));
+            assertFalse(TreeRecruitment.nearWater(w.level, at.above()));
+        }
+        for (var solid : java.util.List.of(Blocks.OAK_LEAVES, Blocks.BIRCH_FENCE, Blocks.MANGROVE_ROOTS)) {
+            w.blocks.put(edge, solid.defaultBlockState().setValue(BlockStateProperties.WATERLOGGED,true));
+            assertFalse(TreeRecruitment.nearWater(w.level, at), solid.toString());
+        }
+    }
+
     @Test void permanentNichesStaySparseInOpenBiomesEvenWithUnlimitedRetries() {
         double meadow = TreeRecruitment.capacity("minecraft:meadow");
         double forest = TreeRecruitment.capacity("minecraft:forest");

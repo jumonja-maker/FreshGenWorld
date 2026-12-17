@@ -60,6 +60,7 @@ public record GeologyOres() implements Feature {
 
     @Override public boolean place(WorldGenLevel level, ChunkGenerator generator, RandomSource ignored, BlockPos origin) {
         if (!FreshWorld.is(generator) || !(generator instanceof NoiseBasedChunkGenerator noise)) return false;
+        if (!FreshWorldSettings.of(level).geologyOresEnabled()) return false;
         var state = level.getLevel().getChunkSource().randomState();
         LandformDensity.World landforms = LandformDensity.world(state, noise.generatorSettings().value());
         dev.freshgenerator.core.hydro.HydroField field = dev.freshgenerator.hydrology.HydrologyDensity.field(state, noise.generatorSettings().value());
@@ -339,6 +340,7 @@ public record GeologyOres() implements Feature {
     /** Whether a native placement is one this feature replaces and is being decorated into the current world. */
     public static boolean replacedHere(WorldGenLevel level, ChunkGenerator generator, PlacedFeature placed) {
         if (!(level instanceof WorldGenRegion) || !FreshWorld.is(generator)) return false;
+        if (!FreshWorldSettings.of(level).geologyOresEnabled()) return false;
         RegistryAccess access = level.registryAccess();
         ReplacedSlot r = replaced;
         Set<PlacedFeature> set = (r != null && r.access.get() == access) ? r.set.get() : null;

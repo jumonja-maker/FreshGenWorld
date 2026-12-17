@@ -1,5 +1,6 @@
 package dev.freshgenerator.mixin;
 
+import dev.freshgenerator.underground.FreshWorld;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.util.RandomSource;
@@ -21,8 +22,7 @@ abstract class GlacialIcebergMixin {
     private void freshgenerator$replaceGeneratedIceberg(WorldGenLevel level, ChunkGenerator generator,
             RandomSource random, BlockPos pos, CallbackInfoReturnable<Boolean> cir) {
         if(level instanceof WorldGenRegion && generator instanceof NoiseBasedChunkGenerator noise
-                && noise.generatorSettings().unwrapKey().map(k->k.identifier().toString()).orElse("")
-                    .equals("freshgenerator:highlands_v2"))
+                && FreshWorld.is(noise))
             cir.setReturnValue(false);
     }
 }

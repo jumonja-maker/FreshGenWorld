@@ -1,8 +1,8 @@
 package dev.freshgenerator.mixin;
 
+import dev.freshgenerator.underground.FreshWorld;
 import com.llamalad7.mixinextras.injector.wrapoperation.*;
 import com.llamalad7.mixinextras.sugar.Local;
-import dev.freshgenerator.core.CaveAccessModel;
 import dev.freshgenerator.village.*;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.util.context.ContextMap;
@@ -20,7 +20,7 @@ abstract class VillageTerrainMixin {
             at=@At(value="INVOKE",target="Lnet/minecraft/world/level/levelgen/NoiseBasedChunkGenerator;createNoiseChunk(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;Lnet/minecraft/util/context/ContextMap;)Lnet/minecraft/world/level/levelgen/NoiseChunk;"),require=1)
     private NoiseChunk freshgenerator$plan(NoiseBasedChunkGenerator generator,RandomState state,DensityVolume volume,ContextMap context,
         Operation<NoiseChunk> original,@Local(argsOnly=true) ChunkAccess chunk,@Local(argsOnly=true) WorldGenRegion region,@Local(argsOnly=true) StructureManager manager) {
-        VillageTerrainPlan plan=generator.generatorSettings().unwrapKey().map(k->k.identifier().toString()).orElse("").equals(CaveAccessModel.SETTINGS)
+        VillageTerrainPlan plan=FreshWorld.is(generator)
             ? VillageTerrainPlan.create(chunk,region,manager,generator.generatorSettings().value(),state) : VillageTerrainPlan.EMPTY;
         VillageTerrainPlan prev=VillageTerrainPlan.enter(plan);
         try {

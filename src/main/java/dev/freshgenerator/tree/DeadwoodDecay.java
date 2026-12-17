@@ -24,6 +24,7 @@ import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ShelfMushroomBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -72,7 +73,7 @@ public final class DeadwoodDecay {
         return Map.copyOf(records);
     }
 
-    private static ChunkAccess chunk(WorldGenLevel level, BlockPos p) {
+    static ChunkAccess chunk(WorldGenLevel level, BlockPos p) {
         int cx = p.getX() >> 4, cz = p.getZ() >> 4;
         if (level instanceof ServerLevel server) return server.getChunkSource().getChunkNow(cx, cz);
         if (!DynamicTreeWorldgen.canReadTerrain(level, p)) return null;
@@ -110,7 +111,8 @@ public final class DeadwoodDecay {
      * replacing a segment cancels its provenance before a later identical placement. */
     public static void replaced(ChunkAccess chunk, BlockPos p, BlockState old, BlockState next) {
         if (old.getBlock() == next.getBlock() && DynamicBranchBlock.radius(old) == DynamicBranchBlock.radius(next)) return;
-        if (((AttachmentTarget)chunk).hasAttached(Data.PIECES)) write(chunk, p, null);
+        // Check and clear under target's monitor so concurrent ProtoChunk attachment writes under C2ME never race.
+        write(chunk, p, null);
     }
 
     public static int age(ServerLevel level, BlockPos p) {
@@ -204,9 +206,11 @@ public final class DeadwoodDecay {
         int radius = DynamicBranchBlock.radius(s);
         int step = rate(climate.temperature(), climate.moisture(), radius, shade, contact,
                 wet, s.getFluidState().is(FluidTags.WATER));
-        int age = Math.min(GONE, piece.age + byMaterial(step, ((DynamicBranchBlock)s.getBlock()).family()));
+        var material = CharredWood.timber(level, p, ((DynamicBranchBlock)s.getBlock()).family());
+        int age = Math.min(GONE, piece.age + byMaterial(step, material));
 
         if (age == GONE && supportedAfterCut(p, q -> links(level, q, piece.owner))) {
+            clearAttachedDecor(level, p);
             if (level.setBlock(p, s.getFluidState().createLegacyBlock(), Block.UPDATE_ALL | Block.UPDATE_SUPPRESS_DROPS)) {
                 TreeFeller.clearCache();
                 return;
@@ -219,7 +223,7 @@ public final class DeadwoodDecay {
         if (r != radius) {
             var thinner = s.setValue(s.getBlock() instanceof DynamicSurfaceRootBlock
                     ? DynamicSurfaceRootBlock.ROOT_RADIUS : DynamicBranchBlock.RADIUS, r);
-            if (level.setBlock(p, thinner, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE)) {
+            if (CharredWood.resize(level, p, thinner, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE)) {
                 s = thinner;
                 TreeFeller.clearCache();
             }
@@ -227,6 +231,22 @@ public final class DeadwoodDecay {
         if (level.getBlockState(p) != s) return;
         write(chunk(level, p), p, new Piece(piece.owner, signature(s), age, now + DAY));
         level.scheduleTick(p, s.getBlock(), DAY);
+    }
+
+    private static void clearAttachedDecor(ServerLevel level, BlockPos p) {
+        BlockPos above = p.above();
+        BlockState top = level.getBlockState(above);
+        if (top.is(Blocks.MOSS_CARPET) || top.is(Blocks.PALE_MOSS_CARPET) || top.is(Blocks.SNOW)
+                || top.is(Blocks.BROWN_MUSHROOM) || top.is(Blocks.RED_MUSHROOM) || top.is(Blocks.LEAF_LITTER)) {
+            level.setBlock(above, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL | Block.UPDATE_SUPPRESS_DROPS);
+        }
+        for (Direction side : SIDES) {
+            BlockPos q = p.relative(side);
+            BlockState adj = level.getBlockState(q);
+            if (adj.is(Blocks.SHELF_MUSHROOM) && adj.getValue(ShelfMushroomBlock.FACING) == side) {
+                level.setBlock(q, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL | Block.UPDATE_SUPPRESS_DROPS);
+            }
+        }
     }
 
     private static void colonize(ServerLevel level, BlockPos p, boolean shade, int age) {

@@ -4,7 +4,10 @@ import dev.freshgenerator.climate.SnowCover;
 import dev.freshgenerator.core.GradientNoise;
 import dev.freshgenerator.core.hydro.BaseTerrain;
 import dev.freshgenerator.core.hydro.HydroField;
+import dev.freshgenerator.core.tree.FreshWorldConfig;
+import dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory;
 import dev.freshgenerator.road.RoadNetwork;
+import dev.freshgenerator.underground.FreshWorldSettings;
 import dev.freshgenerator.village.VillageTerrainPlan;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -53,6 +56,7 @@ public final class DecorClearance {
     final ChunkAccess chunk;
     final NoiseBasedChunkGenerator generator;
     final RandomState state;
+    final FreshWorldConfig worldConfig;
     final HydroField field;
     final BaseTerrain terrain;
     final SnowCover.ServerField snow;
@@ -63,8 +67,8 @@ public final class DecorClearance {
 
     /** Lazy per-column surfaceGround cache for own 16x16 columns (UNCOMPUTED until queried). */
     private final int[] groundCache = new int[256];
-    /** 5-point chunk biome summary: singleBiomeId != null when center and all 4 corners share one biome. */
-    final String[] probeBiomes = new String[5];
+    /** 4x4 chunk surface biome summary (unique IDs): singleBiomeId != null when all 16 points share one biome. */
+    final String[] probeBiomes;
     final String singleBiomeId;
 
     private List<BoundingBox> villages;
@@ -76,6 +80,7 @@ public final class DecorClearance {
         this.chunk = level.getChunk(x0 >> 4, z0 >> 4);
         this.generator = generator;
         this.state = state;
+        this.worldConfig = FreshWorldSettings.of(state);
         this.field = field;
         this.terrain = field.model().terrain();
         this.snow = snow;
@@ -84,18 +89,17 @@ public final class DecorClearance {
         this.x0 = x0;
         this.z0 = z0;
         Arrays.fill(groundCache, UNCOMPUTED);
-        int[][] pts = {{8, 8}, {0, 0}, {15, 0}, {0, 15}, {15, 15}};
-        String same = null;
-        boolean allSame = true;
-        for (int i = 0; i < 5; i++) {
-            int px = x0 + pts[i][0], pz = z0 + pts[i][1];
-            int py = Math.max(63, (int) Math.floor(terrain.at(px, pz)) + 1);
+        int[] offsets = {0, 5, 10, 15};
+        ArrayList<String> unique = new ArrayList<>(4);
+        int minY = level.getMinY();
+        for (int oz : offsets) for (int ox : offsets) {
+            int px = x0 + ox, pz = z0 + oz;
+            int py = Math.max(minY, chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, ox, oz) + 1);
             String id = biomeId(level.getBiome(at.set(px, py, pz)));
-            probeBiomes[i] = id;
-            if (i == 0) same = id;
-            else if (!id.equals(same)) allSame = false;
+            if (!unique.contains(id)) unique.add(id);
         }
-        this.singleBiomeId = allSame ? same : null;
+        this.probeBiomes = unique.toArray(new String[0]);
+        this.singleBiomeId = unique.size() == 1 ? unique.get(0) : null;
     }
 
     boolean own(int x, int z) { return x >= x0 && x < x0 + 16 && z >= z0 && z < z0 + 16; }
@@ -108,7 +112,10 @@ public final class DecorClearance {
     }
 
     void set(int x, int y, int z, BlockState s) {
-        if (own(x, z)) level.setBlock(at.set(x, y, z), s, 2);
+        if (own(x, z)) {
+            level.setBlock(at.set(x, y, z), s, 2);
+            groundCache[((z - z0) << 4) | (x - x0)] = UNCOMPUTED;
+        }
     }
 
     Holder<Biome> biome(int x, int y, int z) { return level.getBiome(at.set(x, y, z)); }
@@ -131,6 +138,24 @@ public final class DecorClearance {
     boolean anyProbeBiome(java.util.function.Predicate<String> pred) {
         if (singleBiomeId != null) return pred.test(singleBiomeId);
         for (String id : probeBiomes) if (pred.test(id)) return true;
+        return false;
+    }
+
+    boolean decorEnabled(String biomeId, DecorCategory category) {
+        return worldConfig.isDecorEnabled(biomeId, category);
+    }
+
+    boolean decorEnabledAt(int x, int y, int z, DecorCategory category) {
+        if (worldConfig.disabledDecorByBiome().isEmpty()) return true;
+        return worldConfig.isDecorEnabled(ownBiomeId(x, y, z), category);
+    }
+
+    boolean anyProbeDecorEnabled(DecorCategory category) {
+        if (worldConfig.disabledDecorByBiome().isEmpty()) return true;
+        if (singleBiomeId != null) return worldConfig.isDecorEnabled(singleBiomeId, category);
+        for (String id : probeBiomes) {
+            if (worldConfig.isDecorEnabled(id, category)) return true;
+        }
         return false;
     }
 
@@ -186,11 +211,12 @@ public final class DecorClearance {
     }
 
     private int scanSurfaceGround(int x, int z) {
-        // Start from MOTION_BLOCKING_NO_LEAVES to skip tree canopies immediately in O(1).
+        // Use already-primed WORLD_SURFACE_WG during FEATURES so treeless chunks never trigger a full
+        // chunk scan to prime MOTION_BLOCKING_NO_LEAVES, while 64-block descent still clears tall canopies.
         int top = own(x, z)
-                ? chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x - x0, z - z0)
-                : level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
-        int floor = Math.max(level.getMinY() + 1, top - 36);
+                ? chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x - x0, z - z0)
+                : level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
+        int floor = Math.max(level.getMinY() + 1, top - 64);
         for (int y = top; y >= floor; y--) {
             BlockState s = get(x, y, z);
             if (s.isAir()) continue;
@@ -217,18 +243,19 @@ public final class DecorClearance {
 
     static boolean isNaturalGround(BlockState s) {
         return s.is(Blocks.GRASS_BLOCK) || s.is(Blocks.DIRT) || s.is(Blocks.COARSE_DIRT)
-                || s.is(Blocks.PODZOL) || s.is(Blocks.ROOTED_DIRT) || s.is(Blocks.MOSS_BLOCK)
+                || s.is(Blocks.PODZOL) || s.is(Blocks.ROOTED_DIRT) || s.is(Blocks.MOSS_BLOCK) || s.is(Blocks.PALE_MOSS_BLOCK)
                 || s.is(Blocks.MYCELIUM) || s.is(Blocks.MUD) || s.is(Blocks.PACKED_MUD)
                 || s.is(Blocks.CLAY) || s.is(Blocks.SAND) || s.is(Blocks.RED_SAND)
                 || s.is(Blocks.GRAVEL) || s.is(Blocks.SANDSTONE) || s.is(Blocks.RED_SANDSTONE)
                 || s.is(Blocks.STONE) || s.is(Blocks.ANDESITE) || s.is(Blocks.DIORITE)
                 || s.is(Blocks.GRANITE) || s.is(Blocks.TUFF) || s.is(Blocks.BASALT)
+                || s.is(Blocks.BLACKSTONE) || s.is(Blocks.SMOOTH_BASALT)
                 || s.is(Blocks.CALCITE) || s.is(Blocks.SNOW_BLOCK) || s.is(BlockTags.TERRACOTTA);
     }
 
     static boolean isSoil(BlockState s) {
         return s.is(Blocks.GRASS_BLOCK) || s.is(Blocks.DIRT) || s.is(Blocks.COARSE_DIRT)
-                || s.is(Blocks.PODZOL) || s.is(Blocks.ROOTED_DIRT) || s.is(Blocks.MOSS_BLOCK)
+                || s.is(Blocks.PODZOL) || s.is(Blocks.ROOTED_DIRT) || s.is(Blocks.MOSS_BLOCK) || s.is(Blocks.PALE_MOSS_BLOCK)
                 || s.is(Blocks.MUD) || s.is(Blocks.MYCELIUM);
     }
 
@@ -302,10 +329,56 @@ public final class DecorClearance {
         if (villages != null) return villages;
         villages = new ArrayList<>();
         if (level instanceof WorldGenRegion region && region.getLevel().structureManager().shouldGenerateStructures()) {
-            var manager = region.getLevel().structureManager().forWorldGenRegion(region);
-            ChunkPos center = new ChunkPos(x0 >> 4, z0 >> 4);
-            for (var piece : VillageTerrainPlan.villagePieces(region, manager, center)) {
-                if (piece.isCloseToChunk(center, 48)) villages.add(piece.getBoundingBox());
+            int cx = x0 >> 4, cz = z0 >> 4;
+            ChunkPos center = new ChunkPos(cx, cz);
+            var registry = region.getLevel().registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.STRUCTURE);
+            Set<net.minecraft.world.level.levelgen.structure.StructureStart> starts = null;
+            boolean missingRefChunk = false;
+            // Fast 3x3 STRUCTURE_REFERENCES lookup: any village piece within <= 16 blocks overlaps at least one of the 9 chunks.
+            for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
+                ChunkAccess rc = region.getChunk(cx + di, cz + dj, net.minecraft.world.level.chunk.status.ChunkStatus.STRUCTURE_REFERENCES, false);
+                if (rc == null) { missingRefChunk = true; continue; }
+                var refs = rc.getAllReferences();
+                if (refs.isEmpty()) continue;
+                for (var entry : refs.entrySet()) {
+                    var structure = entry.getKey();
+                    var key = registry.getResourceKey(structure);
+                    if (key.isEmpty() || !VillageTerrainPlan.villageId(key.get().identifier().toString())) continue;
+                    for (long packed : entry.getValue()) {
+                        int sx = ChunkPos.getX(packed), sz = ChunkPos.getZ(packed);
+                        if (Math.abs(sx - cx) > 8 || Math.abs(sz - cz) > 8) continue;
+                        ChunkAccess sc = region.getChunk(sx, sz, net.minecraft.world.level.chunk.status.ChunkStatus.STRUCTURE_STARTS, false);
+                        if (sc == null) continue;
+                        var start = sc.getStartForStructure(structure);
+                        if (start == null || start.getPieces().isEmpty()) continue;
+                        if (starts == null) starts = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                        starts.add(start);
+                    }
+                }
+            }
+            if (starts != null) {
+                for (var start : starts) {
+                    int sx = start.getChunkPos().getMinBlockX(), sz = start.getChunkPos().getMinBlockZ();
+                    boolean oversized = false;
+                    for (var p : start.getPieces()) {
+                        var b = p.getBoundingBox();
+                        if (b.minX() < sx - 96 || b.maxX() > sx + 96 || b.minZ() < sz - 96 || b.maxZ() > sz + 96) {
+                            oversized = true; break;
+                        }
+                    }
+                    if (oversized) continue;
+                    for (var piece : start.getPieces()) {
+                        if (piece instanceof net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece pool
+                                && pool.isCloseToChunk(center, 48)) {
+                            villages.add(pool.getBoundingBox());
+                        }
+                    }
+                }
+            } else if (missingRefChunk) {
+                var manager = region.getLevel().structureManager().forWorldGenRegion(region);
+                for (var piece : VillageTerrainPlan.villagePieces(region, manager, center)) {
+                    if (piece.isCloseToChunk(center, 48)) villages.add(piece.getBoundingBox());
+                }
             }
         }
         return villages;
@@ -320,14 +393,12 @@ public final class DecorClearance {
         Set<Long> seen = new HashSet<>();
         int cx = x0 >> 4, cz = z0 >> 4;
         try {
-            for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
-                for (RoadNetwork.Road r : network.roadsAt(state, field, cx + di, cz + dj)) {
-                    var line = r.line();
-                    if (!seen.add(line.id)) continue;
-                    for (int i = 0; i < line.length(); i++) {
-                        if (line.x[i] > x0 - 12 && line.x[i] < x0 + 28 && line.z[i] > z0 - 12 && line.z[i] < z0 + 28) {
-                            roads.add(new double[]{line.x[i], line.z[i], line.half[i]});
-                        }
+            for (RoadNetwork.Road r : network.roadsNear(state, field, cx, cz, 12)) {
+                var line = r.line();
+                if (!seen.add(line.id)) continue;
+                for (int i = 0; i < line.length(); i++) {
+                    if (line.x[i] > x0 - 12 && line.x[i] < x0 + 28 && line.z[i] > z0 - 12 && line.z[i] < z0 + 28) {
+                        roads.add(new double[]{line.x[i], line.z[i], line.half[i]});
                     }
                 }
             }

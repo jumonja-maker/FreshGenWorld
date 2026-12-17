@@ -1,6 +1,8 @@
 package dev.freshgenerator.hydrology;
 
 import dev.freshgenerator.core.hydro.HydroField;
+import dev.freshgenerator.core.LandBiomeRules;
+import dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 
@@ -32,9 +34,33 @@ final class WetlandDecor {
         return false;
     }
 
-    static boolean place(DecorClearance ctx, HydroField.Column[] cols) {
-        if (!ctx.anyProbeBiome(id -> id.equals("minecraft:swamp") || id.equals("minecraft:mangrove_swamp"))) return false;
+    /** Only dress shallow, quiet fen water. Never lower a bank to make room for vegetation. */
+    private static boolean fenMargin(DecorClearance ctx, HydroField.Column[] cols) {
         boolean placed = false;
+        for (int i=0;i<256;i++) {
+            var c=cols[i];
+            if (c.kind == HydroField.RIVER || c.kind == HydroField.DRY) continue;
+            int x=ctx.x0+(i&15), z=ctx.z0+(i>>4);
+            if (ctx.unit(0xFE1074L,x,z) > .19 || ctx.patch(x,z,12,512,109) < -.03) continue;
+            int y=ctx.chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,x&15,z&15);
+            if (y<62 || y>74 || !ctx.ownBiomeId(x,y,z).equals(LandBiomeRules.FEN)) continue;
+            var water=ctx.get(x,y,z);
+            if (!water.is(Blocks.WATER) || !water.getFluidState().isSource() || !ctx.get(x,y+1,z).isAir()
+                    || ctx.freezes(x,y+1,z) || !ctx.clear(x,z,4,3) || ctx.nearArtificial(x,y,z)) continue;
+            var bed=ctx.get(x,y-1,z);
+            if (!(bed.is(Blocks.MUD) || bed.is(Blocks.CLAY) || bed.is(Blocks.DIRT))) continue;
+            var pad=Blocks.LILY_PAD.defaultBlockState();
+            if (!pad.canSurvive(ctx.level,ctx.at.set(x,y+1,z))) continue;
+            ctx.set(x,y+1,z,pad);
+            placed=true;
+        }
+        return placed;
+    }
+
+    static boolean place(DecorClearance ctx, HydroField.Column[] cols) {
+        boolean placed = ctx.decorEnabled(LandBiomeRules.FEN, DecorCategory.HYDRO_DECOR)
+                && ctx.anyProbeBiome(LandBiomeRules.FEN::equals) && fenMargin(ctx,cols);
+        if (!ctx.anyProbeBiome(id -> id.equals("minecraft:swamp") || id.equals("minecraft:mangrove_swamp"))) return placed;
         for (int i=0; i<256; i++) {
             int x=ctx.x0+(i&15), z=ctx.z0+(i>>4);
             var c=cols[i];
@@ -45,6 +71,7 @@ final class WetlandDecor {
             var biome=ctx.biome(x,63,z);
             boolean salt=biome.is(Biomes.MANGROVE_SWAMP);
             if (!salt && !biome.is(Biomes.SWAMP) || ctx.freezes(x,63,z) || !ctx.clear(x,z,3,2)) continue;
+            if (!ctx.decorEnabled(salt ? "minecraft:mangrove_swamp" : "minecraft:swamp", DecorCategory.HYDRO_DECOR)) continue;
             var water=ctx.get(x,62,z);
             if (water.is(Blocks.WATER) && water.getFluidState().isSource()) {
                 var bed=ctx.get(x,61,z);

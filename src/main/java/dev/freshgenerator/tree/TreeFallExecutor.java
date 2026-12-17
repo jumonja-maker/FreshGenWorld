@@ -12,7 +12,6 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.LeavesBlock;
@@ -23,14 +22,13 @@ import net.minecraft.world.phys.AABB;
 
 /** One server-thread transaction. A failed bearing or a protected corridor never removes the standing tree. */
 public final class TreeFallExecutor {
-    private static final int FLAGS = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SUPPRESS_DROPS;
     private static final Direction[] FACES = Direction.values();
     private final ServerLevel level;
     private final BlockPos soil;
     private final Set<BlockPos> wood, leaves;
     private final boolean burned, uprooted;
     private final Map<BlockPos, Part> parts = new LinkedHashMap<>();
-    private final Map<BlockPos, BlockState> changes = new LinkedHashMap<>();
+    private final LinkedHashMap<BlockPos, BlockState> changes = new LinkedHashMap<>();
 
     private TreeFallExecutor(ServerLevel level, BlockPos soil, Set<BlockPos> wood, Set<BlockPos> leaves, int causes) {
         this.level = level;
@@ -79,9 +77,9 @@ public final class TreeFallExecutor {
     }
 
     private boolean available(BlockPos p) {
-        return Math.abs((p.getX() >> 4) - (soil.getX() >> 4)) <= 1
-                && Math.abs((p.getZ() >> 4) - (soil.getZ() >> 4)) <= 1
-                && level.isInWorldBounds(p) && level.hasChunkAt(p) && level.ensureCanWrite(p);
+        return level.isInWorldBounds(p)
+                && level.getChunkSource().getChunkNow(p.getX() >> 4, p.getZ() >> 4) != null
+                && level.ensureCanWrite(p);
     }
 
     /** Scan relative to the preceding contact. Water is a void for the profile, never a bearing. */
@@ -184,17 +182,30 @@ public final class TreeFallExecutor {
             side = side.getOpposite();
         }
 
-        // Keep a rooted earth plate under the stump after a shallow washout. Never plug a channel.
+        // Keep a rooted earth plate under the stump after a shallow washout. Never leave a floating stump
+        // over water/deep air or on unsupported falling sand.
         var below = soil.below();
         if (!available(below)) return false;
-        if (!level.getBlockState(below).isFaceSturdy(level, below, Direction.UP)) {
+        boolean belowSturdy = level.getBlockState(below).isFaceSturdy(level, below, Direction.UP);
+        if (!belowSturdy) {
             if (level.getBlockState(below).isAir() && available(below.below())
                     && level.getBlockState(below.below()).isFaceSturdy(level, below.below(), Direction.UP)) {
                 changes.put(below, Blocks.ROOTED_DIRT.defaultBlockState());
-            } else if (!bracedSoil()) return false;
+                belowSturdy = true;
+            } else if (!uprooted || !bracedSoil()) {
+                return false;
+            }
         }
         BlockState restored = burned ? Blocks.COARSE_DIRT.defaultBlockState()
                 : uprooted ? Blocks.ROOTED_DIRT.defaultBlockState() : DynamicRootySoilBlock.restore(stock);
+        if (!belowSturdy && (restored.is(Blocks.SAND) || restored.is(Blocks.RED_SAND) || restored.is(Blocks.GRAVEL))) {
+            restored = Blocks.ROOTED_DIRT.defaultBlockState();
+        }
+        // When uprooted out of open water/deep undercut, drop the floating stump so nothing hovers over the void.
+        if (!belowSturdy) {
+            parts.remove(stump);
+            parts.remove(stump.above());
+        }
         changes.put(soil, unsnow(restored));
         for (var e : parts.entrySet()) {
             var p = e.getKey();
@@ -246,28 +257,14 @@ public final class TreeFallExecutor {
             else if (s.getValue(LeavesBlock.DISTANCE).intValue() != e.getValue())
                 changes.putIfAbsent(p, s.setValue(LeavesBlock.DISTANCE, e.getValue()));
         }
+        // Only the successful final soil replacement may retire the living tree's attachments.
+        changes.putLast(soil, changes.get(soil));
         var before = new LinkedHashMap<BlockPos, BlockState>();
-        for (var p : changes.keySet()) before.putIfAbsent(p, level.getBlockState(p));
-        var vitality = TreeVitality.get(level, soil);
-        var crown = CrownMemory.get(level, soil);
-        boolean planted = PlantedCohorts.contains(level, soil);
-        boolean complete = false;
+        for (var p : changes.keySet()) before.put(p, level.getBlockState(p));
+        var family = WoodFamily.of(DynamicRootySoilBlock.species(before.get(soil)));
         try {
-            PlantedCohorts.remove(level, soil);
-            TreeVitality.remove(level, soil);
-            CrownMemory.save(level, soil, CrownMemory.EMPTY);
-            for (var e : changes.entrySet()) {
-                var p = e.getKey();
-                if (level.getBlockState(p) != e.getValue() && !level.setBlock(p, e.getValue(), FLAGS)) return false;
-            }
-            complete = true;
+            if (!TreeWrites.commit(level, changes, before::get, new CharredWood.Origins(level), family)) return false;
         } finally {
-            if (!complete) {
-                for (var e : before.entrySet()) level.setBlock(e.getKey(), e.getValue(), FLAGS);
-                if (planted) PlantedCohorts.add(level, soil);
-                TreeVitality.put(level, soil, vitality);
-                CrownMemory.save(level, soil, crown);
-            }
             TreeFeller.clearCache();
         }
         TreeVitalityRuntime.finishCut(level, wood, foliage);

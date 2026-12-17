@@ -30,6 +30,7 @@ abstract class RoadAheadMixin {
                                                CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
         if (!((Object) this instanceof NoiseBasedChunkGenerator noise) || !manager.shouldGenerateStructures()) return;
         RandomState state = structures.randomState();
+        if (!dev.freshgenerator.underground.FreshWorldSettings.of(state).villageRoadsEnabled()) return;
         RoadNetwork roads = RoadNetwork.existing(state);
         if (roads == null) return;
         HydroField field = HydrologyDensity.field(state, noise.generatorSettings().value());

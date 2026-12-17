@@ -78,6 +78,13 @@ public final class CoastBiomes {
         return new CoastBiomes(multi, state, field.model().terrain(), knownOnly);
     }
 
+    public boolean isKnownOnly() { return knownOnly; }
+
+    /** Only these queries can have a different answer once the water or cliff has been explored. */
+    public boolean provisional(Holder<Biome> b, double base) {
+        return knownOnly && (base < WATER || coastal(b) || b.is(net.minecraft.world.level.biome.Biomes.MANGROVE_SWAMP));
+    }
+
     static boolean coastal(Holder<Biome> b) {
         return b.is(BiomeTags.IS_OCEAN) || b.is(BiomeTags.IS_BEACH) || stony(b);
     }
@@ -115,6 +122,9 @@ public final class CoastBiomes {
             return onTo[cSlot];
         }
         Holder<Biome> res = onCompute(biome, qx, qz, base);
+        // An unknown sea verdict invalidates the inner slot. Keep its provisional answer out of
+        // the vertical memo too, so this same resolver can pick up the first known answer.
+        if (knownOnly && keys[cSlot] != cKey && coastal(biome)) return res;
         onKey[cSlot] = cKey; onFrom[cSlot] = biome; onBase[cSlot] = base; onTo[cSlot] = res; onSettled[cSlot] = settled;
         return res;
     }
@@ -337,7 +347,7 @@ public final class CoastBiomes {
         return finePocket[slot] == 1;
     }
 
-    /** Whether sea-level water lies within the beach's reach of the column: BEACH_REACH +- BEACH_JITTER by a smooth noise
+    /** Whether connected sea water lies within the beach's reach: BEACH_REACH +- BEACH_JITTER by a smooth noise
      * of BEACH_WAVE blocks (a smooth inner edge of the beach), the distance found on rings every 4 blocks with points about
      * 4 blocks apart (the ground before the rivers under WATER). Three rings of 16 points left gaps of 14 blocks: the inner
      * edge frayed into fingers of sand and specks of forest at the quart scale. Pure; once per quart column. */
@@ -352,12 +362,17 @@ public final class CoastBiomes {
         if (cache[slot] < 0) {
             double reach = stonyShore ? STONY_REACH + STONY_JITTER * EDGE.value(x / BEACH_WAVE, z / BEACH_WAVE)
                     : BEACH_REACH + BEACH_JITTER * EDGE.value(x / BEACH_WAVE, z / BEACH_WAVE);
-            boolean near = base < WATER;
+            // At biome time there are no block columns to read. A low sample is only
+            // a candidate: the connected fine grid distinguishes a sheltered inlet
+            // from an isolated hollow, even if both lie below the same contour.
+            boolean near = base < WATER && sea.fineSea(x, z);
             for (double r = 4; r <= reach && !near; r += 4) {
                 int n = Math.max(8, (int) Math.ceil(2 * Math.PI * r / 4));
                 for (int k = 0; k < n && !near; k++) {
                     double a = k * 2 * Math.PI / n;
-                    near = terrain.at((int) Math.round(x + Math.cos(a) * r), (int) Math.round(z + Math.sin(a) * r)) < WATER;
+                    int px = (int) Math.round(x + Math.cos(a) * r);
+                    int pz = (int) Math.round(z + Math.sin(a) * r);
+                    near = terrain.at(px, pz) < WATER && sea.fineSea(px, pz);
                 }
             }
             cache[slot] = (byte) (near ? 1 : 0);

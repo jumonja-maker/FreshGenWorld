@@ -20,6 +20,7 @@ abstract class VillageWallMixin {
         BlockState state=original.call(aquifer,x,y,z,density);
         if(state!=null)return state;
         VillageTerrainPlan plan=((VillageNoiseAccess)this).freshgenerator$villagePlan();
-        return plan==VillageTerrainPlan.EMPTY?null:plan.wall(x,y,z);
+        if(plan==VillageTerrainPlan.EMPTY || !dev.freshgenerator.underground.FreshWorldSettings.activeOrIntended().villageDetailsEnabled())return null;
+        return plan.wall(x,y,z);
     }
 }

@@ -1,5 +1,6 @@
 package dev.freshgenerator.forest;
 
+import dev.freshgenerator.underground.FreshWorld;
 import dev.freshgenerator.core.ForestEcology;
 import dev.freshgenerator.core.ForestComposition;
 import dev.freshgenerator.core.ForestGrowth;
@@ -93,7 +94,7 @@ public final class ForestEnvironment {
     }
     public static ForestEnvironment create(WorldGenLevel level,ChunkGenerator generator) {
         if(!(level instanceof WorldGenRegion r)||!(generator instanceof NoiseBasedChunkGenerator g))return null;
-        if(!g.generatorSettings().unwrapKey().map(k->k.identifier().toString()).orElse("").equals(SETTINGS))return null;
+        if(!FreshWorld.is(g))return null;
         return new ForestEnvironment(r,g);
     }
     public static ForestEcology.Family family(String id) {
@@ -184,6 +185,12 @@ public final class ForestEnvironment {
                         coniferShade,broadleafShade,gap,stand.maturity(),fern),0.0,1.0);
             }
             boolean kept=ForestComposition.retainUnderstory(seed,x,z,p);
+            if(kept) {
+                var cfg=dev.freshgenerator.underground.FreshWorldSettings.of(randomState);
+                var cat=fern ? dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.UNDERSTORY
+                        : dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.GROUND_FLORA;
+                if(!cfg.isDecorEnabled(id,cat))kept=false;
+            }
             ForestTelemetry.understory(kept);return kept;
         }
         var site=cachedSite(x,z,h);
@@ -195,6 +202,13 @@ public final class ForestEnvironment {
             double maturity=standAt(x,z,h,id,site).maturity();
             double thin=dev.freshgenerator.core.ForestStandModel.oldGrowthThinning(maturity);
             if(thin<0.999)fields=new ForestEcology.Fields(fields.retention()*thin,fields.opening(),fields.stand(),fields.stress());
+        }
+        var cfg=dev.freshgenerator.underground.FreshWorldSettings.of(randomState);
+        if(cfg.hasAnySpeciesPopulationOverride()) {
+            double boost=dominantBoostForBiome(cfg,id,family);
+            if(boost!=1.0) {
+                fields=new ForestEcology.Fields(Math.clamp(fields.retention()*boost,0.0,1.0),fields.opening(),fields.stand(),fields.stress());
+            }
         }
         boolean retain=ForestEcology.retain(seed,x,z,fields);
         if(budget&&!biomePools.containsKey(id))retain=retain&&compensate(feature,x,z);
@@ -407,6 +421,38 @@ public final class ForestEnvironment {
             if(!Float.isFinite(value)){dev.freshgenerator.core.Diagnostics.broken("forest-height","FreshGenerator forest: invalid ground height at "+x+","+z);value=sea;}
             memo.height(k,value);}
         if(heights.size()>=1024)heights.clear();heights.put(k,value);return value;}
+
+    private static double dominantBoostForBiome(dev.freshgenerator.core.tree.FreshWorldConfig cfg, String biomeId, ForestEcology.Family family) {
+        int pct = switch (biomeId) {
+            case "minecraft:birch_forest", "minecraft:old_growth_birch_forest" ->
+                    Math.max(cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.BIRCH),
+                             cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.POPLAR));
+            case "minecraft:dark_forest" -> cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.DARK_OAK);
+            case "minecraft:pale_garden" -> cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.PALE_OAK);
+            case "minecraft:cherry_grove" -> cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.CHERRY);
+            case "minecraft:mangrove_swamp" -> cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.MANGROVE);
+            case "minecraft:old_growth_pine_taiga" -> cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.PINE);
+            case "minecraft:taiga", "minecraft:snowy_taiga", "minecraft:old_growth_spruce_taiga", "minecraft:grove" ->
+                    Math.max(cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.SPRUCE),
+                             cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.PINE));
+            case "minecraft:jungle", "minecraft:sparse_jungle", "minecraft:bamboo_jungle", "freshgenerator:cloud_forest", "freshgenerator:monsoon_forest" ->
+                    Math.max(cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.JUNGLE),
+                             cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.OAK));
+            case "minecraft:savanna", "minecraft:savanna_plateau", "minecraft:windswept_savanna", "freshgenerator:dry_woodland" ->
+                    Math.max(cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.ACACIA),
+                             cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.OAK));
+            default -> switch (family) {
+                case CONIFER -> Math.max(cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.SPRUCE),
+                                         cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.PINE));
+                case TROPICAL -> cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.JUNGLE);
+                case DRY_WOODLAND -> cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.ACACIA);
+                default -> Math.max(cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.OAK),
+                                    cfg.speciesPopulationPercent(dev.freshgenerator.core.tree.TreeSpecies.BIRCH));
+            };
+        };
+        // Thinning < 100% is already applied deterministically per exact species in DynamicTreeWorldgen; only boost > 100% here.
+        return pct > 100 ? pct / 100.0 : 1.0;
+    }
 
     private static long packed(int x,int z){return ((long)x<<32)|(z&0xffffffffL);}
 }

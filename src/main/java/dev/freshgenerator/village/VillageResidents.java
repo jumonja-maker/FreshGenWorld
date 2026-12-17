@@ -45,7 +45,7 @@ public final class VillageResidents {
         }
     }
 
-    private static void seat(BlockGetter level, ChunkPos chunk, List<CompoundTag> tags, int first, boolean last) {
+    static void seat(BlockGetter level, ChunkPos chunk, List<CompoundTag> tags, int first, boolean last) {
         if (tags.size() <= first) return;
         Set<BlockPos> taken = new HashSet<>();
         Set<BlockPos> guards = new HashSet<>();
@@ -68,23 +68,12 @@ public final class VillageResidents {
             // The vanilla template puts the golem a block above the ground before its first
             // tick. Seat it on the nearest supported 2x2 footprint, entirely in this chunk.
             if (guard) {
-                var at = new BlockPos.MutableBlockPos();
-                BlockPos target = null;
-                double best = Double.POSITIVE_INFINITY;
-                for (int tx = bx - 5; tx <= bx + 5; tx++) for (int tz = bz - 5; tz <= bz + 5; tz++) {
-                    if (tx <= chunk.getMinBlockX() || tx > chunk.getMaxBlockX()
-                            || tz <= chunk.getMinBlockZ() || tz > chunk.getMaxBlockZ()) continue;
-                    for (int dy = -3; dy <= 2; dy++) {
-                        double cost = (tx - x) * (tx - x) + (tz - z) * (tz - z) + dy * dy;
-                        if (cost >= best || !VillageDetails.safe(level, at, tx, by + dy, tz)) continue;
-                        boolean clear = true;
-                        for (var other : guards) {
-                            if (Math.abs(other.getX() - tx) <= 1 && Math.abs(other.getZ() - tz) <= 1) clear = false;
-                        }
-                        if (!clear) continue;
-                        best = cost;
-                        target = new BlockPos(tx, by + dy, tz);
-                    }
+                BlockPos target = guardFloor(level, chunk, x, by, z, guards, 5);
+                if (last && target == null) {
+                    // A later decorator may have filled every nearby space. Try the rest of
+                    // this protochunk before declining just this pending structure spawn.
+                    target = guardFloor(level, chunk, x, by, z, guards, 15);
+                    if (target == null) tags.remove(i--);
                 }
                 if (target != null) {
                     guards.add(target);
@@ -110,6 +99,29 @@ public final class VillageResidents {
         }
     }
 
+    private static BlockPos guardFloor(BlockGetter level, ChunkPos chunk, double x, int y, double z,
+                                       Set<BlockPos> guards, int radius) {
+        int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+        var at = new BlockPos.MutableBlockPos();
+        BlockPos target = null;
+        double best = Double.POSITIVE_INFINITY;
+        for (int tx = Math.max(bx - radius, chunk.getMinBlockX() + 1); tx <= Math.min(bx + radius, chunk.getMaxBlockX()); tx++)
+            for (int tz = Math.max(bz - radius, chunk.getMinBlockZ() + 1); tz <= Math.min(bz + radius, chunk.getMaxBlockZ()); tz++) {
+                boolean clear = true;
+                for (var other : guards) {
+                    if (Math.abs(other.getX() - tx) <= 1 && Math.abs(other.getZ() - tz) <= 1) clear = false;
+                }
+                if (!clear) continue;
+                for (int dy = -3; dy <= 2; dy++) {
+                    double cost = (tx - x) * (tx - x) + (tz - z) * (tz - z) + dy * dy;
+                    if (cost >= best || !VillageDetails.safe(level, at, tx, y + dy, tz)) continue;
+                    best = cost;
+                    target = new BlockPos(tx, y + dy, tz);
+                }
+            }
+        return target;
+    }
+
     private static BlockPos findFloor(BlockGetter level, ChunkPos chunk, double x, int y, double z,
                                       Set<BlockPos> taken) {
         int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
@@ -121,7 +133,9 @@ public final class VillageResidents {
                 int tx = bx + dx, tz = bz + dz;
                 if (tx >> 4 != chunk.x() || tz >> 4 != chunk.z()) continue;
                 int reach = radius == 0 ? 0 : radius == 2 ? 1 : 3;
-                for (int dy = -reach; dy <= reach; dy++) {
+                // Cap upward search at +1 so an indoor villager never teleports through a ceiling onto the roof.
+                int maxUp = Math.min(1, reach);
+                for (int dy = -reach; dy <= maxUp; dy++) {
                     double cost = Math.pow(tx + 0.5 - x, 2) + Math.pow(tz + 0.5 - z, 2) + 4 * dy * dy;
                     if (cost >= best || !safe(level, chunk, tx, y + dy, tz)) continue;
                     BlockPos candidate = new BlockPos(tx, y + dy, tz);
@@ -145,8 +159,7 @@ public final class VillageResidents {
                 || (!floor.is(Blocks.DIRT_PATH) && !floor.isFaceSturdy(level, at, Direction.UP))) return false;
         for (int h = 0; h < 2; h++) {
             var state = level.getBlockState(at.set(x, y + h, z));
-            if (!state.isAir() && !state.is(Blocks.SHORT_GRASS) && !state.is(Blocks.TALL_GRASS)
-                    && !(state.is(Blocks.SNOW) && state.getCollisionShape(level, at).isEmpty())) return false;
+            if (!VillageDetails.passable(level, at, state, h == 0)) return false;
         }
         return true;
     }

@@ -29,7 +29,7 @@ public final class VillageExpansion {
     private static final ThreadLocal<Limits> ACTIVE = new ThreadLocal<>();
 
     public static StructureStart expand(StructureStart base, int tier, HydroField field, Supplier<StructureStart> generate) {
-        if (tier < 1 || tier > 2 || base == null || base.getPieces().isEmpty() || ACTIVE.get() != null) return base;
+        if (tier < 1 || tier > 3 || base == null || base.getPieces().isEmpty() || ACTIVE.get() != null) return base;
         var first = base.getPieces().getFirst();
         String centre = path(first);
         if (!centre.contains("/town_centers/") || centre.contains("/zombie/")) return base;
@@ -53,15 +53,19 @@ public final class VillageExpansion {
         String centre = path(first);
         int before = homes(base), people = villagers(base), plots = count(base.getPieces(), "/houses/");
         int streets = count(base.getPieces(), "/streets/");
-        boolean large = tier == 2;
-        int more = large ? Math.max(5, (before + 1) / 2) : Math.max(2, (before + 3) / 4);
+        boolean metro = tier == 3;
+        boolean large = tier >= 2;
+        int more = metro ? Math.max(8, (before * 3) / 4)
+                : large ? Math.max(5, (before + 1) / 2)
+                : Math.max(2, (before + 3) / 4);
         StructureStart best = base;
         int bestScore = -1;
         for (int attempt = 0; attempt < 3; attempt++) {
             // Keep the modest upgrade modest even when vanilla happens to produce a very large layout.
-            ACTIVE.set(new Limits((large ? 3 : 1) + attempt, before + more,
-                    plots + (large ? Math.max(10, plots / 2) : Math.max(4, plots / 4)),
-                    streets + (large ? 9 : 4), attempt, large, field, districts));
+            int addDepth = (metro ? 4 : large ? 3 : 1) + attempt;
+            int maxPlots = plots + (metro ? Math.max(15, (plots * 3) / 4) : large ? Math.max(10, plots / 2) : Math.max(4, plots / 4));
+            int maxStreets = streets + (metro ? 14 : large ? 9 : 4);
+            ACTIVE.set(new Limits(addDepth, before + more, maxPlots, maxStreets, attempt, large, field, districts));
             StructureStart raw;
             try {
                 raw = generate.get();
@@ -197,8 +201,8 @@ public final class VillageExpansion {
             if (!district.allows(name)) continue;
             double score = district.score(name);
             if (residential && home) score += 100;
-            rank.putIfAbsent(e, score - 0.62 * index);
-            order.add(e);
+            // Deduplicate weighted pool copies once ranked so a failed collision check is not re-tested 4x per copy.
+            if (rank.putIfAbsent(e, score - 0.62 * index) == null) order.add(e);
         }
         order.sort(Comparator.comparingDouble((StructurePoolElement e) -> rank.get(e)).reversed());
         // The native empty entry remains the last alternative, never before a house that would fit.
@@ -206,17 +210,18 @@ public final class VillageExpansion {
         return order;
     }
 
-    // Preserve the iteration 70 fit, including shuffled weights and the one-home slack at zero.
-    // Changing this order changes which settlements are eligible for a larger layout.
+    // Preserve the iteration 70 fit, including shuffled weights and the one-home slack at zero,
+    // deduplicating repeated element references so failed jigsaw checks are not re-run per weight copy.
     private static List<StructurePoolElement> capacityOrder(List<StructurePoolElement> options,
                                                              boolean residential, int missing) {
+        var seen = java.util.Collections.newSetFromMap(new IdentityHashMap<StructurePoolElement, Boolean>());
         List<StructurePoolElement> order = new ArrayList<>(options.size());
         if (residential) {
-            for (var e : options) if (dwelling(path(e))) order.add(e);
+            for (var e : options) if (dwelling(path(e)) && seen.add(e)) order.add(e);
         }
         for (var e : options) {
             if (e == EmptyPoolElement.INSTANCE || ((residential || missing < 0) && dwelling(path(e)))) continue;
-            order.add(e);
+            if (seen.add(e)) order.add(e);
         }
         if (options.contains(EmptyPoolElement.INSTANCE)) order.add(EmptyPoolElement.INSTANCE);
         return order;

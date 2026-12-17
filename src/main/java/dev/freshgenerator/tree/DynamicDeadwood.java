@@ -59,11 +59,19 @@ public final class DynamicDeadwood {
             }
             return NO_GROUND;
         }
-        boolean flush() {
+        boolean flush(boolean burnt) {
             if(nodes.isEmpty())return false;
+            // Resolve all attachment owners before the first write, including cross-chunk tips.
+            var owners=new LinkedHashMap<BlockPos,net.minecraft.world.level.chunk.ChunkAccess>();
+            var bark=burnt?WoodFamily.DARK_OAK:family;
             for(var e:nodes.entrySet()){
                 var p=e.getKey(); if(!available(p) || DynamicTreeWorldgen.roadBlocked(level,p)
                         || DynamicTreeWorldgen.structureBlocked(level,p))return false;
+                if(bark!=family){
+                    var owner=DeadwoodDecay.chunk(level,p);
+                    if(owner==null)return false;
+                    owners.put(p,owner);
+                }
                 var s=level.getBlockState(p);
                 if((!s.isAir()&&!s.canBeReplaced()) || !s.getFluidState().isEmpty() || s.is(BlockTags.LEAVES)
                         || s.hasBlockEntity()||s.is(BlockTags.SAPLINGS))return false;
@@ -81,7 +89,7 @@ public final class DynamicDeadwood {
                 var p=e.getKey();var n=e.getValue();
                 // Thin fallen-log tips (r <= 3) stay on centered branch geometry with DOWN sleeve instead of flat root_core
                 // (Y = 0..2r+1), preventing a 1 px vertical gap against the adjacent horizontal branch segment (Y = 6..10).
-                var block=(n.contact && n.r>=4)?TreeBlocks.root(family):TreeBlocks.branch(family,false);
+                var block=(n.contact && n.r>=4)?TreeBlocks.root(bark):TreeBlocks.branch(bark,false);
                 var old=level.getBlockState(p);
                 if(!level.setBlock(p,block.nodeState(n.r,false,n.mask),FLAGS)){
                     for(var prev:undo.entrySet())level.setBlock(prev.getKey(),prev.getValue(),FLAGS);
@@ -109,6 +117,8 @@ public final class DynamicDeadwood {
                     }
                 }
             }
+            // Commit provenance only after every node succeeded. A genuine dark oak needs no record.
+            owners.forEach((p,chunk)->CharredWood.update(chunk,p,family));
             return true;
         }
     }
@@ -122,8 +132,38 @@ public final class DynamicDeadwood {
         while(children.hasNext())if(!allTrees(children.next().value()))return false;
         return true;
     }
-    public static boolean snag(WorldGenLevel l,BlockPos at) {
-        var f=new Form(l,at,WoodFamily.DARK_OAK);long seed=seed(l,at,0x536e6167L);
+    /** Use the actual tree candidate and its weighted alternatives. The independent stream
+     * must not advance the placement RNG for subsequent features in this chunk. */
+    public static WoodFamily timber(Feature candidate,WorldGenLevel level,BlockPos at) {
+        var random=RandomSource.create(seed(level,at,0x4275726e74576f6fL));
+        while(true){
+            if(candidate instanceof RandomSelectorFeature selector){
+                var choice=selector.defaultFeature();
+                for(var option:selector.features())if(random.nextFloat()<option.chance()){
+                    choice=option.feature();
+                    break;
+                }
+                candidate=choice.value().feature().value();
+            }else if(candidate instanceof SimpleRandomSelectorFeature selector){
+                var choices=selector.features();
+                if(choices.size()==0)return null;
+                candidate=choices.get(random.nextInt(choices.size())).value().feature().value();
+            }else break;
+        }
+        if(candidate instanceof TreeFeature tree){
+            var species=DynamicTreeWorldgen.identify(tree,DynamicTreeWorldgen.biome(level,at));
+            return species==null?null:WoodFamily.of(species);
+        }
+        if(candidate instanceof FallenTreeFeature fallen)
+            return familyOf(fallen.trunkProvider().value().getState(level,random,at));
+        return null;
+    }
+    private static WoodFamily familyOf(BlockState state){
+        for(var f:WoodFamily.values())if(f!=WoodFamily.AZALEA && state.is(f.log(false)))return f;
+        return null;
+    }
+    public static boolean snag(WorldGenLevel l,BlockPos at,WoodFamily family) {
+        var f=new Form(l,at,family);long seed=seed(l,at,0x536e6167L);
         int g=f.ground(at.getX(),at.getZ(),at.getY(),true);if(g==NO_GROUND)return false;
         var foot=new BlockPos(at.getX(),g+1,at.getZ());
         int height=3+(int)(GradientNoise.unit(seed,1,3)*4);f.add(foot,6,true);
@@ -134,9 +174,9 @@ public final class DynamicDeadwood {
         Direction arm=FACES[2+(int)(GradientNoise.unit(seed,1,6)*4)];
         var p=foot.above(armLevel);f.add(p.relative(arm),2,false);f.link(p,p.relative(arm));
         if(height>=5){var q=foot.above(height-2);var side=arm.getClockWise();f.add(q.relative(side),1,false);f.link(q,q.relative(side));}
-        return f.flush();
+        return f.flush(true);
     }
-    public static boolean impact(WorldGenLevel l,BlockPos at,List<Object> sites) {
+    public static boolean impact(WorldGenLevel l,BlockPos at,List<Object> sites,WoodFamily family) {
         Landforms.Crater best=null;double distance=Double.POSITIVE_INFINITY;
         for(Object s:sites) if(s instanceof Landforms.Crater c && c.age==Landforms.Age.FRESH){
             double r=Math.hypot(at.getX()-c.x,at.getZ()-c.z)/c.radius;
@@ -144,18 +184,19 @@ public final class DynamicDeadwood {
         }
         if(best==null)return false;
         long seed=seed(l,at,0x496d70616374L);
-        return fallen(l,at,WoodFamily.DARK_OAK,4+(int)(GradientNoise.unit(seed,0,1)*4),
+        return fallen(l,at,family,4+(int)(GradientNoise.unit(seed,0,1)*4),
                 Math.atan2(at.getZ()-best.z,at.getX()-best.x),seed,false);
     }
     /** null preserves native behavior for other worlds and modded wood providers. */
     public static Boolean nativeFallen(FallenTreeFeature feature,WorldGenLevel l,ChunkGenerator gen,BlockPos at) {
-        if(!FreshWorld.is(gen) || l.getLevel().dimension()!=Level.OVERWORLD)return null;
+        if(!dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(l,gen))return null;
         long seed=seed(l,at,0x46616c6c656eL);
         var random=RandomSource.create(seed);
         var state=feature.trunkProvider().value().getState(l,random,at);
-        WoodFamily family=null;
-        for(var f:WoodFamily.values())if(f!=WoodFamily.AZALEA && state.is(f.log(false))){family=f;break;}
+        WoodFamily family=familyOf(state);
         if(family==null)return null;
+        var sp=dev.freshgenerator.core.tree.TreeSpecies.valueOf(family.name());
+        if(!dev.freshgenerator.underground.FreshWorldSettings.of(l).retainsSpeciesAt(sp,l.getSeed(),at.getX(),at.getZ()))return false;
         // Bias fallen trunks near cardinal axes (±18 deg) so deadwood lies straight instead of zigzagging 90-degree stairs on flat grass.
         double axis = random.nextInt(4) * (Math.PI * 0.5);
         double angle = axis + (random.nextDouble() - 0.5) * 0.55;
@@ -203,7 +244,7 @@ public final class DynamicDeadwood {
             part.age=DeadwoodDecay.history(seed,climate,part.contact,part.r,family);
             part.r=DeadwoodDecay.weathered(part.r,part.contact && part.r>=4,0,part.age);
         }
-        if(!f.flush())return false;
+        if(!f.flush(!stump))return false;
         f.nodes.forEach((p,part)->DeadwoodDecay.register(l,at,p,part.age));
         if(stump){
             // Nurse-log micro-ecology: shade mushrooms/moss/ferns tucked beside decaying segments,

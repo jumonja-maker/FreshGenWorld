@@ -143,7 +143,11 @@ public final class CoastForms {
         if (st == 2) out = fjords.apply(x, z, out, inputs);
         st = (flags >>> S_TOWER) & 3;
         if (st == 0) st = storeState(ci, cj, tag, S_TOWER, hasTower(ci, cj));
-        if (st == 2) out = towers.apply(x, z, out, inputs);
+        if (st == 2) {
+            double before = out;
+            out = towers.apply(x, z, out, inputs);
+            if (out > before && ((x | z) & 3) == 0) storeUplift(x, z, out - before);
+        }
         if (out < Skerries.SEA + 9) {
             st = (flags >>> S_SKERRY) & 3;
             if (st == 0) st = storeState(ci, cj, tag, S_SKERRY, hasSkerry(ci, cj));
@@ -164,15 +168,62 @@ public final class CoastForms {
     public static final double MAX_CUT = Fjords.SEA - Fjords.DEPTH_MIN - Fjords.DEPTH_SPREAD - 1, MAX_RISE = TowerKarst.MAX_RISE;
 
     /** How far karst towers raise the ground at (x, z) over their foot (0 away from every tower). */
-    public double towerRise(int x, int z) {
+    private boolean towerPossible(int x, int z) {
         int ci = x >> 8, cj = z >> 8, ti = ci >> MASK_BITS, tj = cj >> MASK_BITS;
         if (ti >= TAG_MIN && ti <= TAG_MAX && tj >= TAG_MIN && tj <= TAG_MAX) {
             int tag = VALID | (ti & TAG_MASK) << TAG_BITS | (tj & TAG_MASK);
             int st = (readFlags(ci, cj, tag) >>> S_TOWER) & 3;
             if (st == 0) st = storeState(ci, cj, tag, S_TOWER, hasTower(ci, cj));
-            if (st == 1) return 0;
+            return st == 2;
         }
-        return towers.rise(x, z, inputs);
+        return true;
+    }
+
+    public double towerRise(int x, int z) {
+        return towerPossible(x, z) ? towers.rise(x, z, inputs) : 0;
+    }
+
+    // Lazy cache of positive 4-block corner uplifts populated for free during apply(). Outside karst provinces
+    // (and on flat ground between towers) this allocates nothing; on tower corners it skips hf.sample() entirely.
+    private static final int UPLIFT_BITS = 6, UPLIFT_MASK = (1 << UPLIFT_BITS) - 1;
+    private record UpliftCorner(int x, int z, double uplift) { }
+    private volatile java.util.concurrent.atomic.AtomicReferenceArray<UpliftCorner> upliftCache;
+
+    private java.util.concurrent.atomic.AtomicReferenceArray<UpliftCorner> ensureUpliftCache() {
+        var c = upliftCache;
+        if (c == null) {
+            synchronized (this) {
+                c = upliftCache;
+                if (c == null) upliftCache = c = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << (2 * UPLIFT_BITS));
+            }
+        }
+        return c;
+    }
+
+    private void storeUplift(int x, int z, double value) {
+        int slot = ((x >> 2) & UPLIFT_MASK) | (((z >> 2) & UPLIFT_MASK) << UPLIFT_BITS);
+        ensureUpliftCache().setRelease(slot, new UpliftCorner(x, z, value));
+    }
+
+    private double upliftAtCorner(int x, int z) {
+        var c = upliftCache;
+        if (c != null) {
+            int slot = ((x >> 2) & UPLIFT_MASK) | (((z >> 2) & UPLIFT_MASK) << UPLIFT_BITS);
+            UpliftCorner hit = c.getAcquire(slot);
+            if (hit != null && hit.x == x && hit.z == z) return hit.uplift;
+        }
+        double u = towers.uplift(x, z, inputs, fjords);
+        if (u > 0) storeUplift(x, z, u);
+        return u;
+    }
+
+    /** BaseTerrain averages four grid nodes at the quart centre. Check adjacent mask cells only at a seam. */
+    public double towerUpliftQuart(int x0, int z0) {
+        boolean east = ((x0 ^ (x0 + 4)) & ~255) != 0, south = ((z0 ^ (z0 + 4)) & ~255) != 0;
+        if (!towerPossible(x0, z0) && !(east && towerPossible(x0 + 4, z0))
+                && !(south && towerPossible(x0, z0 + 4)) && !(east && south && towerPossible(x0 + 4, z0 + 4))) return 0;
+        return 0.25 * (upliftAtCorner(x0, z0) + upliftAtCorner(x0 + 4, z0)
+                + upliftAtCorner(x0, z0 + 4) + upliftAtCorner(x0 + 4, z0 + 4));
     }
 
     /** The kind of island land a form makes at (x, z) (NONE where it makes none). */

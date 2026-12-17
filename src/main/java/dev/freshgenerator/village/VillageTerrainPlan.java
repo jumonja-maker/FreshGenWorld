@@ -132,7 +132,7 @@ public final class VillageTerrainPlan {
         return createWithPieces(target,region,settings,state,
                 villagePieces(region,manager,isDistantHorizonsRegion(region)?target.getPos():region.getCenter()));
     }
-    private static boolean isDistantHorizonsRegion(WorldGenRegion region) {
+    public static boolean isDistantHorizonsRegion(WorldGenRegion region) {
         return region.getClass().getName().startsWith("com.seibel.distanthorizons.");
     }
     private static boolean nearOrigin(ChunkAccess target,WorldGenRegion region) {

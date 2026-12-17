@@ -313,7 +313,12 @@ public final class LandBiomeRules {
      * depth check); alt: dithered altitude (ground - towerRise + ditherH) for smooth mountain-belt boundaries; t, m: zone
      * temperature and regional moisture of the column; volcanic: Landforms.volcanicGround of the column. */
     public static String classify(String source, boolean ocean, double y, double ground, double alt, double t, double m, double volcanic) {
-        if (y < ground - DEPTH || KEEP.contains(source) || BIOMES.contains(source)) return null;
+        return y < ground - DEPTH ? null : classifySurface(source, ocean, ground, alt, t, m, volcanic);
+    }
+
+    /** The caller has checked depth against the carved valley floor, independently of belt height. */
+    public static String classifySurface(String source, boolean ocean, double ground, double alt, double t, double m, double volcanic) {
+        if (KEEP.contains(source) || BIOMES.contains(source)) return null;
         if (volcanic >= VOLCANIC_MIN && ground >= VOLCANIC_GROUND && t >= VOLCANIC_T && t < DESERT_T && m >= VOLCANIC_M) return ocean ? null : VOLCANIC_FIELD;
         if (ocean) return null;
         // Paramo caps humid tropical peaks above cloud forest (iter51: accepts FOREST and stony_peaks too, checked before cloud_forest).

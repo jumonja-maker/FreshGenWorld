@@ -5,3 +5,5 @@ run/
 *.iml
 *.log
 logs/
+__pycache__/
+*.pyc

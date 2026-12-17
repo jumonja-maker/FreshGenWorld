@@ -29,6 +29,8 @@ public record VillageRoads() implements Feature {
         // No roads in a world without structures: they would lead to villages that are not there (audit 25.11 K1).
         if (!level.getLevel().structureManager().shouldGenerateStructures()) return false;
         RandomState state = level.getLevel().getChunkSource().randomState();
+        var cfg = dev.freshgenerator.underground.FreshWorldSettings.of(state);
+        if (!cfg.villageRoadsEnabled() || cfg.villageFrequencyPercent() <= 0) return false;
         HydroField field = HydrologyDensity.field(state, noise.generatorSettings().value());
         if (field == null) return false;
         RoadNetwork network = RoadNetwork.of(level.getLevel(), noise, state);

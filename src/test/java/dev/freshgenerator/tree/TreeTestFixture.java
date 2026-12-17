@@ -117,6 +117,8 @@ final class TreeTestFixture {
         final Map<BlockPos, BlockState> blocks = new HashMap<>();
         final int groundY;
         final WorldGenLevel level;
+        java.util.function.BiPredicate<BlockPos,BlockState> allowWrite = (p,s) -> true;
+        java.util.function.Predicate<BlockPos> loaded = p -> true;
 
         MiniWorld(int groundY) {
             this.groundY = groundY;
@@ -144,14 +146,15 @@ final class TreeTestFixture {
                             yield method.getName().equals("isInsideBuildHeight") == (y >= -64 && y <= 319);
                         }
                         case "hasChunk" -> true;
-                        case "hasChunkAt" -> true;
-                        case "ensureCanWrite" -> true;
+                        case "hasChunkAt" -> loaded.test((BlockPos) args[0]);
+                        case "ensureCanWrite", "isUnobstructed" -> true;
                         case "getBlockState" -> get((BlockPos) args[0]);
                         case "getFluidState" -> get((BlockPos) args[0]).getFluidState();
                         case "isEmptyBlock" -> get((BlockPos) args[0]).isAir();
                         case "setBlock" -> {
                             BlockPos bp = ((BlockPos) args[0]).immutable();
                             BlockState st = (BlockState) args[1];
+                            if (!allowWrite.test(bp,st)) yield false;
                             if (st.isAir()) blocks.remove(bp);
                             else blocks.put(bp, st);
                             yield true;

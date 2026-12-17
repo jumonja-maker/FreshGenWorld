@@ -25,26 +25,35 @@ public final class PlayerBuildGuard {
             BlockTags.PLANKS, BlockTags.FENCES, BlockTags.FENCE_GATES, BlockTags.DOORS, BlockTags.TRAPDOORS,
             BlockTags.STAIRS, BlockTags.SLABS, BlockTags.WALLS, BlockTags.RAILS, BlockTags.STONE_BRICKS,
             BlockTags.WOOL, BlockTags.WOOL_CARPETS, BlockTags.BEDS, BlockTags.BANNERS, BlockTags.ALL_SIGNS,
-            BlockTags.SIGNS, BlockTags.BUTTONS, BlockTags.PRESSURE_PLATES, BlockTags.TERRACOTTA,
+            BlockTags.SIGNS, BlockTags.BUTTONS, BlockTags.PRESSURE_PLATES,
             BlockTags.GLAZED_TERRACOTTA, BlockTags.IMPERMEABLE, BlockTags.ANVIL, BlockTags.SHULKER_BOXES,
             BlockTags.CAMPFIRES, BlockTags.CANDLES, BlockTags.COPPER, BlockTags.CAULDRONS,
             BlockTags.FLOWER_POTS, BlockTags.CROPS);
 
     public static boolean isArtificial(BlockState s) {
         if (s.isAir()) return false;
+        if (s.is(Blocks.CREAKING_HEART)
+                && s.hasProperty(net.minecraft.world.level.block.CreakingHeartBlock.NATURAL)
+                && s.getValue(net.minecraft.world.level.block.CreakingHeartBlock.NATURAL)) return false;
         if (s.hasBlockEntity()) return true;
         if (s.hasProperty(LeavesBlock.PERSISTENT) && s.getValue(LeavesBlock.PERSISTENT)) return true;
         Block b = s.getBlock();
         if (b instanceof DynamicBranchBlock || b instanceof DynamicRootySoilBlock || b instanceof LeavesBlock
                 || b == Blocks.DIRT || b == Blocks.GRASS_BLOCK || b == Blocks.STONE || b == Blocks.PODZOL
                 || b == Blocks.WATER || b == Blocks.COARSE_DIRT || b == Blocks.ROOTED_DIRT || b == Blocks.SNOW
-                || b == Blocks.MOSS_CARPET || b == Blocks.PALE_MOSS_CARPET
+                || b == Blocks.MOSS_CARPET || b == Blocks.PALE_MOSS_CARPET || b == Blocks.MOSSY_COBBLESTONE
                 || b == Blocks.SHORT_GRASS || b == Blocks.TALL_GRASS || b == Blocks.FERN) return false;
         if (b == Blocks.DIRT_PATH || b == Blocks.FARMLAND || b == Blocks.TORCH || b == Blocks.WALL_TORCH
                 || b == Blocks.REDSTONE_TORCH || b == Blocks.REDSTONE_WALL_TORCH || b == Blocks.LANTERN
-                || b == Blocks.SOUL_LANTERN || b == Blocks.CRAFTING_TABLE || b == Blocks.HAY_BLOCK
-                || b == Blocks.COBBLESTONE || b == Blocks.MOSSY_COBBLESTONE || b == Blocks.BRICKS
-                || b == Blocks.MUD_BRICKS || b == Blocks.GLASS || b == Blocks.GLASS_PANE || b == Blocks.IRON_BARS
+                || b == Blocks.SOUL_LANTERN || b == Blocks.CRAFTING_TABLE || b == Blocks.SMITHING_TABLE
+                || b == Blocks.FLETCHING_TABLE || b == Blocks.CARTOGRAPHY_TABLE || b == Blocks.LOOM
+                || b == Blocks.STONECUTTER || b == Blocks.GRINDSTONE || b == Blocks.NOTE_BLOCK
+                || b == Blocks.HAY_BLOCK || b == Blocks.COBBLESTONE || b == Blocks.BRICKS
+                || b == Blocks.MUD_BRICKS || b == Blocks.SMOOTH_STONE || b == Blocks.QUARTZ_BLOCK
+                || b == Blocks.PRISMARINE || b == Blocks.DARK_PRISMARINE || b == Blocks.PRISMARINE_BRICKS
+                || b == Blocks.SEA_LANTERN || b == Blocks.GLOWSTONE || b == Blocks.SHROOMLIGHT
+                || b == Blocks.END_ROD
+                || b == Blocks.GLASS || b == Blocks.GLASS_PANE || b == Blocks.IRON_BARS
                 || b == Blocks.IRON_CHAIN || b == Blocks.NETHER_PORTAL || b == Blocks.BOOKSHELF
                 || b == Blocks.CAULDRON || b == Blocks.COMPOSTER || b == Blocks.LADDER || b == Blocks.SCAFFOLDING
                 || b == Blocks.REDSTONE_WIRE || b == Blocks.REPEATER || b == Blocks.COMPARATOR || b == Blocks.PISTON
@@ -56,16 +65,19 @@ public final class PlayerBuildGuard {
             // Bootstrap-only tests can run before Holder.Reference has any tags.
             if (!"Tags not bound".equals(e.getMessage())) throw e;
         }
-        // Also cover untagged families such as stained panes, and the minimal tags in unit fixtures.
+        // Also cover untagged families such as stained panes, MC 26.4 copper chains, and polished/brick masonry.
         var id = BuiltInRegistries.BLOCK.getKey(b);
         if (id == null) return false;
         String path = id.getPath();
         return path.endsWith("_planks") || path.endsWith("_fence") || path.endsWith("_fence_gate")
                 || path.endsWith("_door") || path.endsWith("_trapdoor") || path.endsWith("_stairs")
                 || path.endsWith("_slab") || path.endsWith("_wall") || path.endsWith("_rail") || path.equals("rail")
-                || path.endsWith("stone_bricks") || path.endsWith("_wool") || path.endsWith("_carpet")
+                || path.endsWith("_bricks") || path.endsWith("_tiles") || path.startsWith("polished_")
+                || path.endsWith("_wool") || path.endsWith("_carpet")
                 || path.endsWith("_sign") || path.endsWith("_button") || path.endsWith("_pressure_plate")
-                || path.endsWith("terracotta") || path.endsWith("_glass") || path.endsWith("_glass_pane")
+                || path.endsWith("glazed_terracotta") || path.endsWith("_glass") || path.endsWith("_glass_pane")
+                || path.endsWith("_chain") || path.endsWith("_froglight") || path.startsWith("quartz_")
+                || path.endsWith("lightning_rod")
                 || path.endsWith("anvil") || path.endsWith("candle") || path.endsWith("cauldron")
                 || path.endsWith("concrete") || path.endsWith("concrete_powder") || path.endsWith("_torch")
                 || path.endsWith("_lantern") || path.startsWith("potted_")
@@ -80,6 +92,7 @@ public final class PlayerBuildGuard {
         int end = Math.min(crownTop.getY() + 16, level.getMaxY());
         for (int y = crownTop.getY() + 1; y <= end; y++) {
             var s = chunk.getBlockState(p.set(crownTop.getX(), y, crownTop.getZ()));
+            if (s.is(Blocks.BEE_NEST)) continue;
             if (isArtificial(s)) return true;
             if (s.isSolidRender()) break;
         }
@@ -95,7 +108,25 @@ public final class PlayerBuildGuard {
     }
 
     public static boolean nearBuild(ServerLevel level, BlockPos soil, Set<BlockPos> ownWood) {
-        return blocked(level, soil, 4, 4, ownWood);
+        if (blocked(level, soil, 4, 4, ownWood)) return true;
+        if (ownWood.isEmpty()) return false;
+        // Also protect treehouses, roofs, balconies and bridges touching the upper trunk or limbs (dy > +4).
+        int upperMinY = soil.getY() + 5;
+        var p = new BlockPos.MutableBlockPos();
+        for (BlockPos woodPos : ownWood) {
+            if (woodPos.getY() < upperMinY) continue;
+            for (int dx = -2; dx <= 2; dx++) for (int dz = -2; dz <= 2; dz++) for (int dy = -1; dy <= 2; dy++) {
+                int x = woodPos.getX() + dx, y = woodPos.getY() + dy, z = woodPos.getZ() + dz;
+                if (y < level.getMinY() || y > level.getMaxY()) continue;
+                var chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+                if (chunk == null) return true;
+                var s = chunk.getBlockState(p.set(x, y, z));
+                if (!isArtificial(s)) continue;
+                if (s.is(Blocks.BEE_NEST) && ownNest(level, p, ownWood)) continue;
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean corridorBlocked(ServerLevel level, BlockPos segment) {

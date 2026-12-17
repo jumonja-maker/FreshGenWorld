@@ -41,11 +41,51 @@ public final class SnowLine {
     public static final int CELL = 16;
     private static final GradientNoise NOISE = new GradientNoise(0x736e_6f77_6c69_6e65L);
 
+    /** Broad climate boundary. Local snow drifts belong only in cold(). */
+    public static final double BIOME_EDGE = 4, BIOME_EDGE_PERIOD = 96;
+    public static boolean biomeCold(double t, int x, double y, int z) {
+        if (Double.isNaN(t)) return false;
+        double h = y + BIOME_EDGE * NOISE.value((x + 1000.5) / BIOME_EDGE_PERIOD, (z - 2000.5) / BIOME_EDGE_PERIOD);
+        return effective(t, h) < threshold(t, h);
+    }
+
     /** Whether snow lies (and still water freezes) at block height y where the zone temperature is t. */
     public static boolean cold(double t, int x, int y, int z) {
         if (Double.isNaN(t)) return false;
         double h = y + EDGE * edge(x, z);
         return effective(t, h) + PATCH * patch(x, z) < threshold(t, h);
+    }
+
+    /** Configured snow-line check with per-world altitude cooling factor and Y offset. */
+    public static boolean coldConfigured(double t, int x, int y, int z, double coolingScale, int snowOffsetBlocks) {
+        if (Double.isNaN(t)) return false;
+        double h = y - snowOffsetBlocks + EDGE * edge(x, z);
+        return effectiveScaled(t, h, coolingScale) + PATCH * patch(x, z) < threshold(t, h);
+    }
+
+    public static boolean biomeColdConfigured(double t, int x, double y, int z, double coolingScale, int snowOffsetBlocks) {
+        if (Double.isNaN(t)) return false;
+        double h = y - snowOffsetBlocks + BIOME_EDGE * NOISE.value((x + 1000.5) / BIOME_EDGE_PERIOD, (z - 2000.5) / BIOME_EDGE_PERIOD);
+        return effectiveScaled(t, h, coolingScale) < threshold(t, h);
+    }
+
+    public static double effectiveConfigured(double t, double y, double coolingScale, int snowOffsetBlocks) {
+        return effectiveScaled(t, y - snowOffsetBlocks, coolingScale);
+    }
+
+    public static double thresholdConfigured(double t, double y, int snowOffsetBlocks) {
+        return threshold(t, y - snowOffsetBlocks);
+    }
+
+    private static double effectiveScaled(double t, double y, double coolingScale) {
+        return t - (MAX_COOLING * coolingScale) * smootherstep(COOLING_START, COOLING_END, y) * hotRelief(t);
+    }
+
+    /** Signed optical margin. Keep cold() unchanged for generation and live snow accumulation. */
+    public static double coldMargin(double t, int x, double y, int z) {
+        if (!Double.isFinite(t) || !Double.isFinite(y)) return Double.NaN;
+        double h = y + EDGE * edge(x, z);
+        return threshold(t, h) - (effective(t, h) + PATCH * patch(x, z));
     }
 
     /** The zone temperature less the altitude cooling at block height y. */

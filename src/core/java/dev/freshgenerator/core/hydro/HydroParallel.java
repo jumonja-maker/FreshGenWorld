@@ -19,8 +19,8 @@ import java.util.function.IntConsumer;
 final class HydroParallel {
     private HydroParallel() { }
 
-    /** Helpers besides the caller. */
-    static final int HELPERS = Math.max(0, Math.min(15, Runtime.getRuntime().availableProcessors() - 1));
+    /** Helpers besides the caller (capped at physical-core share so C2ME workers are never oversubscribed). */
+    static final int HELPERS = Math.max(0, Math.min(8, Runtime.getRuntime().availableProcessors() / 2));
     /** Helpers run a notch below the game's threads (code review 29.11 #8: fifteen helpers at normal priority competed
      * with the server and the render thread in single player). Work waits in the queue only while the helpers are
      * busy; a caller that finds a full queue does its items itself, so stale jobs (each holding a model tile or a wave

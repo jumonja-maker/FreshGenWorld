@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
-FAKE_GRADLE = """#!/usr/bin/env python
+FAKE_GRADLE = """
 import json
 import os
 from pathlib import Path
@@ -21,11 +22,13 @@ reused = world.exists()
 world.mkdir(exist_ok=True)
 label = os.environ['FG_AUDIT_CASE']
 if label.startswith('vanilla-'):
-    assert props['level-type'] == 'freshgenerator_audit:vanilla_control'
+    assert props['level-type'] == 'minecraft:normal'
+    paired = json.loads((run / 'paired-fg.json').read_text())
+    assert paired['case'] == 'fg-' + props['level-seed'] and paired['freshgenerator_loaded']
     assert os.environ['FG_AUDIT_SETTINGS'] == 'minecraft:overworld'
 ok = os.environ.get('FG_TEST_FAIL_CASE') != label
 (run / 'freshgenerator-audit.json').write_text(json.dumps({
-    'completed': ok, 'case': label, 'seed': int(props['level-seed']), 'reused': reused
+    'completed': ok, 'freshgenerator_loaded': label.startswith('fg-'), 'case': label, 'seed': int(props['level-seed']), 'reused': reused
 }))
 if ok and label.startswith('fg-'):
     (run / 'freshgenerator-envelope.json').write_text('{}')
@@ -46,7 +49,8 @@ class TechnicalStructureAuditTest(unittest.TestCase):
         (self.root / 'run' / 'server.properties').write_text('existing configuration\n')
         (self.root / 'bin').mkdir()
         fake = self.root / 'bin' / 'gradle'
-        fake.write_text(FAKE_GRADLE)
+        fake.write_text('#!/usr/bin/env bash\nexec "$PYTHON" "$0.py" "$@"\n', newline='')
+        fake.with_suffix('.py').write_text(FAKE_GRADLE)
         fake.chmod(0o755)
         subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True)
         subprocess.run(['git', '-c', 'user.name=Audit Test', '-c', 'user.email=audit@example.invalid',
@@ -58,7 +62,7 @@ class TechnicalStructureAuditTest(unittest.TestCase):
         output = self.root / 'step-output'
         output.write_text('')
         env = dict(os.environ, PATH=str(self.root / 'bin') + os.pathsep + os.environ['PATH'],
-                   GITHUB_OUTPUT=str(output), PYTHON="python", FG_TEST_FAIL_CASE=fail_case)
+                   GITHUB_OUTPUT=str(output), PYTHON=Path(sys.executable).as_posix(), FG_TEST_FAIL_CASE=fail_case)
         env.pop('GITHUB_SHA', None)
         env.pop('BASH_ENV', None)
         result = subprocess.run(['bash', 'scripts/technical_structure_audit.sh', str(seed)],

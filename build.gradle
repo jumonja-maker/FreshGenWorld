@@ -65,12 +65,14 @@ jar {
 }
 sourcesJar {
     dependsOn generateWorldgen
+    exclude 'freshgenerator-worldgen-manifest.json'
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     from sourceSets.core.allSource
     from sourceSets.tool.allSource
 }
 test {
-    dependsOn toolClasses, auditClasses
+    dependsOn toolClasses, auditClasses, jar
+    systemProperty 'freshgenerator.testJar', tasks.jar.archiveFile.get().asFile.absolutePath
     useJUnitPlatform()
     // Broken generation invariants throw in tests (Diagnostics.broken); in the game they are reported once.
     systemProperty 'freshgenerator.strict', 'true'
@@ -109,6 +111,9 @@ if (auditMode) {
         if (System.getenv('FG_AUDIT_RUN_DIR')) runDir System.getenv('FG_AUDIT_RUN_DIR')
         vmArg '-Xmx3G'
         vmArg '-Dfreshgenerator.audit=true'
+        // Only the control process runs without the generator, its resources and its mixins.
+        if (System.getenv('FG_AUDIT_SETTINGS') == 'minecraft:overworld')
+            vmArg '-Dfabric.debug.disableModIds=freshgenerator'
     }
     tasks.matching { it.name == 'runServer' }.configureEach { dependsOn auditClasses }
 }

@@ -165,7 +165,16 @@ public final class HydroReach {
         // identically). Every reach moves with the parameters of its own nodes, a dry wash ending at a wet node with
         // the wet node's, so that its end stays on the channel it joins.
         double mw0 = meanderWidth(m, key), mw1 = end == INTO_CHANNEL && m.channel(to) > 0 ? meanderWidth(m, to) : mw0;
-        meander(px, pz, mw0, mw1, flatness(m.slope(key)), end == INTO_CHANNEL || end == INTO_SEA ? flatness(m.slope(to)) : 0, m.seed);
+        boolean nextNode = end == INTO_CHANNEL || end == INTO_SEA;
+        double slope0 = m.slope(key), slope1 = nextNode ? m.slope(to) : 0;
+        meander(px, pz, mw0, mw1, flatness(slope0), nextNode ? flatness(slope1) : 0, m.seed,
+                torrentWeight(slope0, m.h(key)), nextNode ? torrentWeight(slope1, m.h(to)) : 0);
+        if (wet && end == INTO_CHANNEL && Math.max(w0, w1) < 7) {
+            double relief = Math.max(HydroClimate.smooth(.075, .16, Math.max(slope0, slope1)),
+                    HydroClimate.smooth(110, 142, Math.min(m.h(key), m.h(to))));
+            softenStraightRun(px, pz, Math.max(w0, w1), relief,
+                    HydroModel.hash(m.seed ^ 0x42315caL, HydroModel.ni(key), HydroModel.nj(key)));
+        }
         avoidForms(m, px, pz, Math.max(w0, w1) * 0.75 + 3);
         HydroClimate.Valley valley = HydroClimate.valley(s0, wet, m.slope(key), m.h(key));
         HydroClimate.Valley valleyB = end == INTO_CHANNEL && m.channel(to) > 0
@@ -257,6 +266,11 @@ public final class HydroReach {
      * equal for every reach at a shared node: confluences and reach joints stay put relative to each other. The
      * summed displacement gradient stays well below 1, so the line never folds. */
     static void meander(double[] px, double[] pz, double w0, double w1, double f0, double f1, long seed) {
+        meander(px, pz, w0, w1, f0, f1, seed, 1 - f0, 1 - f1);
+    }
+
+    static void meander(double[] px, double[] pz, double w0, double w1, double f0, double f1,
+                        long seed, double steep0, double steep1) {
         int n = px.length;
         for (int i = 0; i < n; i++) {
             double t = n == 1 ? 0 : i / (double) (n - 1);
@@ -267,15 +281,51 @@ public final class HydroReach {
                 dx += amp * l * gradientNoise(seed ^ 0x6D65616EL, x / l, z / l);
                 dz += amp * l * gradientNoise(seed ^ 0x64657273L, x / l, z / l);
             }
+            double torrent = (steep0 + (steep1 - steep0) * t) * (1 - HydroClimate.smooth(4, 7, w));
             double creek = CREEK_AMP * (CREEK_STEEP + (1 - CREEK_STEEP) * flat) * (1 - HydroClimate.smooth(CREEK_W0, CREEK_W1, w));
             if (creek > 0) {
                 double l = HydroClimate.clamp(CREEK_WAVE * w, CREEK_L0, CREEK_L1);
+                // Enough space between spurs for the thalweg to pass behind the next bank.
+                creek += .095 * torrent;
                 dx += creek * l * gradientNoise(seed ^ 0x637265656BL, x / l, z / l);
                 dz += creek * l * gradientNoise(seed ^ 0x7769676CL, x / l, z / l);
+            }
+            // Short deflections around rock ribs. The long meander alone is sub-block on
+            // steep streams. Both scales sample world space so all tributaries meet at a node.
+            double rib = 2.8 * torrent;
+            if (rib > 0) {
+                dx += rib * gradientNoise(seed ^ 0x65b0a124L, x / 16, z / 16);
+                dz += rib * gradientNoise(seed ^ 0x24d23a87L, x / 16, z / 16);
             }
             px[i] = x + dx; pz[i] = z + dz;
         }
     }
+    /** A narrow, nearly straight reach can snap to parallel banks for its whole
+     * length. Give only these reaches one shallow bend. Displacing perpendicular
+     * to the chord preserves forward progress. Keep both endpoint tangents exact. */
+    static void softenStraightRun(double[] x, double[] z, double width, double relief, long hash) {
+        int last = x.length - 1;
+        if (last < 6 || relief <= 0 || width >= 7) return;
+        double dx = x[last] - x[0], dz = z[last] - z[0], len = Math.hypot(dx, dz);
+        if (len <= 14) return;
+        double nx = -dz / len, nz = dx / len, dev = 0;
+        for (int i = 1; i < last; i++) {
+            double offset = (x[i] - x[0]) * nx + (z[i] - z[0]) * nz;
+            if (Math.abs(offset) > Math.abs(dev)) dev = offset;
+        }
+        double strength = relief * HydroClimate.smooth(14, 26, len) *
+                (1 - HydroClimate.smooth(4, 7, width)) * (1 - HydroClimate.smooth(.45, 1.55, Math.abs(dev)));
+        if (strength <= 0) return;
+        double side = Math.abs(dev) > .18 ? Math.signum(dev) : ((hash & 1) == 0 ? 1 : -1);
+        double lift = side * strength * (1.15 + .55 * ((hash >>> 11) * 0x1.0p-53));
+        for (int i = 2; i < last - 1; i++) {
+            double t = (i - 1.) / (last - 2);
+            double arch = 4 * t * (1 - t);
+            x[i] += nx * lift * arch * arch;
+            z[i] += nz * lift * arch * arch;
+        }
+    }
+
     static final double MEANDER_AMP = 0.22, MEANDER_W0 = 3, MEANDER_W1 = 9;
     /** On steep ground the bends keep a quarter of their amplitude: a torrent follows the fall line, and a creek moved
      * onto the side slope of its gully had a low downhill bank (audit 24.11 V-2). */
@@ -283,6 +333,12 @@ public final class HydroReach {
     /** Width that sets the bends at a node: the wet width of a wet node, the wash width of a dry one. */
     static double meanderWidth(HydroModel m, long key) {
         return m.channel(key) == 2 ? HydroClimate.width(m.widthK(key), m.flow(key)) : HydroClimate.dryWidth(m.widthK(key), m.area(key));
+    }
+    // A quiet reach in a hanging valley still winds between spurs. Even in the uplands,
+    // leave flat basins alone and blend continuously at shared channel nodes.
+    static double torrentWeight(double slope, double height) {
+        return Math.max(HydroClimate.smooth(.075, .16, slope),
+                .82 * HydroClimate.smooth(110, 150, height) * HydroClimate.smooth(.018, .06, slope));
     }
     /** Flat-ground weight of a node (lowland reaches meander; hill and mountain valleys do not). */
     static double flatness(double slope) { return 1 - HydroClimate.smooth(0.010, 0.025, slope); }
@@ -326,7 +382,19 @@ public final class HydroReach {
     double width(double arc) {
         double t = Math.min(1, Math.max(0, arc / length)), base = w0 + (w1 - w0) * t;
         double amp = variation(base) * HydroClimate.clamp((14 - base) / 8, 0.3, 1) * Math.sin(Math.PI * t);
-        double w = Math.max(MIN_ARC_WIDTH, base * (1 + amp * noise1(arc / 18.0)));
+        double bank = noise1(arc / 18.0);
+        if (wet && base < 7 && end == INTO_CHANNEL &&
+                (valley == HydroClimate.Valley.V || valley == HydroClimate.Valley.U || valley == HydroClimate.Valley.GORGE)) {
+            // Alternate constrictions and short scour pockets. Keep the old width bound
+            // used by the spatial index and taper to the exact node width at both ends.
+            double detail = noise1(arc / 3.5 + 143);
+            double narrow = 1 - HydroClimate.smooth(4, 7, base);
+            double pocket = Math.clamp(.12 + 2.1 * detail, -1., 1.);
+            bank += .95 * narrow * (pocket - bank);
+            // Very short reaches still need a full-width scour pocket between shared nodes.
+            amp *= 1 + narrow * (1 - Math.sin(Math.PI * t));
+        }
+        double w = Math.max(MIN_ARC_WIDTH, base * (1 + amp * bank));
         if (big > 0) w += (lipWidth - w) * spreadAt(arc);
         // A spring starts as a trickle and widens with the water it gathers (audit 28.11: the first section of a stream
         // was 3-4 blocks of water at once).
@@ -788,6 +856,13 @@ public final class HydroReach {
             }
             double r = wf - rest * prog;
             for (int f = 0; f < fallArcs.length; f++) if (arc >= fallArcs[f]) r -= fallDrop[f];
+            // Bunch the little steps of narrow torrents at resistant beds. Only advance
+            // a fraction of the natural descent. Bank ceilings, falls and endpoints still win.
+            if (!fall && end == INTO_CHANNEL && wet && w0 < 6 && drop >= 4 && length > 8) {
+                double rough = HydroClimate.smooth(.09, .32, drop / length)
+                        * (1 - HydroClimate.smooth(3.5, 6, w0));
+                r -= rough * Math.sin(Math.PI * arc / length) * (.82 + .78 * noise1(arc / 4.5 + 50));
+            }
             ramp[b] = r;
         }
         int[] water = new int[blocks];
@@ -1097,6 +1172,63 @@ public final class HydroReach {
     }
     private volatile double[] resurgence;
 
+    /** On low slopes the first perennial water collects in the saturated floor of the incoming
+     * swale. The channel still starts at its flow threshold. The spring is upstream of that point
+     * and intersects it, so its water uses the same level without a separate outlet or a rim dam. */
+    record Seep(double x, double z, double ux, double uz, double along, double across, int water) {
+        double radiusSquared(double bx, double bz) {
+            double dx = bx - x, dz = bz - z;
+            double a = (dx * ux + dz * uz) / along, b = (dx * uz - dz * ux) / across;
+            return a * a + b * b;
+        }
+    }
+    private static final Seep NO_SEEP = new Seep(0, 0, 0, 0, 1, 1, HydroModel.NO_WATER);
+    private volatile Seep seep;
+
+    Seep seep(HydroModel m) {
+        if (headRun <= 0) return null;
+        Seep pool = seep;
+        if (pool == null) seep = pool = planSeep(m);
+        return pool == NO_SEEP ? null : pool;
+    }
+
+    private Seep planSeep(HydroModel m) {
+        if (length <= 4 || m.slope(from) >= 0.12 || resurgence(m) != null || fromSink(m)) return NO_SEEP;
+        int water = waterLevel(m, 0);
+        if (water < HydroModel.SEA_WATER) return NO_SEEP;
+        long donor = m.mainDonor(from);
+        double[] upstream = donor == HydroModel.NONE ? null : m.pathPoint(donor);
+        double[] next = pointAt(Math.min(6, length));
+        double dx = upstream == null ? px[0] - next[0] : upstream[0] - px[0];
+        double dz = upstream == null ? pz[0] - next[1] : upstream[1] - pz[0];
+        double len = Math.hypot(dx, dz);
+        if (len < 1e-6) return NO_SEEP;
+        dx /= len; dz /= len;
+        long hash = HydroModel.hash(widthSeed, 4341, 97);
+        double b = 1.75 + (hash & 1023) / 1024.0 + Math.min(0.6, m.flow(from));
+        double a = b + 0.6 + ((hash >>> 10) & 1023) / 720.0;
+        double offset = b * (((hash >>> 20) & 1023) / 2048.0 - 0.25);
+        double cx = px[0] + dx * a * 0.49 + dz * offset, cz = pz[0] + dz * a * 0.49 - dx * offset;
+        Seep result = new Seep(cx, cz, dx, dz, a, b, water);
+        // Never build a raised source on a floodplain, a sea bank or the edge of a sink.
+        double[] pr = new double[2];
+        int pad = (int) Math.ceil(a) + 2;
+        for (int z = (int) cz - pad; z <= (int) cz + pad; z++)
+            for (int x = (int) cx - pad; x <= (int) cx + pad; x++) {
+                double normalized = result.radiusSquared(x, z);
+                if (normalized > 2.5) continue;
+                // The first riffle can begin right at the head. Do not put a level pool across
+                // that step or cut away the bank holding the higher water.
+                if (normalized <= 1) {
+                    project(x, z, pr);
+                    if (pr[0] <= width(pr[1]) / 2 && waterLevel(m, pr[1]) != water) return NO_SEEP;
+                }
+                // Heights are continuous. A bank at 64.94 already closes a source at Y64.
+                if (m.terrain.at(x, z) < water + 0.5 || m.inputs.sink(x, z)) return NO_SEEP;
+            }
+        return result;
+    }
+
     /** An oxbow lake (user request 04.12): a crescent of still water beside a wide lowland river - a meander loop the
      * river cut through and left (the Mississippi, the Ob, the Amazon floodplains). Beside a wet reach at least OX_WIDTH
      * wide on a flat floodplain (not in a canyon, not in the arctic or the dry lands), for OX_SHARE of the reaches: a ring
@@ -1298,6 +1430,15 @@ public final class HydroReach {
                 // one). The containment rule (HydroField.column) holds a riffle's water with banks up to two blocks over it.
                 double local = (sideArc == arc ? w : p.waterAt(sideArc)) + SIDE_ABOVE;
                 if (side > local) carve = Math.min(carve, local + 0.4 + amphitheatre(p, x, z, arc) * xb);
+                if (half < 3.5 && xb < 7 && side > w + 1 && p.holdAt(at) > w) {
+                    // Scour an apron outwards from the retained bank instead of stopping
+                    // at a vertical dirt face. The final containment pass retains the high edge.
+                    double resistant = noise1(arc / 5.5 + 76);
+                    double rise = .56 + .23 * resistant;
+                    double apron = w + 2.1 + rise * xb;
+                    double k = (1 - HydroClimate.smooth(1.9, 3.5, half)) * (1 - HydroClimate.smooth(3, 7, xb));
+                    carve -= k * Math.max(0, carve - apron);
+                }
                 // Point bars (player report 23.11: creeks ran between two vertical banks everywhere, like a dug ditch).
                 // On the inner side of a bend the bank rises gently from a shelf level with the water - a gravel or
                 // grass bar - while the outer bank stays a cut bank. The bar never drops below the water REF_BACK
@@ -1318,6 +1459,10 @@ public final class HydroReach {
                 double pool = p.poolLevel[pi] - p.poolDepth[pi] * (1 - q * q);
                 if (pool < carve) carve = pool;
                 water = p.poolLevel[pi]; channel = true; inPool = true;
+            } else if (!channel && p.fall()) {
+                // Use the very same irregular rim for the dry talus as for the scoured
+                // bowl. Protect the upstream lip and leave the downstream riffle alone.
+                carve = poolApron(p, x, z, at, d - half, carve);
             }
         } else {
             double bed = p.bedAt(arc);
@@ -1328,6 +1473,36 @@ public final class HydroReach {
             }
         }
         out[0] = carve; out[1] = water; out[2] = channel ? 1 : 0; out[3] = inPool ? 1 : 0;
+    }
+
+    static double poolApron(Profile p, double x, double z, double arc, double edge, double carve) {
+        for (int i = 0; i < p.poolR.length; i++) {
+            double along = arc - p.fallArcs[i];
+            if (along <= -4 || p.waterAt(arc) < p.poolLevel[i]) continue;
+            // The fractional lip and the integer water step can differ by part of a
+            // block. Neither side of that sliver should stand proud of both slopes.
+            // A pool truncated at the lip otherwise cuts one long straight cliff across
+            // both shoulders. Wrap the dry slope around the sides, outside the last
+            // intact block of the incoming bank. Never reach the preceding cascade.
+            if (i > 0 && arc <= p.fallArcs[i - 1] + .5) continue;
+            double flank = HydroClimate.smooth(1.05, 3.25, edge);
+            if (along <= 0 && flank == 0) continue;
+            double dx = x - p.poolX[i], dz = z - p.poolZ[i];
+            double far = 1.25 * POOL_STRETCH * (p.poolR[i] + 5);
+            if (dx * dx + dz * dz > far * far) continue;
+            double rim = (p.poolDistance(i, x, z) - 1) * p.poolR[i];
+            if (rim >= 5) continue;
+            double lip = Math.max(p.waterAt(arc) == p.poolLevel[i] ? HydroClimate.smooth(0, 2, along) : 0,
+                    flank * HydroClimate.smooth(-4, -.25, along));
+            double shoulder = p.poolLevel[i] + 1.25 + .78 * Math.max(0, rim) + .55 * Math.max(0, -along);
+            // Limit the additional upstream cut: two adjacent tributaries can project
+            // the same bank onto opposite sides of a fall. Preserve the main cliff.
+            double excess = Math.max(0, carve - shoulder);
+            double cut = Math.min(3.75, excess);
+            cut += HydroClimate.smooth(0, 3, along) * (excess - cut);
+            carve -= lip * (1 - HydroClimate.smooth(1, 5, rim)) * cut;
+        }
+        return carve;
     }
 
     /** Channel width from which a waterfall digs its plunge pool by the full drop term. */

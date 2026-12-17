@@ -23,6 +23,18 @@ public final class LavaTubes {
      * there, mound the height of the fallen roof heaped on the floor under it (0 elsewhere) - or null where no tube
      * passes. */
     public static double[] span(List<Object> sites, int x, int z) {
+        return span(sites, x, z, 0);
+    }
+
+    /** A quart centre can miss a diagonal tube crossing its footprint. Only biome sampling uses the margin. */
+    public static double[] biomeSpan(List<Object> sites, int x, int z) {
+        double[] band = span(sites, x, z, 2.25);
+        // One block of substrate keeps neighbouring quart levels overlapping on a rising flow.
+        if (band != null) band[0] -= 1;
+        return band;
+    }
+
+    private static double[] span(List<Object> sites, int x, int z, double margin) {
         double[] best = null;
         for (Object o : sites) {
             if (!(o instanceof Landforms.Volcano v) || v.ocean) continue;
@@ -32,7 +44,7 @@ public final class LavaTubes {
                 long id = GradientNoise.mix(v.seed ^ GradientNoise.mix((long) (f.x[0] * 31 + f.z[0] * 131)));
                 // Stratovolcanoes pour mostly blocky andesite: only some of their flows built a tube.
                 if (v.kind == Landforms.Kind.STRATO && GradientNoise.unit(id, 1, 0) > 0.45) continue;
-                double[] s = span(f, id, x, z);
+                double[] s = span(f, id, x, z, margin);
                 if (s != null && (best == null || s[1] > best[1])) best = s;
             }
         }
@@ -41,6 +53,10 @@ public final class LavaTubes {
 
     /** The span of the tube of one flow at (x, z), or null. */
     static double[] span(Landforms.Flow f, long id, double px, double pz) {
+        return span(f, id, px, pz, 0);
+    }
+
+    private static double[] span(Landforms.Flow f, long id, double px, double pz, double margin) {
         double pad = 8;
         if (px < f.minX - pad || px > f.maxX + pad || pz < f.minZ - pad || pz > f.maxZ + pad) return null;
         double bestD = Double.POSITIVE_INFINITY, bestS = 0, bestZ = 0;
@@ -62,6 +78,7 @@ public final class LavaTubes {
                 * smooth(START, START + 0.06, share) * (1 - smooth(END - 0.08, END, share));
         if (r < 1.2) return null;
         double half = 1.3 * r;
+        if (margin > 0) bestD = Math.max(0, bestD - margin);
         if (bestD >= half) return null;
         double centre = bestZ - ROOF - 0.85 * r;
         double h = 0.85 * r * Math.sqrt(1 - (bestD / half) * (bestD / half));

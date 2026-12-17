@@ -1,5 +1,6 @@
 package dev.freshgenerator.ocean;
 
+import dev.freshgenerator.underground.FreshWorld;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.structure.Structure;
 
@@ -21,14 +22,11 @@ public final class MonumentFloor {
     /** Deepest cut into the highest sampled floor: the building's water box clears the footprint above its base, and a
      * base at the median of a sloping floor cut walls of 10-20 blocks into the upper side (code review 29.11 #3). */
     static final int MAX_CUT = 4;
-    private static final net.minecraft.resources.ResourceKey<net.minecraft.world.level.levelgen.NoiseGeneratorSettings> WORLD =
-            net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.NOISE_SETTINGS,
-                    net.minecraft.resources.Identifier.parse("freshgenerator:highlands_v2"));
 
     /** Vertical offset (zero or negative) that puts the building of the start chunk on its floor. */
     public static int offset(Structure.GenerationContext context) {
         if (!(context.chunkGenerator() instanceof NoiseBasedChunkGenerator noise)
-                || !noise.generatorSettings().is(WORLD))
+                || !FreshWorld.is(noise))
             return 0;
         // The sea floor of the drainage model's ground (cached corners): nine full noise columns per start held a worker
         // for 60 ms and built the drainage tiles round it while the other workers waited on its structure start.

@@ -45,8 +45,19 @@ public final class TreeFireHandler {
             BlockPos below = cur.below();
             if (!level.hasChunkAt(below)) return false;
             BlockState bs = level.getBlockState(below);
-            if (bs.getBlock() instanceof DynamicRootySoilBlock) return false; // living dark oak, not a charred snag
-            if (bs.getBlock() instanceof DynamicBranchBlock nb && nb.family() == WoodFamily.DARK_OAK && !nb.stripped()) {
+            if (bs.getBlock() instanceof DynamicRootySoilBlock) {
+                // Lightning and fire-vitality snags retain their rootstock with Stage.SNAG + FIRE_LIGHTNING.
+                if (level instanceof ServerLevel server) {
+                    var vit = TreeVitality.get(server, below);
+                    if (vit.stage() == dev.freshgenerator.core.tree.TreeVitalityModel.Stage.SNAG
+                            && (vit.causeMask() & dev.freshgenerator.core.tree.TreeVitalityModel.FIRE_LIGHTNING) != 0) {
+                        return true;
+                    }
+                }
+                return false; // living dark oak, not a charred snag
+            }
+            if (bs.getBlock() instanceof DynamicBranchBlock nb && !nb.stripped()
+                    && (nb.family() == WoodFamily.DARK_OAK || (level instanceof ServerLevel srv && CharredWood.hasOverride(srv, cur)))) {
                 cur = below;
                 continue;
             }
@@ -132,33 +143,29 @@ public final class TreeFireHandler {
             }
         }
 
-        // Release bee nests safely before removing the burning crown (player == null: bees flee, nest burns).
-        Map<BlockPos, Integer> removedFoliage = new HashMap<>(ownLeaves.size() * 2);
-        for (BlockPos lp : ownLeaves) removedFoliage.put(lp, 0);
-        TreeCrownDecor.releaseNests(level, ownWood, removedFoliage, null);
-
         Set<BlockPos> keptSnag = new HashSet<>();
         for (int i = 0; i < snagHeight; i++) keptSnag.add(spine.get(i));
         if (stubPos != null) keptSnag.add(stubPos);
 
-        // Remove upper wood and surface roots not kept in the charred snag.
-        for (BlockPos wp : ownWood) {
-            if (!keptSnag.contains(wp) && level.hasChunkAt(wp)) {
-                level.removeBlock(wp, false);
-            }
-        }
-        // Trigger clean rapid decay / removal of orphaned crown leaves so no canopy floats over the snag.
-        for (BlockPos lp : ownLeaves) {
-            if (!level.hasChunkAt(lp)) continue;
-            BlockState ls = level.getBlockState(lp);
-            if (!ls.hasProperty(LeavesBlock.PERSISTENT) || ls.getValue(LeavesBlock.PERSISTENT)) continue;
-            level.removeBlock(lp, false);
-        }
+        // Remove upper wood, surface roots, orphaned crown leaves and hanging attachments cleanly via shared cut path.
+        Set<BlockPos> cutWood = new LinkedHashSet<>(ownWood);
+        cutWood.removeAll(keptSnag);
+        TreeVitalityRuntime.remove(level, cutWood, ownLeaves);
 
-        // Scorch rooty soil and 1-2 adjacent grass tiles into coarse dirt.
-        level.setBlock(soil, Blocks.COARSE_DIRT.defaultBlockState(), Block.UPDATE_ALL);
+        // Retain rootstock on scorched coarse dirt with Stage.SNAG so fire snags unify with lightning snags
+        // (fire-resistant while standing, still owned for storm blowdown into decaying deadwood).
+        BlockState stock = level.getBlockState(soil);
+        if (stock.getBlock() instanceof DynamicRootySoilBlock) {
+            BlockState scorchedRoot = stock.setValue(DynamicRootySoilBlock.SUBSTRATE, DynamicRootySoilBlock.Substrate.COARSE_DIRT)
+                    .setValue(DynamicRootySoilBlock.STAGE, 15);
+            level.setBlock(soil, scorchedRoot, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE);
+            int evalDay = (int) (level.getGameTime() / 1200L) & 255;
+            TreeVitality.put(level, soil, new dev.freshgenerator.core.tree.TreeVitalityModel.State(
+                    0, 0, 0, 15, dev.freshgenerator.core.tree.TreeVitalityModel.Stage.SNAG,
+                    dev.freshgenerator.core.tree.TreeVitalityModel.FIRE_LIGHTNING, evalDay));
+            CrownMemory.save(level, soil, CrownMemory.EMPTY);
+        }
         PlantedCohorts.remove(level, soil);
-        TreeVitality.remove(level, soil);
         for (Direction d : Direction.Plane.HORIZONTAL) {
             BlockPos adj = soil.relative(d);
             if (level.hasChunkAt(adj) && level.getBlockState(adj).is(Blocks.GRASS_BLOCK) && random.nextFloat() < 0.45f) {
@@ -166,12 +173,11 @@ public final class TreeFireHandler {
             }
         }
 
-        // Write the fire-resistant charred DARK_OAK snag atomically with KNOWN_SHAPE so foot and stem
-        // share WoodFamily.DARK_OAK before any neighbor shape check occurs.
+        // Write the fire-resistant charred DARK_OAK snag atomically with KNOWN_SHAPE, preserving original timber.
         int snagFlags = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE;
         int footR = Math.clamp(baseRadius, 4, 6);
         int footMask = (1 << Direction.DOWN.ordinal()) | (1 << Direction.UP.ordinal());
-        CharredWood.scorch(level, foot, TreeBlocks.root(WoodFamily.DARK_OAK).nodeState(footR, false, footMask), snagFlags);
+        CharredWood.scorch(level, foot, TreeBlocks.branch(WoodFamily.DARK_OAK, false).nodeState(footR, false, footMask), snagFlags);
         for (int i = 1; i < snagHeight; i++) {
             BlockPos p = spine.get(i);
             int rNode = Math.max(2, footR - i);
@@ -249,7 +255,10 @@ public final class TreeFireHandler {
             BlockPos below = p.below();
             if (level.hasChunkAt(below)) {
                 BlockState bs = level.getBlockState(below);
-                if (bs.getBlock() instanceof DynamicRootySoilBlock || isScorchedBase(bs) && b.family() == WoodFamily.DARK_OAK) {
+                if (bs.getBlock() instanceof DynamicRootySoilBlock
+                        || (s.getValue(DynamicBranchBlock.connection(Direction.DOWN))
+                            && isScorchedBase(bs) && b.family() == WoodFamily.DARK_OAK
+                            && (CharredWood.hasOverride(level, p) || isCharredSnag(level, p)))) {
                     anchored = true;
                     break;
                 }
@@ -274,11 +283,21 @@ public final class TreeFireHandler {
             if (anchored) break;
         }
         if (anchored || visited.size() >= PRUNE_BUDGET) return;
+        var foliage = TreeFeller.afterPruning(level, visited, Set.of());
         for (BlockPos p : visited) {
             if (level.hasChunkAt(p) && level.getBlockState(p).getBlock() instanceof DynamicBranchBlock) {
                 if (level.removeBlock(p, false)) removed.add(p);
             }
         }
+        foliage.forEach((lp, dist) -> {
+            if ((dist == 0 || dist == 7) && level.hasChunkAt(lp)) {
+                var ls = level.getBlockState(lp);
+                if (ls.getBlock() instanceof LeavesBlock && !ls.getValue(LeavesBlock.PERSISTENT)) {
+                    level.scheduleTick(lp, ls.getBlock(), 1);
+                }
+            }
+        });
+        TreeFeller.clearCache();
     }
 
     private static BlockPos findLivingSoil(ServerLevel level, BlockPos pos, WoodFamily family) {

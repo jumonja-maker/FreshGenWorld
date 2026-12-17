@@ -38,7 +38,6 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
     }
     private static final int R=TreeVoxelGraph.REACH, WIDTH=2*R+1;
     private static final Direction[] FACES=Direction.values();
-    private static final int FLAGS=Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SUPPRESS_DROPS;
     private static final BlockState BARRIER=Blocks.BEDROCK.defaultBlockState();
     private final WorldGenLevel level;
     private final BlockPos base;
@@ -57,6 +56,8 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
     private final LongOpenHashSet previous=new LongOpenHashSet();
     private final LinkedHashMap<BlockPos,BlockState> writes=new LinkedHashMap<>();
     private final Long2ObjectOpenHashMap<BlockState> woody=new Long2ObjectOpenHashMap<>();
+    private final BlockPos.MutableBlockPos probe=new BlockPos.MutableBlockPos();
+    private final BlockPos.MutableBlockPos neighborProbe=new BlockPos.MutableBlockPos();
 
     LocalTreeBuffer(WorldGenLevel level,BlockPos base,TreeSpecies species,TreeSiteForces site,Protection protection,
                     boolean giant,Set<BlockPos> ownWood,Set<BlockPos> ownLeaves) {
@@ -67,15 +68,16 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
         sunlight.defaultReturnValue((byte)-1); foreign.defaultReturnValue((byte)-1);
     }
     private boolean inside(int dx,int dz) { return Math.abs(dx)<=R && Math.abs(dz)<=R; }
-    private boolean chunkAvailable(BlockPos p) {
-        int dx=(p.getX()>>4)-(base.getX()>>4), dz=(p.getZ()>>4)-(base.getZ()>>4);
+    private boolean chunkAvailable(int wx,int wz) {
+        int dx=(wx>>4)-(base.getX()>>4), dz=(wz>>4)-(base.getZ()>>4);
         if(dx < -1 || dx > 1 || dz < -1 || dz > 1)return false;
         int index=(dz+1)*3+dx+1;
-        if(chunkAvailability[index]==0)chunkAvailability[index]=(byte)(DynamicTreeWorldgen.canReadTerrain(level,p)?1:-1);
+        if(chunkAvailability[index]==0)chunkAvailability[index]=(byte)(DynamicTreeWorldgen.canReadTerrain(level,wx>>4,wz>>4)?1:-1);
         return chunkAvailability[index]>0;
     }
+    private boolean chunkAvailable(BlockPos p) { return chunkAvailable(p.getX(),p.getZ()); }
     private boolean readable(BlockPos p) {
-        return inside(p.getX()-base.getX(),p.getZ()-base.getZ()) && level.isInsideBuildHeight(p) && chunkAvailable(p);
+        return inside(p.getX()-base.getX(),p.getZ()-base.getZ()) && level.isInsideBuildHeight(p) && chunkAvailable(p.getX(),p.getZ());
     }
     private BlockState state(BlockPos p) {
         long k=p.asLong(); BlockState found=observed.get(k);
@@ -89,18 +91,41 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
         if(!inside(x,z))return TreeVoxelGraph.MAX_Y;
         int col=column(x,z);
         if(ground[col]!=Integer.MIN_VALUE)return ground[col];
-        BlockPos at=base.offset(x,0,z);
-        if(!chunkAvailable(at))return ground[col]=TreeVoxelGraph.MAX_Y;
+        int ax=base.getX()+x, az=base.getZ()+z;
+        if(!chunkAvailable(ax,az))return ground[col]=TreeVoxelGraph.MAX_Y;
         var ht=live ? Heightmap.Types.WORLD_SURFACE : Heightmap.Types.WORLD_SURFACE_WG;
-        int high=level.getHeight(ht,at.getX(),at.getZ())-1;
+        int high=level.getHeight(ht,ax,az)-1;
         surface[col]=high-base.getY();
         int bottom=Math.max(level.getMinY(),base.getY()+TreeVoxelGraph.MIN_Y-2);
+        // Underground caves and deep overhangs: only treat solid rock as a ceiling when there is
+        // an open air/foliage pocket at or just above base.y beneath it (never clip solid uphill slopes).
+        int scanTop=high;
+        if(high>base.getY()+4) {
+            int airY=Integer.MIN_VALUE;
+            int searchTop=Math.min(high-1,base.getY()+8);
+            for(int y=base.getY();y<=searchTop;y++) {
+                BlockState cs=state(probe.set(ax,y,az));
+                if(cs.isAir() || leaf(cs) || wood(cs) || cs.is(Blocks.CREAKING_HEART)
+                        || cs.canBeReplaced() || plantMaterial(cs)) {
+                    airY=y;
+                    break;
+                }
+            }
+            if(airY!=Integer.MIN_VALUE) {
+                for(int y=airY+1;y<=high;y++) {
+                    BlockState cs=state(probe.set(ax,y,az));
+                    if(cs.isAir() || leaf(cs) || wood(cs) || cs.is(Blocks.CREAKING_HEART)
+                            || cs.canBeReplaced() || plantMaterial(cs)) continue;
+                    scanTop=y-1;
+                    break;
+                }
+            }
+        }
         // Tree crowns and trunks, including this tree, do not become a new floor when replayed.
         // Heightmaps can also report a building. A solid roof remains a physical obstruction.
-        int stop=Math.max(bottom,high-80);
-        for(int y=high;y>=stop;y--) {
-            BlockPos p=new BlockPos(at.getX(),y,at.getZ());
-            BlockState s=state(p);
+        int stop=Math.max(bottom,scanTop-80);
+        for(int y=scanTop;y>=stop;y--) {
+            BlockState s=state(probe.set(ax,y,az));
             if(s.isAir() || leaf(s) || wood(s) || s.is(Blocks.CREAKING_HEART))continue;
             if(s.is(Blocks.WATER)) { if(water[col]==Integer.MIN_VALUE)water[col]=y-base.getY(); continue; }
             if(s.canBeReplaced() || s.is(BlockTags.SAPLINGS) || s.is(Blocks.AZALEA) || s.is(Blocks.FLOWERING_AZALEA))continue;
@@ -133,40 +158,44 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
         return s.getBlock() instanceof DynamicBranchBlock b && b.family()==family && !ownWood.contains(p);
     }
     @Override public int foreignBranchDistance(int x,int y,int z) {
-        BlockPos p=base.offset(x,y,z); long k=p.asLong(); int cached=foreign.get(k);
+        int wx=base.getX()+x, wy=base.getY()+y, wz=base.getZ()+z;
+        long k=BlockPos.asLong(wx,wy,wz); int cached=foreign.get(k);
         if(cached>=0)return cached;
         int d=2;
-        if(foreignWood(p))d=0;
+        if(foreignWood(probe.set(wx,wy,wz)))d=0;
         else for(Direction f:FACES) {
-            BlockPos n=p.relative(f);
+            int nx=wx+f.getStepX(), ny=wy+f.getStepY(), nz=wz+f.getStepZ();
             // Do not start an uncheckable new branch on a lateral boundary.
-            if(!inside(n.getX()-base.getX(),n.getZ()-base.getZ()) || foreignWood(n)) { d=1; break; }
+            if(!inside(nx-base.getX(),nz-base.getZ()) || foreignWood(neighborProbe.set(nx,ny,nz))) { d=1; break; }
         }
         foreign.put(k,(byte)d);
         return d;
     }
     @Override public int light(int x,int y,int z) {
         if(!inside(x,z))return 0;
-        BlockPos p=base.offset(x,y,z); long k=p.asLong(); int cached=sunlight.get(k);
+        int wx=base.getX()+x, wy=base.getY()+y, wz=base.getZ()+z;
+        long k=BlockPos.asLong(wx,wy,wz); int cached=sunlight.get(k);
         if(cached>=0)return cached;
-        if(!readable(p))return 0;
+        if(!readable(probe.set(wx,wy,wz)))return 0;
         int value;
-        if(live && ownWood.isEmpty())value=level.getBrightness(LightLayer.SKY,p);
+        if(live && ownWood.isEmpty())value=level.getBrightness(LightLayer.SKY,probe);
         else {
             groundY(x,z); int sky=surface[column(x,z)]; value=15;
             // Worldgen does not have completed lighting. During live replay the existing tree
             // must not shade its own earlier history. Keep real shadows cast by other trees and
             // buildings. The external sky exposure is identical on a bare platform at every age.
-            int top=Math.min(y+64,sky); boolean self=ownWood.contains(p)||ownLeaves.contains(p);
+            int top=Math.min(y+64,sky);
+            probe.set(wx,wy,wz);
+            boolean self=ownWood.contains(probe)||ownLeaves.contains(probe);
             for(int h=y+1; h<=top && value>0;h++) {
-                BlockPos q=base.offset(x,h,z);
-                if(ownWood.contains(q)||ownLeaves.contains(q)) {self=true;continue;}
-                BlockState s=state(q);
+                probe.set(wx,base.getY()+h,wz);
+                if(ownWood.contains(probe)||ownLeaves.contains(probe)) {self=true;continue;}
+                BlockState s=state(probe);
                 if(leaf(s))value-=2;
                 else if(!s.isAir() && !s.canBeReplaced() && !s.is(Blocks.WATER))value-=7;
             }
             if(live) {
-                int measured=level.getBrightness(LightLayer.SKY,p);
+                int measured=level.getBrightness(LightLayer.SKY,probe.set(wx,wy,wz));
                 if(!self && value<15 || sky>top)value=measured;
                 else value=Math.max(measured,value);
             }
@@ -295,7 +324,7 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
         if(!existing && (!protection.allows(soil) || DynamicRootySoilBlock.Substrate.from(before)==null))return false;
         BlockState soilState=existing ? before.setValue(DynamicRootySoilBlock.STAGE,stage)
                 : DynamicRootySoilBlock.stateFor(before,species,stage);
-        write(soil,soilState);
+        if(!existing)write(soil,soilState);
         boolean[] present=new boolean[g.size()];
         BlockPos[] positions=new BlockPos[g.size()];
         for(int i=0;i<g.size();i++) {
@@ -335,6 +364,8 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
         if(!mature && existing && site.competition()>.68) pruneShadedTips();
         for(var e:woody.long2ObjectEntrySet())write(BlockPos.of(e.getLongKey()),e.getValue());
         stageLeaves(g,mature);
+        // A rejected limb must never cause a STAGE decrement on a surviving tree.
+        if(existing)write(soil,soilState);
         return true;
     }
 
@@ -388,17 +419,18 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
         }
         LongArrayFIFOQueue q=new LongArrayFIFOQueue();
         for(var entry:candidates.long2ByteEntrySet()) {
-            long key=entry.getLongKey(); BlockPos p=BlockPos.of(key);
-            for(Direction d:FACES) if(supportsLeaf(planned(p.relative(d)))) {
+            long key=entry.getLongKey();
+            int px=BlockPos.getX(key), py=BlockPos.getY(key), pz=BlockPos.getZ(key);
+            for(Direction d:FACES) if(supportsLeaf(planned(probe.set(px+d.getStepX(),py+d.getStepY(),pz+d.getStepZ())))) {
                 entry.setValue((byte)1); q.enqueue(key); break;
             }
         }
         while(!q.isEmpty()) {
             long k=q.dequeueLong(); int next=candidates.get(k)+1;
             if(next>4)continue;
-            BlockPos p=BlockPos.of(k);
+            int px=BlockPos.getX(k), py=BlockPos.getY(k), pz=BlockPos.getZ(k);
             for(Direction face:FACES) {
-                long neighbor=p.relative(face).asLong();
+                long neighbor=BlockPos.asLong(px+face.getStepX(),py+face.getStepY(),pz+face.getStepZ());
                 if(candidates.get(neighbor)==0) { candidates.put(neighbor,(byte)next); q.enqueue(neighbor); }
             }
         }
@@ -427,20 +459,8 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
             if(!readable(p) || !protection.allows(p) || !level.ensureCanWrite(p)
                     || level.getBlockState(p)!=state(p))return false;
         }
-        int done=0;
-        for(var e:writes.entrySet()) {
-            BlockPos p=e.getKey(); BlockState desired=e.getValue();
-            int writeFlags=(live && desired.isAir()) ? (Block.UPDATE_ALL | Block.UPDATE_SUPPRESS_DROPS) : FLAGS;
-            if(level.getBlockState(p)!=state(p) || !level.setBlock(p,desired,writeFlags)) {
-                for(var completed:writes.entrySet()) {
-                    if(done--<=0)break;
-                    BlockPos back=completed.getKey();
-                    if(level.getBlockState(back)==completed.getValue())level.setBlock(back,state(back),FLAGS);
-                }
-                return false;
-            }
-            done++;
-        }
+        if(!TreeWrites.commit(level, writes, this::state,
+                level instanceof ServerLevel server ? new CharredWood.Origins(server) : null, null))return false;
         if (level instanceof net.minecraft.server.level.WorldGenRegion region)
             dev.freshgenerator.climate.SnowCover.lateCrown(region, writes);
         return true;

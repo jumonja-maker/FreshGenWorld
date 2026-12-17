@@ -15,6 +15,27 @@ import static org.junit.jupiter.api.Assertions.*;
 /** The query-tile trim of HydroField while other threads stamp the tiles they read (code review 29.11 #1: sorting by
  * the live stamps broke the sort contract - TimSort may throw and fail the chunk on a long pre-generation). */
 class HydroFieldTrimTest {
+    @Test void stopDropsBuffersOnSurvivingWorkersWithoutChangingResults() throws Exception {
+        var ocean=new HydroModelTest.Field((x,z)->32.0,(x,z)->-0.5,0,0,0);
+        var field=new HydroField(new HydroModel(ocean,42));
+        var threads=HydroField.class.getDeclaredField("LOCAL");
+        threads.setAccessible(true);
+        var local=(ThreadLocal<?>)threads.get(null);
+        try(var pool=Executors.newSingleThreadExecutor()){
+            double before=pool.submit(()->field.terrainAt(173,-12)).get();
+            Object slot=pool.submit(local::get).get();
+            var value=slot.getClass().getDeclaredField("value");
+            value.setAccessible(true);
+            Object old=value.get(slot);
+            assertNotNull(old);
+            HydroField.clearOnStop();
+            assertNull(value.get(slot));
+            assertEquals(before,pool.submit(()->field.terrainAt(173,-12)).get().doubleValue());
+            assertNotNull(value.get(slot));
+            assertNotSame(old,value.get(slot));
+        }
+    }
+
     private static HydroField.Tile tile() {
         return new HydroField.Tile(new HydroReach[0], new HydroModel.Group[0], new HydroModel.Group[0], new HydroOutlet[0], new HydroMouth[0], null);
     }

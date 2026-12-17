@@ -1,6 +1,7 @@
 package dev.freshgenerator.tree;
 
 import dev.freshgenerator.core.GradientNoise;
+import dev.freshgenerator.core.tree.AzaleaNocturnalCycle;
 import dev.freshgenerator.core.tree.TreeGrowthSolver;
 import dev.freshgenerator.core.tree.TreeSiteForces;
 import dev.freshgenerator.core.tree.TreeSpecies;
@@ -49,14 +50,22 @@ public final class LiveTreeGrowthRuntime {
         return s;
     }
     public static boolean plant(ServerLevel level,BlockPos origin,TreeSpecies species,boolean giant) {
-        if(level.dimension()!=Level.OVERWORLD || !FreshWorld.is(level.getChunkSource().getGenerator()) || !level.hasChunkAt(origin))return false;
+        return plant(level,origin,species,giant,false);
+    }
+    public static boolean plant(ServerLevel level,BlockPos origin,TreeSpecies species,boolean giant,boolean bonemeal) {
+        if(!dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level,level.getChunkSource().getGenerator())
+                || !level.hasChunkAt(origin))return false;
         if(!level.isInsideBuildHeight(origin) || !level.getWorldBorder().isWithinBounds(origin))return false;
         BlockPos soil=origin.below();
         if(DynamicRootySoilBlock.Substrate.from(level.getBlockState(soil))==null)return false;
+        // A stale bonemeal or sapling callback can arrive immediately after a soil swap.
+        // SAND_SOIL is shared with other families. Keep native cherry support rules.
+        if(species==TreeSpecies.CHERRY && !net.minecraft.world.level.block.Blocks.CHERRY_SAPLING
+                .defaultBlockState().canSurvive(level,origin))return false;
         TreeSiteForces site=TreeSiteSampler.sample(level,origin,species,giant);
         if(site==null)return false;
         var buffer=new LocalTreeBuffer(level,origin,species,site,level.getWorldBorder()::isWithinBounds,giant,Set.of(),Set.of());
-        if(buffer.light(0,0,0)<species.minBranchLight())return false;
+        if(!bonemeal && buffer.light(0,0,0)<species.minBranchLight())return false;
         var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);
         TreeVoxelGraph g=solver.growToStage(1);
         if(!buffer.stage(g,1,false) || !buffer.flush())return false;
@@ -77,7 +86,9 @@ public final class LiveTreeGrowthRuntime {
     }
 
     public static boolean pulse(ServerLevel level,BlockPos soil,boolean bonemeal) {
-        if(level.dimension()!=Level.OVERWORLD || !FreshWorld.is(level.getChunkSource().getGenerator()) || !level.hasChunkAt(soil))return false;
+        if(!dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level,level.getChunkSource().getGenerator())
+                || !level.hasChunkAt(soil))return false;
+        if(!bonemeal && !dev.freshgenerator.underground.FreshWorldSettings.of(level).treeLiveGrowthEnabled())return false;
         BlockState stock=level.getBlockState(soil);
         if(!(stock.getBlock() instanceof DynamicRootySoilBlock) || TreeVitality.get(level,soil).stage()==Stage.SNAG)return false;
         int age=stock.getValue(DynamicRootySoilBlock.STAGE);
@@ -85,6 +96,10 @@ public final class LiveTreeGrowthRuntime {
         if(age==15)return false;
         BlockPos origin=soil.above(); TreeSpecies species=DynamicRootySoilBlock.species(stock);
         if(!bonemeal) {
+            if(species==TreeSpecies.AZALEA
+                    && !AzaleaNocturnalCycle.isNocturnalGrowthWindow(level.getOverworldClockTime(),level.dimensionType().hasFixedTime())) {
+                return false;
+            }
             double roll=level.getRandom().nextDouble();
             if(roll>=growthChance(species,1))return false;
             if(roll>=growthChance(species,0)) {
@@ -111,7 +126,7 @@ public final class LiveTreeGrowthRuntime {
         }
         TreeSiteForces site=TreeSiteSampler.sample(level,origin,species,giant,own,leaves);
         if(site==null)return false;
-        var buffer=new LocalTreeBuffer(level,origin,species,site,level.getWorldBorder()::isWithinBounds,giant,own,leaves);
+        var buffer=new LocalTreeBuffer(level,origin,species,site,p -> own.contains(p) || leaves.contains(p) || allowsDecoration(level,p),giant,own,leaves);
         var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);
         if(age>0)buffer.remember(solver.growToStage(age));
         int next=age+1;
@@ -145,13 +160,16 @@ public final class LiveTreeGrowthRuntime {
             if(level.hasChunkAt(wp) && level.getBlockState(wp).getBlock() instanceof DynamicBranchBlock)level.removeBlock(wp,false);
         }
         level.setBlock(soil,DynamicRootySoilBlock.restore(stock),Block.UPDATE_ALL);
+        CrownMemory.save(level,soil,CrownMemory.EMPTY);
         PlantedCohorts.remove(level,soil);
         TreeVitality.remove(level,soil);
+        TreeDynamicsScheduler.forget(level,soil);
     }
 
     /** Rare gap recruitment is independent of the player's unrestricted sapling placement. */
     public static boolean trySelfSeed(ServerLevel level,BlockPos soil,TreeSpecies species,RandomSource random) {
-        if(level.dimension()!=Level.OVERWORLD || !FreshWorld.is(level.getChunkSource().getGenerator())
+        if(!dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level,level.getChunkSource().getGenerator())
+                || !dev.freshgenerator.underground.FreshWorldSettings.of(level).treeSelfSeedingEnabled()
                 || !level.hasChunkAt(soil) || TreeVitality.get(level,soil).stage()!=Stage.HEALTHY)return false;
         var stock=level.getBlockState(soil);
         if(!(stock.getBlock() instanceof DynamicRootySoilBlock) || DynamicRootySoilBlock.species(stock)!=species
@@ -161,6 +179,12 @@ public final class LiveTreeGrowthRuntime {
                 || trunk.family()!=WoodFamily.of(species))return false;
         var crown=CrownMemory.get(level,soil);
         if(crown.visits()>0 && crown.reserve()<30)return false;
+        if(species==TreeSpecies.AZALEA) {
+            if(!AzaleaNocturnalCycle.isNocturnalGrowthWindow(level.getOverworldClockTime(),level.dimensionType().hasFixedTime())
+                    || !level.canSeeSky(soil.above()) || random.nextInt(4)!=0) {
+                return false;
+            }
+        }
         return TreeRecruitment.disperse(level,soil,species,random);
     }
 
@@ -183,8 +207,9 @@ public final class LiveTreeGrowthRuntime {
      * and understory bushes) so later random ticks preserve their full crown without replaying as normal saplings. */
     public static TreeVoxelGraph place(WorldGenLevel level,BlockPos origin,TreeSpecies species,TreeSiteForces site,
                                        int targetPulses,LocalTreeBuffer.Protection protection,boolean lockMature) {
-        if(targetPulses<1 || targetPulses>TreeGrowthSolver.MAX_AGE || level.getLevel().dimension()!=Level.OVERWORLD
-                || !FreshWorld.is(level.getLevel().getChunkSource().getGenerator()) || !level.hasChunkAt(origin) || !level.ensureCanWrite(origin)
+        if(targetPulses<1 || targetPulses>TreeGrowthSolver.MAX_AGE
+                || !dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level,level.getLevel().getChunkSource().getGenerator())
+                || !level.hasChunkAt(origin) || !level.ensureCanWrite(origin)
                 || DynamicRootySoilBlock.Substrate.from(level.getBlockState(origin.below()))==null)return null;
         var buffer=new LocalTreeBuffer(level,origin,species,site,protection,false,Set.of(),Set.of());
         var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);

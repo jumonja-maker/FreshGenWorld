@@ -22,6 +22,12 @@ public record CrownMemory(long lastTick, int initialHeight, int visits, int shoo
     public static void initialize() { Data.HISTORIES.identifier(); }
 
     public static void removed(net.minecraft.world.level.chunk.LevelChunk chunk,BlockPos pos) {
+        if (chunk.getLevel() instanceof ServerLevel level)
+            TreeWrites.afterRemoval(level,pos,p -> clearRemoved(chunk,p));
+        else clearRemoved(chunk,pos);
+    }
+
+    private static void clearRemoved(net.minecraft.world.level.chunk.LevelChunk chunk,BlockPos pos) {
         var target=(AttachmentTarget)(Object)chunk;
         if(target.hasAttached(Data.HISTORIES))write(target,pos,EMPTY);
         // Use the chunk being edited, including before getChunkNow can see it.

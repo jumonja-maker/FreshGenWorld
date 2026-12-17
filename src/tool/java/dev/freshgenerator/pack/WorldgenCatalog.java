@@ -7,6 +7,7 @@ import java.util.*;
 public final class WorldgenCatalog {
  public static final String WORLD_ID="freshgenerator:world",CURRENT_SETTINGS="freshgenerator:highlands_v2";
  public static final String NORMAL_TAG="data/minecraft/tags/worldgen/world_preset/normal.json";
+ public static final String TERRABLENDER_OVERWORLD_TAG="data/terrablender/tags/dimension_type/overworld_regions.json";
  private WorldgenCatalog() { }
  public static Map<String,JsonElement> compile(VanillaAssets vanilla)throws IOException {
   Map<String,JsonElement> out=new TreeMap<>(compileTerrain(vanilla));

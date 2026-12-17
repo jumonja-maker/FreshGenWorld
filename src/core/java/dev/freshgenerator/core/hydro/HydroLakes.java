@@ -192,20 +192,21 @@ final class HydroLakes {
             if (r == null) continue;
             stamp(r, excluded, null, x0, z0, w, h);
         }
-        Search s = new Search(m, x0, z0, w, h);
-        int bottom = (int) Math.floor(m.h(g.deepest));
-        Mask first = highest(s, g.interior, target, bottom, excluded);
-        if (first != FAILED) return shaped(m, g, first, s);
-        // The channels can cover every low interior seed (inflows end on the interior nodes). The basin was proven
-        // watertight without channels (preCheck), so its water stands: fill without the channel exclusion, from the
-        // target down, and finally at the proven level itself. A decided lake never ends up without water.
-        Mask open = highest(s, g.interior, target, bottom, null);
-        if (open != FAILED) return open;
-        if (g.preLevel != HydroModel.NO_WATER && g.preLevel > target) {
-            Mask mask = fill(s, g.interior, g.preLevel, null);
-            if (mask != FAILED) return mask;
+        try (Search s = new Search(m, x0, z0, w, h)) {
+            int bottom = (int) Math.floor(m.h(g.deepest));
+            Mask first = highest(s, g.interior, target, bottom, excluded);
+            if (first != FAILED) return shaped(m, g, first, s);
+            // The channels can cover every low interior seed (inflows end on the interior nodes). The basin was proven
+            // watertight without channels (preCheck), so its water stands: fill without the channel exclusion, from the
+            // target down, and finally at the proven level itself. A decided lake never ends up without water.
+            Mask open = highest(s, g.interior, target, bottom, null);
+            if (open != FAILED) return open;
+            if (g.preLevel != HydroModel.NO_WATER && g.preLevel > target) {
+                Mask mask = fill(s, g.interior, g.preLevel, null);
+                if (mask != FAILED) return mask;
+            }
+            return null;
         }
-        return null;
     }
     static final Mask FAILED = new Mask(0, 0, 0, 0, 0, new long[0], 0);
 
@@ -216,8 +217,10 @@ final class HydroLakes {
         for (long k : g.flood.region) { minX = Math.min(minX, m.x(k)); maxX = Math.max(maxX, m.x(k)); minZ = Math.min(minZ, m.z(k)); maxZ = Math.max(maxZ, m.z(k)); }
         int x0 = minX - MARGIN, z0 = minZ - MARGIN, w = maxX - minX + 2 * MARGIN + 1, h = maxZ - minZ + 2 * MARGIN + 1;
         if ((long) w * h > BOX_MAX) return null;
-        Mask mask = highest(new Search(m, x0, z0, w, h), g.interior, target, (int) Math.floor(m.h(g.deepest)), null);
-        return mask == FAILED ? null : mask;
+        try (Search s = new Search(m, x0, z0, w, h)) {
+            Mask mask = highest(s, g.interior, target, (int) Math.floor(m.h(g.deepest)), null);
+            return mask == FAILED ? null : mask;
+        }
     }
 
     /** Block-scale containment of a hollow before any channel exists: the fill at the highest level (from the
@@ -228,15 +231,44 @@ final class HydroLakes {
         int x0 = minX - MARGIN, z0 = minZ - MARGIN, w = maxX - minX + 2 * MARGIN + 1, h = maxZ - minZ + 2 * MARGIN + 1;
         if ((long) w * h > BOX_MAX || interior.length == 0) return null;
         int bottom = (int) Math.floor(m.h(deepest));
-        Mask mask = highest(new Search(m, x0, z0, w, h), interior, target, bottom, null);
-        return mask != FAILED ? mask : null;
+        try (Search s = new Search(m, x0, z0, w, h)) {
+            Mask mask = highest(s, interior, target, bottom, null);
+            return mask != FAILED ? mask : null;
+        }
+    }
+
+    /** Per-worker pooled BFS scratch buffers (eliminates multi-GB temporary array churn across preCheck/fill calls). */
+    private static final int MAX_POOLED_WORDS = 65_536;
+    private static final int MAX_POOLED_INTS = 262_144;
+    private static final java.util.Set<FillScratch> SCRATCHES = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+    private static final ThreadLocal<FillScratch> SCRATCH = ThreadLocal.withInitial(() -> {
+        FillScratch sc = new FillScratch();
+        synchronized (SCRATCHES) { SCRATCHES.add(sc); }
+        return sc;
+    });
+
+    static void clearOnStop() {
+        synchronized (SCRATCHES) {
+            for (FillScratch sc : SCRATCHES) sc.clear();
+        }
+    }
+
+    private static final class FillScratch {
+        boolean inUse;
+        long[] bits, seen, cellPrefetched, coarseSeen;
+        int[] qa, qb, want, wantU, wantV, coarseHeap, coarsePri, coarseVisited, bNext, bA, bB;
+
+        void clear() {
+            bits = seen = cellPrefetched = coarseSeen = null;
+            qa = qb = want = wantU = wantV = coarseHeap = coarsePri = coarseVisited = bNext = bA = bB = null;
+        }
     }
 
     /** One lake search over a box: the terrain of the box (a window over the grid corners, read once for all the fills
      * of the search) and the open-sea flags of the lattice nodes in it, memoized - the values every fill read through
      * the model's caches column by column (bench 29.11, a fresh lake district: the fills, their corner reads and their
      * model tile lookups were a third of the samples). Same values, same fills. One thread. */
-    static final class Search {
+    static final class Search implements AutoCloseable {
         final HydroModel m;
         final int x0, z0, w, h;
         final BaseTerrain.Window terrain;
@@ -244,11 +276,14 @@ final class HydroLakes {
         private final byte[] ocean;
         /** The shore cut the fill sees (HydroShore), or null for the natural ground. */
         final HydroShore shore;
+        /** Borrowed per-worker scratch (null when nested/unpooled). */
+        private FillScratch borrowed;
         /** Reusable BFS buffers across fills of this Search (cleared in O(visited) on exit; zero allocation on failed fills). */
         long[] bits, seen;
         int[] qa, qb, want, wantU, wantV;
         /** 4x4 grid cells whose corners have already been claimed/checked by prefetchWave across fills of this Search. */
         long[] cellPrefetched;
+        int cellPrefetchedWords;
         /** Reusable scratch for coarse 4x4 escape proof. */
         long[] coarseSeen;
         int[] coarseHeap, coarsePri, coarseVisited;
@@ -261,6 +296,7 @@ final class HydroLakes {
             nw = ((x0 + w - 1) >> 5) + 1 - ni0;
             ocean = new byte[nw * (((z0 + h - 1) >> 5) + 1 - nj0)];
             shore = null;
+            borrowScratch();
         }
         /** The same box and terrain window over the ground cut by a shore. */
         Search(Search base, HydroShore shore) {
@@ -269,6 +305,7 @@ final class HydroLakes {
             this.bits = base.bits; this.seen = base.seen; this.qa = base.qa; this.qb = base.qb;
             this.want = base.want; this.wantU = base.wantU; this.wantV = base.wantV;
             this.cellPrefetched = base.cellPrefetched;
+            this.cellPrefetchedWords = base.cellPrefetchedWords;
         }
         /** Widened box for shaped(), reusing already-loaded terrain corners and ocean flags from the plain search. */
         Search(HydroModel m, int x0, int z0, int w, int h, Search prior, HydroShore shore) {
@@ -289,12 +326,48 @@ final class HydroLakes {
                             ocean, (i0 - ni0) + nw * (j - nj0), len);
             }
             this.shore = shore;
+            borrowScratch();
+        }
+        private void borrowScratch() {
+            FillScratch sc = SCRATCH.get();
+            if (sc.inUse) return;
+            sc.inUse = true;
+            borrowed = sc;
+            bits = sc.bits; seen = sc.seen; cellPrefetched = sc.cellPrefetched; coarseSeen = sc.coarseSeen;
+            qa = sc.qa; qb = sc.qb; want = sc.want; wantU = sc.wantU; wantV = sc.wantV;
+            coarseHeap = sc.coarseHeap; coarsePri = sc.coarsePri; coarseVisited = sc.coarseVisited;
+            bNext = sc.bNext; bA = sc.bA; bB = sc.bB;
+        }
+        @Override public void close() {
+            FillScratch sc = borrowed;
+            if (sc == null) return;
+            borrowed = null;
+            if (cellPrefetched != null && cellPrefetchedWords > 0) {
+                Arrays.fill(cellPrefetched, 0, Math.min(cellPrefetchedWords, cellPrefetched.length), 0L);
+                cellPrefetchedWords = 0;
+            }
+            sc.bits = bits != null && bits.length <= MAX_POOLED_WORDS ? bits : null;
+            sc.seen = seen != null && seen.length <= MAX_POOLED_WORDS ? seen : null;
+            sc.cellPrefetched = cellPrefetched != null && cellPrefetched.length <= MAX_POOLED_WORDS ? cellPrefetched : null;
+            sc.coarseSeen = coarseSeen != null && coarseSeen.length <= MAX_POOLED_WORDS ? coarseSeen : null;
+            sc.qa = qa != null && qa.length <= MAX_POOLED_INTS ? qa : null;
+            sc.qb = qb != null && qb.length <= MAX_POOLED_INTS ? qb : null;
+            sc.want = want != null && want.length <= MAX_POOLED_INTS ? want : null;
+            sc.wantU = wantU != null && wantU.length <= MAX_POOLED_INTS ? wantU : null;
+            sc.wantV = wantV != null && wantV.length <= MAX_POOLED_INTS ? wantV : null;
+            sc.coarseHeap = coarseHeap != null && coarseHeap.length <= MAX_POOLED_INTS ? coarseHeap : null;
+            sc.coarsePri = coarsePri != null && coarsePri.length <= MAX_POOLED_INTS ? coarsePri : null;
+            sc.coarseVisited = coarseVisited != null && coarseVisited.length <= MAX_POOLED_INTS ? coarseVisited : null;
+            sc.bNext = bNext != null && bNext.length <= MAX_POOLED_INTS ? bNext : null;
+            sc.bA = bA != null && bA.length <= MAX_POOLED_INTS ? bA : null;
+            sc.bB = bB != null && bB.length <= MAX_POOLED_INTS ? bB : null;
+            sc.inUse = false;
         }
         void ensureFillBuffers() {
             int words = (w * h + 63) >>> 6;
-            if (bits == null) {
-                bits = new long[words];
-                seen = new long[words];
+            if (bits == null || bits.length < words) bits = new long[words];
+            if (seen == null || seen.length < words) seen = new long[words];
+            if (qa == null || qb == null) {
                 int initQ = Math.min(16384, Math.max(256, (w * h) >>> 3));
                 qa = new int[initQ];
                 qb = new int[initQ];
@@ -334,7 +407,9 @@ final class HydroLakes {
 
     /** The highest search on its own box (tests). */
     static Mask highest(HydroModel m, long[] interior, int top, int bottom, boolean[] excluded, int x0, int z0, int w, int h) {
-        return highest(new Search(m, x0, z0, w, h), interior, top, bottom, excluded);
+        try (Search s = new Search(m, x0, z0, w, h)) {
+            return highest(s, interior, top, bottom, excluded);
+        }
     }
     /** The fill at the highest level in (bottom, top] at which the water stays enclosed, or FAILED: the result of
      * scanning down from the top one block at a time, found with a few fills. Above the lowest seed the outcome is
@@ -345,7 +420,7 @@ final class HydroLakes {
      * longer floods the whole box once per level. Same level, same fill, same mask. */
     static Mask highest(Search s, long[] interior, int top, int bottom, boolean[] excluded) {
         HydroModel m = s.m;
-        if (interior.length >= 16 && HydroParallel.active()) prefetchInterior(s, interior, excluded);
+        if (interior.length >= 4 && HydroParallel.active()) prefetchInterior(s, interior, excluded);
         double lowest = Double.POSITIVE_INFINITY;
         for (long k : interior) {
             int a = m.x(k) - s.x0, b = m.z(k) - s.z0;
@@ -565,8 +640,10 @@ final class HydroLakes {
             HydroReach r = m.reach(n);
             if (r != null && r.wet) stamp(r, wetOnly, null, x0, z0, w, h);
         }
-        Mask mask = fill(new Search(m, x0, z0, w, h, prior, shore), g.interior, plain.level, wetOnly);
-        return mask == FAILED || mask.count < plain.count ? plain : mask;
+        try (Search ws = new Search(m, x0, z0, w, h, prior, shore)) {
+            Mask mask = fill(ws, g.interior, plain.level, wetOnly);
+            return mask == FAILED || mask.count < plain.count ? plain : mask;
+        }
     }
     /** Extra box round a lake for the fill over its cut shore (the coves reach at most about DEPTH_MAX / SLOPE_REF beyond
      * the plain shore). */
@@ -574,11 +651,13 @@ final class HydroLakes {
 
     /** A fill on its own box (tests). */
     static Mask fill(HydroModel m, long[] interior, int level, boolean[] excluded, int x0, int z0, int w, int h) {
-        return fill(new Search(m, x0, z0, w, h), interior, level, excluded);
+        try (Search s = new Search(m, x0, z0, w, h)) {
+            return fill(s, interior, level, excluded);
+        }
     }
     /** Budget of new (not yet in window) corner evaluations for the exact coarse 4x4 escape prover before yielding
      * to the parallel-prefetched 1x1 fill. Corners already in terrain.corners[] cost 0 budget. */
-    private static final int COARSE_NEW_CORNER_BUDGET = 768;
+    private static final int COARSE_NEW_CORNER_BUDGET = 160;
 
     /** Exact 4x4 coarse escape proof when {@code s.shore == null}: because {@link BaseTerrain.Window#at} is bilinear on
      * every 4x4 cell, a cell whose four corners are all {@code <= level} has every column inside {@code cell ∩ box} at
@@ -903,14 +982,15 @@ final class HydroLakes {
                     }
                 }
             }
-            return new Mask(x0, z0, w, h, level, Arrays.copyOf(bits, bits.length), count, depthMax, depthSum / count, deep, s.shore);
+            int words = (w * h + 63) >>> 6;
+            return new Mask(x0, z0, w, h, level, Arrays.copyOf(bits, words), count, depthMax, depthSum / count, deep, s.shore);
         } finally {
             s.clearTouched(tail);
         }
     }
 
     /** Smallest wave (queued columns) and smallest set of missing corners worth handing to other cores. */
-    private static final int WAVE_MIN = 48, CORNER_BATCH = 32;
+    private static final int WAVE_MIN = 16, CORNER_BATCH = 12;
     /** Computes on free cores the grid corners that the fill reads next: only columns sitting on a 4x4 cell boundary
      * can cross into an adjacent cell (fx==0 -> u-1, fz==0 -> v-1; +x/+z boundaries stay on already-loaded corners of
      * the current cell). Cuts wave scanning by ~4x and avoids integer divisions in cachedCorner/fetch. */
@@ -918,8 +998,10 @@ final class HydroLakes {
         if (to - from < WAVE_MIN || !HydroParallel.active()) return;
         BaseTerrain.Window terrain = s.terrain;
         int x0 = s.x0, z0 = s.z0, gx0 = terrain.gx0, gz0 = terrain.gz0, gw = terrain.gw, gh = terrain.gh;
+        int cellWords = (gw * gh + 63) >>> 6;
         long[] cellDone = s.cellPrefetched;
-        if (cellDone == null) s.cellPrefetched = cellDone = new long[(gw * gh + 63) >>> 6];
+        if (cellDone == null || cellDone.length < cellWords) s.cellPrefetched = cellDone = new long[cellWords];
+        if (cellWords > s.cellPrefetchedWords) s.cellPrefetchedWords = cellWords;
         int[] want = s.want, wantU = s.wantU, wantV = s.wantV;
         if (want == null) {
             s.want = want = new int[1024];

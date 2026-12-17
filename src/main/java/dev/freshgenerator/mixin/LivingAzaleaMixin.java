@@ -1,5 +1,6 @@
 package dev.freshgenerator.mixin;
 
+import dev.freshgenerator.core.tree.AzaleaNocturnalCycle;
 import dev.freshgenerator.tree.TreeSaplings;
 import dev.freshgenerator.underground.FreshWorld;
 import net.minecraft.core.BlockPos;
@@ -18,22 +19,32 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Naturally decorated cave shrubs remain shrubs. Player-planted azaleas can also grow without bone meal. */
+/** Player-planted and self-seeded azaleas grow on nocturnal ticks; bonemeal works at any hour. */
 @Mixin(AzaleaBlock.class)
 abstract class LivingAzaleaMixin extends VegetationBlock {
     protected LivingAzaleaMixin(Properties properties){super(properties);}
     @Inject(method="performBonemeal",at=@At("HEAD"),cancellable=true)
     private void freshgenerator$fertilize(ServerLevel level,RandomSource random,BlockPos p,BlockState state,BonemealSource source,CallbackInfo ci){
-        if(TreeSaplings.advance(level,p,state))ci.cancel();
+        if(TreeSaplings.advance(level,p,state,true))ci.cancel();
     }
     @Override public void setPlacedBy(Level level,BlockPos pos,BlockState state,LivingEntity placer,ItemStack stack){
         super.setPlacedBy(level,pos,state,placer,stack);
-        if(placer instanceof Player && level instanceof ServerLevel server && FreshWorld.is(server.getChunkSource().getGenerator()))
-            level.scheduleTick(pos,state.getBlock(),400+level.getRandom().nextInt(801));
+        if(placer instanceof Player && level instanceof ServerLevel server
+                && dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(server,server.getChunkSource().getGenerator())){
+            long clock=server.getOverworldClockTime();
+            boolean fixed=server.dimensionType().hasFixedTime();
+            int delay=AzaleaNocturnalCycle.isNocturnalGrowthWindow(clock,fixed)
+                    ? 400+server.getRandom().nextInt(801)
+                    : AzaleaNocturnalCycle.ticksUntilGrowthRetry(clock,fixed,server.getRandom().nextInt(1601));
+            level.scheduleTick(pos,state.getBlock(),delay);
+        }
     }
     @Override protected void tick(BlockState state,ServerLevel level,BlockPos pos,RandomSource random){
         super.tick(state,level,pos,random);
-        if(TreeSaplings.advance(level,pos,state)&&level.getBlockState(pos).is(state.getBlock()))
-            level.scheduleTick(pos,state.getBlock(),800+random.nextInt(1601));
+        if(TreeSaplings.advance(level,pos,state,false)&&level.getBlockState(pos).is(state.getBlock())){
+            int delay=AzaleaNocturnalCycle.ticksUntilGrowthRetry(
+                    level.getOverworldClockTime(),level.dimensionType().hasFixedTime(),random.nextInt(1601));
+            level.scheduleTick(pos,state.getBlock(),delay);
+        }
     }
 }

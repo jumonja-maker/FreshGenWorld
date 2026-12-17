@@ -113,6 +113,18 @@ public final class VillageHousing {
             }
         }
         boolean[] keep = allocate(capacity, home, child);
+        // Never prune a surviving village down to 0 or 1 villager (ghost/unbreedable settlement) when
+        // water/slope filtering removed dwelling houses but left workshops, farms, and the meeting square.
+        int kept = 0;
+        for (boolean b : keep) if (b) kept++;
+        int minResidents = Math.min(2, markers.size());
+        for (int pass = 0; pass < 2 && kept < minResidents; pass++) {
+            for (int i = 0; i < keep.length && kept < minResidents; i++) {
+                if (keep[i] || child[i] != (pass == 1)) continue;
+                keep[i] = true;
+                kept++;
+            }
+        }
         var skip = new HashSet<StructurePiece>();
         for (int i = 0; i < keep.length; i++) if (!keep[i]) skip.add(markers.get(i));
         if (skip.isEmpty()) return start;

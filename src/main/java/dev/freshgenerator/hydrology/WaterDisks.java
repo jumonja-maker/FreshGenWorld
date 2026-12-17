@@ -21,15 +21,40 @@ public final class WaterDisks {
         if (!(generator instanceof NoiseBasedChunkGenerator noise)) return true;
         if (!level.getFluidState(origin).is(FluidTags.WATER)) return true;
         RandomState state = level.getLevel().getChunkSource().randomState();
-        if (HydrologyDensity.field(state, noise.generatorSettings().value()) == null) return true;
+        var field = HydrologyDensity.field(state, noise.generatorSettings().value());
+        if (field == null) return true;
+        var c = new dev.freshgenerator.core.hydro.HydroField.Column();
+        field.column(origin.getX(), origin.getZ(), c);
+        boolean coastalShallow = c.kind == dev.freshgenerator.core.hydro.HydroField.NONE && top >= 58;
+        if (coastalShallow) {
+            // Break up circular vanilla clay/gravel/sand polka-dot disks across 1-3 block coastal flats
+            // and keep coastal sediment strictly inside wetted columns (never creeping onto dry Y62 turf).
+            var patchNoise = DecorClearance.noiseOf(state.seed());
+            double patch = patchNoise.fractal(x + 217.0, z - 419.0, 14.0, 2);
+            double edge = patchNoise.value((x - 91.0) / 4.5, (z + 163.0) / 4.5);
+            if (patch + 0.35 * edge < 0.28) return false;
+            BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+            for (int y = bottom + 1; y <= top + 1; y++) {
+                p.set(x, y, z);
+                if (level.getFluidState(p).is(FluidTags.WATER) || level.getBlockState(p).is(net.minecraft.world.level.block.Blocks.ICE)) return true;
+            }
+            return false;
+        }
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
-        for (int d = 0; d < DX.length; d++)
+        for (int d = 0; d < DX.length; d++) {
+            // Native disks against both banks of a narrow torrent form two parallel sand
+            // parapets. Leave the wetted bed eligible but keep sediment off its high banks.
+            if (d == 1) {
+                if (c.kind == dev.freshgenerator.core.hydro.HydroField.POOL
+                        || c.kind == dev.freshgenerator.core.hydro.HydroField.RIVER && c.width < 6) return false;
+            }
             for (int y = bottom + 1; y <= top + 1; y++) {
                 p.set(x + DX[d], y, z + DZ[d]);
                 // Ice is the water a neighbour decorated before froze (its top layer): the disk keeps the same shape whichever
                 // chunk is decorated first (code review 01.12).
                 if (level.getFluidState(p).is(FluidTags.WATER) || level.getBlockState(p).is(net.minecraft.world.level.block.Blocks.ICE)) return true;
             }
+        }
         return false;
     }
 }

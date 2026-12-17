@@ -30,7 +30,7 @@ jobs:
           mkdir -p "$HOME/.gradle/init.d"
           cp scripts/central-fallback.init.gradle "$HOME/.gradle/init.d/freshgenerator-central-fallback.init.gradle"
       - name: Build and run all tests
-        run: gradle --no-daemon --console=plain build
+        run: bash scripts/ci_build.sh
       - name: Check line endings in tracked text files
         run: |
           git ls-files --eol > "$RUNNER_TEMP/fg-eol"
@@ -43,6 +43,8 @@ jobs:
         run: python3 scripts/validate_release.py
       - name: Check forest recruitment model
         run: bash research/checks/run_forest_supplemental.sh
+      - name: Check cave access model
+        run: bash research/checks/run_cave_supplemental.sh
       - name: Smoke test the 26.4 dedicated server
         if: vars.FG_SERVER_EULA_ACCEPTED == 'true'
         run: bash scripts/world_smoke.sh

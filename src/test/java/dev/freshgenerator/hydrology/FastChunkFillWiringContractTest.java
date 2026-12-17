@@ -125,6 +125,15 @@ class FastChunkFillWiringContractTest {
 
         assertTrue(FastChunkFill.preliminaryMatches(settings), "preliminaryMatches must detect hydrology(terrain) - 8");
 
+        assertTrue(dev.freshgenerator.underground.FreshWorld.matches(Holder.direct(settings)));
+        // Aquifer.surfaceLevel samples the quart corner, including in negative coordinates (FG-02).
+        for (int x = -8; x <= 8; x++) for (int z = -8; z <= 8; z++) {
+            double max = field.maxTerrainBound8(x, z);
+            for (int dx = -8; dx <= 8; dx += 4) for (int dz = -8; dz <= 8; dz += 4) {
+                int qx = (x + dx) & ~3, qz = (z + dz) & ~3;
+                assertTrue(field.terrainAt(qx, qz) <= max);
+            }
+        }
         RandomState state = RandomState.createForTesting(vanillaNoises(), 12345L, settings);
         Aquifer.FluidStatus sea = new Aquifer.FluidStatus(63, Blocks.WATER.defaultBlockState());
         Aquifer.FluidPicker picker = (x, y, z) -> sea;

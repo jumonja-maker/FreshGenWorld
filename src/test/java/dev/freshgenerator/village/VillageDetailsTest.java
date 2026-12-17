@@ -1,10 +1,21 @@
 package dev.freshgenerator.village;
 
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class VillageDetailsTest {
+    @BeforeAll static void bootstrap() { SharedConstants.tryDetectVersion(); Bootstrap.bootStrap(); }
+
     @Test void onlyApprovedUpgradesReceiveGuardsAndNativeTemplatesCountOnce() {
         for (int nativeCount : new int[]{0, 1}) {
             assertEquals(0, VillageDetails.additionalGuards(0, nativeCount));
@@ -40,5 +51,24 @@ class VillageDetailsTest {
         assertEquals(55, medium);
         assertFalse(VillageDetails.relight(1, house, -20, -20));
         assertTrue(VillageDetails.relight(1, house, 12, 16));
+    }
+
+    @Test void passableAllowsCarpetsAtFeetAndNonHazardousFloraOnly() {
+        var pos = BlockPos.ZERO;
+        var level = EmptyBlockGetter.INSTANCE;
+        Block redCarpet = BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("red_carpet"));
+        assertNotSame(Blocks.AIR, redCarpet);
+        assertTrue(VillageDetails.passable(level, pos, Blocks.AIR.defaultBlockState(), true));
+        assertTrue(VillageDetails.passable(level, pos, redCarpet.defaultBlockState(), true));
+        assertFalse(VillageDetails.passable(level, pos, redCarpet.defaultBlockState(), false));
+        assertTrue(VillageDetails.passable(level, pos, Blocks.SHORT_GRASS.defaultBlockState(), true));
+        assertTrue(VillageDetails.passable(level, pos, Blocks.FERN.defaultBlockState(), true));
+        assertTrue(VillageDetails.passable(level, pos, Blocks.WILDFLOWERS.defaultBlockState(), true));
+        assertTrue(VillageDetails.passable(level, pos, Blocks.LEAF_LITTER.defaultBlockState(), true));
+        assertFalse(VillageDetails.passable(level, pos, Blocks.COBWEB.defaultBlockState(), true));
+        assertFalse(VillageDetails.passable(level, pos, Blocks.SWEET_BERRY_BUSH.defaultBlockState(), true));
+        assertFalse(VillageDetails.passable(level, pos, Blocks.WATER.defaultBlockState(), true));
+        assertFalse(VillageDetails.passable(level, pos, Blocks.FIRE.defaultBlockState(), true));
+        assertFalse(VillageDetails.passable(level, pos, Blocks.OAK_FENCE.defaultBlockState(), true));
     }
 }

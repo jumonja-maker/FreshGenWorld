@@ -17,29 +17,24 @@ public final class SamplerContextPool {
     public SamplerContext get() {
         Thread cur = Thread.currentThread();
         long tid = cur.threadId();
-        int idx = (int) tid & MASK;
+        int idx = (int) ((tid ^ (tid >>> 7)) * 0x9E3779B9L) & MASK;
         Slot s = slots.getAcquire(idx);
         if (s != null && s.tid == tid) return s.ctx;
         return slowGet(cur, tid, idx, s);
     }
 
-    private SamplerContext slowGet(Thread cur, long tid, int idx, Slot s) {
-        if (reclaimable(s)) {
-            SamplerContext ctx = SamplerContext.builder().enableCaches().build();
-            Slot next = new Slot(tid, new WeakReference<>(cur), ctx);
-            if (slots.compareAndSet(idx, s, next)) return ctx;
-            Slot now = slots.getAcquire(idx);
-            if (now != null && now.tid == tid) return now.ctx;
-        }
-        int idx2 = (idx + 17) & MASK;
-        Slot s2 = slots.getAcquire(idx2);
-        if (s2 != null && s2.tid == tid) return s2.ctx;
-        if (reclaimable(s2)) {
-            SamplerContext ctx = SamplerContext.builder().enableCaches().build();
-            Slot next = new Slot(tid, new WeakReference<>(cur), ctx);
-            if (slots.compareAndSet(idx2, s2, next)) return ctx;
-            Slot now = slots.getAcquire(idx2);
-            if (now != null && now.tid == tid) return now.ctx;
+    private SamplerContext slowGet(Thread cur, long tid, int base, Slot first) {
+        for (int step = 0; step < 4; step++) {
+            int idx = (base + step) & MASK;
+            Slot s = step == 0 ? first : slots.getAcquire(idx);
+            if (s != null && s.tid == tid) return s.ctx;
+            if (reclaimable(s)) {
+                SamplerContext ctx = SamplerContext.builder().enableCaches().build();
+                Slot next = new Slot(tid, new WeakReference<>(cur), ctx);
+                if (slots.compareAndSet(idx, s, next)) return ctx;
+                Slot now = slots.getAcquire(idx);
+                if (now != null && now.tid == tid) return now.ctx;
+            }
         }
         return SamplerContext.builder().enableCaches().build();
     }

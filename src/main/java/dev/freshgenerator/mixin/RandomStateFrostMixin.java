@@ -1,7 +1,9 @@
 package dev.freshgenerator.mixin;
 
+import dev.freshgenerator.core.tree.FreshWorldConfig;
 import dev.freshgenerator.landform.CaveHallDensity;
 import dev.freshgenerator.underground.FreshWorld;
+import dev.freshgenerator.underground.FreshWorldSettings;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.chunk.ChunkGenerator;
@@ -14,20 +16,31 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** Carry the source of this exact state before any consumer can obtain it. A second dimension or
- * a renderer may own another state with the same numeric seed and a different source. */
+/** Carry the source and per-world configuration of this exact state before any consumer can obtain it. */
 @Mixin(RandomState.class)
-abstract class RandomStateFrostMixin implements CaveHallDensity.FrostSource {
+abstract class RandomStateFrostMixin implements CaveHallDensity.FrostSource, FreshWorldSettings.StateHolder {
     @Unique private volatile NoiseBasedChunkGenerator freshgenerator$frostGenerator;
+    @Unique private volatile FreshWorldConfig freshgenerator$worldConfig = FreshWorldConfig.INTENDED;
 
     @Override public NoiseBasedChunkGenerator freshgenerator$frostGenerator() {
         return freshgenerator$frostGenerator;
     }
 
+    @Override public FreshWorldConfig freshgenerator$worldConfig() {
+        return freshgenerator$worldConfig;
+    }
+
+    @Override public void freshgenerator$setWorldConfig(FreshWorldConfig config) {
+        this.freshgenerator$worldConfig = config == null ? FreshWorldConfig.INTENDED : config;
+    }
+
     @Inject(method = "createForGenerator", at = @At("RETURN"))
     private static void freshgenerator$bindFrost(HolderGetter<NormalNoise> noises, long seed, ChunkGenerator generator,
                                                  LevelHeightAccessor height, CallbackInfoReturnable<RandomState> result) {
-        if (FreshWorld.is(generator))
-            ((RandomStateFrostMixin)(Object)result.getReturnValue()).freshgenerator$frostGenerator = (NoiseBasedChunkGenerator)generator;
+        RandomStateFrostMixin self = (RandomStateFrostMixin) (Object) result.getReturnValue();
+        self.freshgenerator$worldConfig = FreshWorldSettings.captureForNewRandomState();
+        if (FreshWorld.is(generator)) {
+            self.freshgenerator$frostGenerator = (NoiseBasedChunkGenerator) generator;
+        }
     }
 }

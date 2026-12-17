@@ -57,9 +57,12 @@ abstract class VillageDetailsMixin implements VillageDetails.Tagged {
         int first = pending.size();
         original.call(level, manager, generator, random, bounds, chunk);
         StructureStart village = (StructureStart) (Object) this;
-        if (freshgenerator$villageTier > 0)
-            VillageDetails.place(village, freshgenerator$villageTier, level, bounds, chunk);
+        // Restore dirt under doors/torches and clean invalid dirt_path overlaps BEFORE lantern conversion.
         VillageFixtures.adjust(village, level, bounds);
+        if (freshgenerator$villageTier > 0 && dev.freshgenerator.underground.FreshWorldSettings.of(level).villageDetailsEnabled()) {
+            VillageDetails.place(village, freshgenerator$villageTier, level, bounds, chunk);
+            VillageFixtures.clearDoorways(village, level, bounds);
+        }
         VillageResidents.clearWalls(level, chunk, pending, first);
     }
 }

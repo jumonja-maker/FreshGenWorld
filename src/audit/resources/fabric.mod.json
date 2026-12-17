@@ -5,5 +5,5 @@
   "name": "FreshGenerator isolated world audit - NOT an installable mod",
   "environment": "server",
   "entrypoints": {"main": ["dev.freshgenerator.audit.CoherentEnvelopeVerifier", "dev.freshgenerator.audit.TechnicalWorldAudit"]},
-  "depends": {"freshgenerator": "*", "fabric-api": "*"}
+  "depends": {"fabric-api": "*"}
 }

@@ -167,6 +167,7 @@ public final class CaveBiomes {
     }
     private static CaveBiomes of(RandomState state, NoiseGeneratorSettings settings, BiomeSource source, HydroField field, Mode mode) {
         if (field == null || settings == null) return null;
+        if (!FreshWorldSettings.of(state).fgCaveBiomesEnabled()) return null;
         LandformDensity.World world = LandformDensity.world(state, settings);
         if (world == null) return null;
         return new CaveBiomes(source, field, world, CaveRoomDensity.model(state, settings), CaveHallDensity.model(state, settings), state.seed(), mode,
@@ -174,6 +175,7 @@ public final class CaveBiomes {
     }
     /** The same for a world whose models are already bound (the biome search: Mode.READY). */
     public static CaveBiomes ofBound(RandomState state, BiomeSource source, HydroField field) {
+        if (!FreshWorldSettings.of(state).fgCaveBiomesEnabled()) return null;
         LandformDensity.World world = LandformDensity.boundWorld(state);
         if (field == null || world == null) return null;
         return new CaveBiomes(source, field, world, CaveRoomDensity.boundModel(state), CaveHallDensity.boundModel(state), state.seed(), Mode.READY,
@@ -235,14 +237,22 @@ public final class CaveBiomes {
                 if (isMulti && (holders.flags(b) & SourceHolders.SF_SALT_HOST) != 0
                         && (ground >= dev.freshgenerator.core.hydro.HydroModel.SEA_LEVEL || caves.landforms.seaFree(x, z))
                         && y >= ground - dev.freshgenerator.core.LandBiomeRules.DEPTH) {
-                    int playa = field.playaAt(x, z);
-                    if (playa != dev.freshgenerator.core.hydro.HydroModel.NO_WATER) {
-                        HydroField.Column col = new HydroField.Column();
-                        field.column(x, z, col);
-                        if (col.playa != dev.freshgenerator.core.hydro.HydroModel.NO_WATER) {
-                            dev.freshgenerator.landform.IslandBiomes si = saltIslands;
-                            if (si == null) saltIslands = si = dev.freshgenerator.landform.IslandBiomes.of(state, caves.landforms, source, settings);
-                            if (si != null) b = si.saltFlat(b, qy, col.terrain, col.playa);
+                    var inputs = caves.terrain.inputs();
+                    boolean aridHost = b.is(Biomes.DESERT) || b.is(Biomes.BADLANDS)
+                            || b.is(Biomes.ERODED_BADLANDS) || b.is(Biomes.WOODED_BADLANDS);
+                    boolean semiHost = !aridHost && b.is(dev.freshgenerator.hydrology.SemiDesertSoil.BIOME);
+                    if (dev.freshgenerator.core.LandBiomeRules.playaClimate(
+                            aridHost ? 1.0 : 0.0, semiHost ? 1.0 : 0.0,
+                            inputs.temperature(x, z), inputs.moisture(x, z), ground)) {
+                        int playa = field.playaAt(x, z);
+                        if (playa != dev.freshgenerator.core.hydro.HydroModel.NO_WATER) {
+                            HydroField.Column col = new HydroField.Column();
+                            field.column(x, z, col);
+                            if (col.playa != dev.freshgenerator.core.hydro.HydroModel.NO_WATER) {
+                                dev.freshgenerator.landform.IslandBiomes si = saltIslands;
+                                if (si == null) saltIslands = si = dev.freshgenerator.landform.IslandBiomes.of(state, caves.landforms, source, settings);
+                                if (si != null) b = si.saltFlat(b, qy, col.terrain, col.playa);
+                            }
                         }
                     }
                 }
@@ -259,6 +269,11 @@ public final class CaveBiomes {
         return false;
     }
 
+    /** Whether a biome predicate accepts lava tubes (which reach closer to the surface than SHALLOW). */
+    boolean wantsTubes(java.util.function.Predicate<Holder<Biome>> wanted) {
+        return tubes != null && wanted.test(tubes);
+    }
+
     /** Whether a biome is one of the cave biomes this layer decides. */
     public boolean isCave(Holder<Biome> b) {
         return b == lush || b == dripstone || b == deepDark || b == sulfur || b == upperIce || b == deepIce || b == tubes || b == magma
@@ -271,11 +286,12 @@ public final class CaveBiomes {
      * innermost): one column per call - the 16 quart columns of a chunk are kept, not the last one. */
     private static final class Col {
         int qx = Integer.MIN_VALUE, qz = Integer.MIN_VALUE;
+        int readyTiles;
         double base, ground, open, hot, geo, quiet, lushTop, lushScore, deepTop, sulfurTop, karst;
         UnderLayers.IceBand ice;
         boolean marine, frozen, karstOk, karstCold;
         double[] tube;
-        Dolines.Doline doline;
+        Dolines.Doline doline, pendingMouth;
         /** The halls whose boxes, widened by HALL_REACH, hold the column, the nearest by its centre first (halls[0..hallCount)):
          * the nearest alone left the part of a second hall that its reach overlapped without a biome (code review 01.12). */
         final CaveHalls.Hall[] halls = new CaveHalls.Hall[MAX_HALLS];
@@ -315,7 +331,7 @@ public final class CaveBiomes {
 
     private Holder<Biome> decide(Col c, Holder<Biome> base, int x, int y, int z) {
         // Lava tubes: the tunnel of an old flow and the rock round it, up to a cell under the lowest ground near by.
-        if (tubes != null && c.tube != null && y >= c.tube[0] - 5 && y <= Math.min(c.tube[1] + 4, c.open - TUBE_SHALLOW)) return tubes;
+        if (tubes != null && c.tube != null && y >= c.tube[0] && y <= c.tube[1]) return tubes;
         // Never at the surface: the centre of a cave cell lies SHALLOW blocks under the lowest carved ground within 5
         // blocks (the ground before the rivers let ice caves onto the snow of peaks and dripstone onto valley floors - dirt
         // and grass under the snow on frozen peaks, packed ice strewn on cliffs: audits 30.11, seeds 55555, 123456789).
@@ -366,6 +382,54 @@ public final class CaveBiomes {
 
     /** Rock a lava tube cell keeps under the lowest ground near by. */
     static final int TUBE_SHALLOW = 8;
+
+    /** Clip once for both decide and span. The array belongs to this column alone. */
+    static double[] tubeBand(double[] tube, double open) {
+        if (tube == null) return null;
+        tube[0] -= 5;
+        tube[1] = Math.min(tube[1] + 4, open - TUBE_SHALLOW);
+        return tube[1] - tube[0] < 4 ? null : tube;
+    }
+    // A band is vertically connected by construction. Adjacent columns share a face iff their
+    // inclusive ranges of quart centres overlap. Nine voxels suffice to prove a non-fragment.
+    private record TubeColumn(int x, int z, int lo, int hi) { }
+    private static final int[] TUBE_STEPS = {-4, 0, 4, 0, -4};
+
+    private double[] connectedTube(int x, int z, double open) {
+        if (!landforms.tubesPossible(x, z)) return null;
+        double[] band = tubeBand(LavaTubes.biomeSpan(landforms.near(x, z), x, z), open);
+        if (band == null) return null;
+        TubeColumn first = tubeColumn(x, z, band);
+        int volume = first.hi - first.lo + 1;
+        if (volume > 8) return band;
+        TubeColumn[] queue = new TubeColumn[8];
+        queue[0] = first;
+        int size = 1;
+        for (int head = 0; head < size; head++) {
+            TubeColumn a = queue[head];
+            side: for (int k = 0; k < 4; k++) {
+                int px = a.x + TUBE_STEPS[k], pz = a.z + TUBE_STEPS[k+1];
+                for (int j=0; j<size; j++) if (queue[j].x == px && queue[j].z == pz) continue side;
+                if (!landforms.tubesPossible(px, pz)) continue;
+                double[] next = LavaTubes.biomeSpan(landforms.near(px, pz), px, pz);
+                if (next == null) continue;
+                double roof = carved(px, pz);
+                for (int[] o : AROUND) roof = Math.min(roof, carved(px + o[0], pz + o[1]));
+                if (tubeBand(next, roof) == null) continue;
+                TubeColumn b = tubeColumn(px, pz, next);
+                if (a.hi < b.lo || b.hi < a.lo) continue;
+                volume += b.hi - b.lo + 1;
+                if (volume > 8) return band;
+                queue[size++] = b;
+            }
+        }
+        return null;
+    }
+
+    private static TubeColumn tubeColumn(int x, int z, double[] band) {
+        return new TubeColumn(x, z, (int) Math.ceil((band[0] - 2) / 4), (int) Math.floor((band[1] - 2) / 4));
+    }
+
     /** Maximum height added above the original ground by a river bank. */
     static final int CARVED_OVER_BASE = HydroField.MAX_BANK_RISE;
     /** Surface temperature of a biome from which the land is not arctic for the cave layer (and its karst not cold): the
@@ -435,7 +499,7 @@ public final class CaveBiomes {
     public int[] span(NoiseBiomeResolver layered, int qx, int qz, java.util.function.Predicate<Holder<Biome>> wanted) {
         Col c = col(layered, qx, qz);
         double lo = Double.POSITIVE_INFINITY, hi = Double.NEGATIVE_INFINITY, top = c.open - SHALLOW, bottom = -4096;
-        if (tubes != null && wanted.test(tubes) && c.tube != null) { lo = Math.min(lo, c.tube[0] - 5); hi = Math.max(hi, Math.min(c.tube[1] + 4, c.open - TUBE_SHALLOW)); }
+        if (tubes != null && wanted.test(tubes) && c.tube != null) { lo = Math.min(lo, c.tube[0]); hi = Math.max(hi, c.tube[1]); }
         if (magma != null && wanted.test(magma)) { lo = bottom; hi = Math.max(hi, Math.min(top, c.hot + 3)); }
         if (sulfur != null && wanted.test(sulfur) && c.sulfurTop > Double.NEGATIVE_INFINITY) { lo = bottom; hi = Math.max(hi, Math.min(Math.min(top, c.ground - 18), c.sulfurTop + 3)); }
         if (c.ice.present() && upperIce != null && wanted.test(upperIce)) {
@@ -481,13 +545,29 @@ public final class CaveBiomes {
         return terrain.at(x, z);
     }
 
+    /** READY is a point lookup which may outlive the drainage tiles. A tube proof may take eight horizontal steps before AROUND reaches five blocks,
+     * readable() one further, so at most four query tiles can change the cached column. Check their
+     * presence only: no new tile, canyon or height sample on a hit. */
+    private int readyTiles(int x, int z) {
+        int reach = landforms.tubesPossible(x, z) ? 38 : 6;
+        int west = x - reach, east = x + reach, north = z - reach, south = z + reach;
+        boolean twoX = Math.floorDiv(west, HydroField.QUERY) != Math.floorDiv(east, HydroField.QUERY);
+        boolean twoZ = Math.floorDiv(north, HydroField.QUERY) != Math.floorDiv(south, HydroField.QUERY);
+        return (field.ready(west, north) ? 1 : 0)
+                | (twoX && field.ready(east, north) ? 2 : 0)
+                | (twoZ && field.ready(west, south) ? 4 : 0)
+                | (twoX && twoZ && field.ready(east, south) ? 8 : 0);
+    }
+
     private Col col(NoiseBiomeResolver original, int qx, int qz) {
         int slot = (qx & 3) | (qz & 3) << 2;
         Col c = cols[slot];
-        if (c != null && c.qx == qx && c.qz == qz) return c;
-        if (c == null) cols[slot] = c = new Col();
-        c.qx = qx; c.qz = qz;
         int x = (qx << 2) + 2, z = (qz << 2) + 2;
+        int ready = mode == Mode.READY ? readyTiles(x, z) : 0;
+        if (c != null && c.qx == qx && c.qz == qz && c.readyTiles == ready
+                && (c.pendingMouth == null || !mouthReadable(c.pendingMouth))) return c;
+        if (c == null) cols[slot] = c = new Col();
+        c.qx = Integer.MIN_VALUE; // don't publish a partial update if a nested resolver fails
         c.base = terrain.at(x, z);
         c.ground = carved(x, z);
         double open = c.ground;
@@ -530,7 +610,7 @@ public final class CaveBiomes {
         // Dripstone needs wet karst: not under the driest lands.
         c.karstOk = !c.surface.is(Biomes.DESERT) && !c.surface.is(BiomeTags.IS_BADLANDS);
         c.karst = c.karstOk && !c.marine && !c.karstCold && c.geo < 0.2 ? layers.karst(x, z) : -1;
-        c.tube = landforms.tubesPossible(x, z) ? LavaTubes.span(landforms.near(x, z), x, z) : null;
+        c.tube = connectedTube(x, z, c.open);
         c.hallCount = 0; c.garden = false;
         if (halls != null) {
             java.util.List<CaveHalls.Hall> near = halls.all(x, z, HALL_REACH);
@@ -551,6 +631,7 @@ public final class CaveBiomes {
             c.lushTop = 0;
         }
         c.doline = null;
+        c.pendingMouth = null;
         c.room = null;
         if (rooms != null) {
             CaveRooms.Room r = rooms.near(x, z);
@@ -567,9 +648,11 @@ public final class CaveBiomes {
                     if (dolineOpen.size() > 64) dolineOpen.clear();
                     dolineOpen.put(d.id(), ok);
                 }
-                if (ok != null && ok) c.doline = d;
+                if (ok == null) c.pendingMouth = d;
+                else if (ok) c.doline = d;
             }
         }
+        c.qx = qx; c.qz = qz; c.readyTiles = ready;
         return c;
     }
     /** Whether the column of a doline's mouth (where UnderLayers.dolineOpen reads the drainage model) is built. */

@@ -2,7 +2,7 @@
 
 # FreshGenerator
 
-FreshGenerator reshapes terrain, climate and drainage in Minecraft Java 26.4. It adds living forests, wetlands and regional village centres connected by roads.
+FreshGenerator reshapes terrain, climate and drainage in Minecraft Java 26.4. It adds living forests, an interactive per-world generator editor, wind-driven falling leaves and physical rain, wetlands and regional village centres connected by roads.
 
 **[English](#english) · [Русский](#русский)**
 
@@ -10,17 +10,60 @@ FreshGenerator reshapes terrain, climate and drainage in Minecraft Java 26.4. It
 
 ## English
 
-### Install 0.9.9.5 BETA
+### Install 1.0.0
 
-1. Use Minecraft Java **26.4**, Java **25+**, Fabric Loader **0.20.1+** and Fabric API **0.169.0+** for 26.4 (built with `0.169.3+26.4`).
-2. Back up your world and stop the game and server. Replace the old FreshGenerator JAR in `mods` on both client and server with [FreshGenerator-Fabric-26.4-0.9.9.5-beta.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v0.9.9.5-beta/FreshGenerator-Fabric-26.4-0.9.9.5-beta.jar). Keep only one copy.
-3. Start a new **Default** world for the full update. Existing chunks are preserved. New terrain can meet old terrain at visible seams.
+1. Use Minecraft Java **26.4**, Java **25+**, Fabric Loader **0.20.1+** and Fabric API **0.169.0+** for 26.4 (built and tested with `0.169.3+26.4`).
+2. Back up your world and stop both client and server. Remove any older FreshGenerator JAR from `mods` and place [FreshGenerator-Fabric-26.4-1.0.0.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.0/FreshGenerator-Fabric-26.4-1.0.0.jar) on both client and server. Keep only one copy.
+3. Start a new **FreshGenWorld** world for the full release, or click **Customize** on the World tab before creating the world to tune relief, climate, trees, villages, biomes, ores and mod compatibility. Existing chunks in worlds created with `0.9.9.5 BETA` are preserved; with the **Default** preset, terrain height matches `0.9.9.5 BETA` except for minor 1-block riverbank edge adjustments (`0.49%` of surface columns changed across a `256×256` seed-42 window, `max_depth = 1`, `0` raised/lowered ground blocks), while newly generated chunks receive the updated soils, coastal flora, nocturnal azaleas and cave dressing.
 
-SHA-256 · `6537d0b1600b5e63a734bf65ccea0fa9e0d8ac75a803de632b35d93c4d0057b2`
+- File: `FreshGenerator-Fabric-26.4-1.0.0.jar` (`3,042,777` bytes)
+- SHA-256: `d4b377428f2ee476830e13ab90c583c87bf188d4d203b6aace9237964af54e7c`
 
-**Compatibility notes.** FreshGenerator replaces the `minecraft:normal` (Default) world preset. In its own world it switches off all cave carvers (including carvers added by other mods) and uses its own sets of shipwrecks, ocean ruins and monuments. Since 0.9.4 it also uses its own village and pillager outpost sets (`freshgenerator:villages`, `freshgenerator:pillager_outposts`, built from the vanilla lists): mods or datapacks that change the vanilla `minecraft:villages` or `minecraft:pillager_outposts` sets have no effect in a FreshGenerator world. Surface structures of other mods are not checked against its rivers and lakes. Its mixins wrap parts of chunk generation (`NoiseChunk`, `NoiseBasedChunkGenerator`, `ChunkGenerator`, `ServerLevel`, `FeaturePlacer`). **Distant Horizons 3.4.0 / 3.4.1** is supported across its worldgen/LOD modes (`RoughSurface`, `BIOMES`, `SURFACE`, `FEATURES`), and lock-free caches/thread-safety fixes improve compatibility with **C2ME**.
+**Compatibility and existing worlds.** FreshGenerator replaces the `minecraft:normal` world preset (displayed as **FreshGenWorld**). By default it disables native cave carvers and uses its own marine, village (`freshgenerator:villages`) and pillager outpost (`freshgenerator:pillager_outposts`) structure sets. In `1.0.0`, the **Compatibility** tab in the world editor detects installed worldgen, biome, tree, structure, season and performance mods and lets each world yield Overworld relief (`Yield Relief to Mod`), delegate structure sets (`Yield Structure Sets`), toggle `Geological Ores`, disable `Climate Snow Line` for season mods, run living trees/wind/rain on external terrain (`Living Trees on Mod Relief`), or allow **TerraBlender** biome mods (*Biomes O' Plenty*, *Regions Unexplored*, *Nature's Spirit*) to inject biomes onto `freshgenerator:highlands_v2`. **Distant Horizons 3.4.0 / 3.4.1** (`RoughSurface`, `BIOMES`, `SURFACE`, `FEATURES`) and **C2ME** remain supported. Because FreshGenerator registers persistent living-tree blocks and per-chunk tree state, removing the mod or downgrading below `0.9.9.5` can lose those blocks. Per-world editor settings are stored inside each save in `<world>/freshgenerator_world.json` and do not affect other worlds.
 
-### Changes since 0.9.8-beta.1
+### Changes since 0.9.9.5 BETA
+
+Baseline artifact: `v0.9.9.5-beta` · `FreshGenerator-Fabric-26.4-0.9.9.5-beta.jar` (`2,656,293` bytes, SHA-256 `6537d0b1600b5e63a734bf65ccea0fa9e0d8ac75a803de632b35d93c4d0057b2`).
+
+**Interactive World Editor (`FreshGenWorld`)**
+
+- Renamed the `minecraft:normal` world type label to **FreshGenWorld** and enabled the **Customize** button on the Create World screen, opening a 7-tab editor (`Default`, `Relief & Water`, `Climate XYZ`, `Trees`, `Villages`, `Biomes & Ores`, `Compatibility`) with a one-click **Default** preset and live profile summary.
+- **Relief & Water:** toggle `Mountain System` and `Rivers & Lakes`, scale `Mountain Height` (`0%–250%`), `Foothills` (`25%–200%`) and `Relief Contrast`, enable `Soft Peak Ceiling below Y = 319` so extreme peaks compress smoothly instead of clipping flat, and shift `Surface Flooding` to raise continents or flood archipelagos while keeping `sea_level = 63` intact for caves, coasts and structures.
+- **Climate XYZ:** tune `Global Temperature`, `Global Moisture`, `Climate Zone Scale`, independent `Climate Stretch X` / `Z`, `Altitude Cooling (Y)` and `Snow Line Y Offset`. Custom relief and climate parameters compile once per world through a runtime density-graph rewriter (`FreshDensityRewriter`) without duplicating datapack files.
+- **Trees:** toggle `Living Trees`, scale `Avg. Tree Height` (`50%–160%`), toggle `Live Sapling Growth` and `Forest Self-Seeding`, and set individual population density sliders (`0%–200%`) for all 12 species (oak, dark oak, birch, poplar, spruce, pine, jungle, acacia, cherry, mangrove, pale oak, lunar azalea).
+- **Villages:** choose `Village Growth` mode (`Vanilla`, `Compact`, `Default`, `Large Towns`), adjust `Village Frequency` (`0%–200%`), and toggle `Village Roads` and `Walls & Village Details`.
+- **Biomes & Ores:** toggle `Geological Ores` (restores vanilla/modded ore placement when disabled), `Climate Snow Line`, `FG Land Biomes` and `FG Cave Biomes`, plus a searchable per-biome or global (`*`) decoration filter covering 6 categories (`Talus & Rock Debris`, `Shrubs & Understory`, `Grass & Wildflowers`, `Fungi, Moss & Litter`, `Water & Shore Decor`, `Cave Dressing`).
+- **Compatibility & TerraBlender:** added automatic mod detection (`ModCompatDetector`), one-click `Auto-Configure for Installed Mods`, foreign-terrain support for living trees/wind/leaves/rain, and a **TerraBlender** region bridge (`data/terrablender/tags/dimension_type/overworld_regions.json` + `TerraBlenderCompatMixin`).
+
+**Wind, Aerodynamic Falling Leaves & Physical Rain (Client)**
+
+- Added a continuous world-space wind model (`WindField`) shared between falling foliage and precipitation rather than local camera-only drift.
+- Added aerodynamic 3D falling leaves, conifer needles and blossom petals (`LeafFallEngine`, `LeafAerodynamics`, `ObstacleDeflection`, `ChunkCanopyIndex`) with species-matched shapes, updrafts, block/trunk deflection and full-horizon canopy indexing so leaf fall is visible across distant trees.
+- Added wind-tilted physical rain (`PhysicalRainEngine`, `PhysicalRainRenderer`, `RainSpectrum`, `RainTrace`) with multi-spectrum droplet sizes, storm mist/drizzle transitions, shelter raycasting and synchronized splashes.
+- Added **FreshGen Particles...** directly to Minecraft's **Options** screen (`FreshParticlesScreen`) with toggles and sliders for leaf amount and render distance, rain density, render distance and splashes, and azalea fireflies.
+
+**Living Trees, Nocturnal Azalea & Pale Oak**
+
+- Removed decorative ground azalea bushes/saplings from FreshGenerator's surface and underground biome decoration passes so forest floors and caves stay clear.
+- Added a nocturnal cycle for living **Lunar Azalea** trees (`AzaleaNocturnalCycle`, `AzaleaCrownLightMixin`, `AzaleaFireflyEngine`): saplings grow and self-seed sparsely at night on the surface (capped to keep trees rare and prevent underground spread), while mature azalea crowns emit a soft glow and host subtle, size-scaled fireflies until dawn.
+- Added dynamic branch axis and thickness checks for Pale Oak **Creaking Hearts** and resin spread (`PaleHeartSupportMixin`, `PaleResinSupportMixin`).
+- Added deterministic conversion of baked-in vanilla trees inside Minecraft 26.4 `minecraft:abandoned_camp/*` templates into rooted living trees without altering camp poles or campfires (`StructureTrees`), plus cherry architecture/ecology refinements.
+
+**Soils, Coastal Lowlands, Surface Patches & Lava Tubes**
+
+- Added slope- and moisture-aware soil catenas (`BiomeSoil`, `AridHighlandsSoil`, `CloudForestSoil`, `SemiDesertSoil`) and habitat ground cover (`HabitatDecor`, `MountainRelief`, `CloudMoisture`) across FreshGenerator's transitional land biomes, and resolved micro-biome surface islands before river carving (`SurfacePatches`).
+- Fixed the off-by-one coastal elevation check (`g < 63`) in `BiomeMicroDecor` so dry coastal flats at `Y = 62` (such as `dry_woodland` and `monsoon_forest`) receive full ground flora and understory instead of staying bare, and broke up circular vanilla clay/sand/gravel disk rings on shallow coastal flats (`WaterDisks`).
+- Improved volcanic underground dressing (`MagmaVents`, `TubeInterior`, `LavaTubes`): magma vent deposits read actual heat sources after veins and channels finish, and collapsed lava-tube skylights use the exact tube model during `FEATURES`.
+- **Clean release packaging:** removed the generated build provenance manifest (`freshgenerator-worldgen-manifest.json`) from the game JAR (validated from `build/generated/worldgen/` during build/CI) and kept all audit/smoke/test observers out of the shipped JAR.
+
+**Verification & limitations**
+
+- **Build & automated tests:** `gradle clean check build` passed `1,070 / 1,070` Java tests (`0` failed, `0` skipped; `878` generated worldgen resources), `validate_release.py` passed, Python suite passed `162` tests (`15` skipped), and pure-model forest (`64` seeds × `1,048,576` positions) and cave (`2,000,000` sites) supplemental checks passed.
+- **Final JAR runtime audit (Meteo-zond, Minecraft 26.4, Fabric Loader 0.20.1, Fabric API 0.169.3+26.4, Java 25, seed `42`):** exact final JAR booted cleanly (`0` errors, `73` Overworld biomes on `freshgenerator:highlands_v2`, `Y [-112, 319]`), `audit_area` over `192×192` at `(0, 0)` reported `0` surface defects across all detectors (`fluids`, `water`, `survival`, `shapes`, `leaves`, `gravity`, `trees`, `floating`, `seams`).
+- **Paired TerraBlender check (Meteo-zond):** verified `FreshGenerator` + `TerraBlender 26.3.0.0.10` + `GlitchCore 26.3.0.0.6` + `Biomes O' Plenty 26.3.0.0.31` registering all `59` BOP Overworld biomes (`44.3%` coverage across `40` distinct BOP biomes + `16` FreshGenerator land biomes on `freshgenerator:highlands_v2`).
+- **Limitations:** two global `noise_settings` terrain generators cannot merge their density graphs simultaneously in one Overworld — use **Yield Relief to Mod** to pick an external terrain generator while retaining FreshGenerator's living trees, wind/leaves/rain and fireflies. Custom sky/volumetric cloud experiments are not included in `1.0.0` (standard vanilla sky/clouds and external shaders such as Iris/Photon work normally).
+
+### In 0.9.9.5 BETA
 
 **Trees and forests**
 
@@ -202,17 +245,60 @@ If a dependency cannot be resolved, add `--init-script scripts/central-fallback.
 
 ## Русский
 
-### Установка 0.9.9.5 BETA
+### Установка 1.0.0
 
-1. Нужны Minecraft Java **26.4**, Java **25+**, Fabric Loader **0.20.1+** и Fabric API **0.169.0+** для 26.4. Для сборки использована версия `0.169.3+26.4`.
-2. Сделайте резервную копию мира и остановите игру и сервер. Замените старый JAR FreshGenerator в `mods` на клиенте и сервере файлом [FreshGenerator-Fabric-26.4-0.9.9.5-beta.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v0.9.9.5-beta/FreshGenerator-Fabric-26.4-0.9.9.5-beta.jar). Оставьте одну копию.
-3. Для всех изменений создайте новый мир типа **«По умолчанию»**. Старые чанки сохранятся. На границе с новыми возможны швы.
+1. Нужны Minecraft Java **26.4**, Java **25+**, Fabric Loader **0.20.1+** и Fabric API **0.169.0+** для 26.4 (сборка и проверки выполнены с `0.169.3+26.4`).
+2. Сделайте резервную копию мира и остановите клиент и сервер. Удалите старый JAR FreshGenerator из папки `mods` и положите [FreshGenerator-Fabric-26.4-1.0.0.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.0/FreshGenerator-Fabric-26.4-1.0.0.jar) на клиент и сервер. В папке должна остаться ровно одна копия мода.
+3. Для всех нововведений создайте новый мир типа **«FreshGenWorld»**; при желании нажмите **«Настроить»** на вкладке «Мир», чтобы задать рельеф, климат, деревья, деревни, биомы, руды и совместимость с другими модами. Существующие чанки миров `0.9.9.5 BETA` сохраняются: с пресетом **«По умолчанию»** высоты рельефа совпадают с `0.9.9.5 BETA` за исключением точечных правок кромки берегов на 1 блок (`0,49%` поверхностных колонок в окне `256×256` на сиде `42`, `max_depth = 1`, `0` поднятых/опущенных блоков суши), а новые чанки получат обновлённые почвы, прибрежную растительность, ночные азалии и оформление пещер.
 
-SHA-256 · `6537d0b1600b5e63a734bf65ccea0fa9e0d8ac75a803de632b35d93c4d0057b2`
+- Файл: `FreshGenerator-Fabric-26.4-1.0.0.jar` (`3 042 777` байт)
+- SHA-256: `d4b377428f2ee476830e13ab90c583c87bf188d4d203b6aace9237964af54e7c`
 
-**Совместимость.** FreshGenerator заменяет набор мира `minecraft:normal` («По умолчанию»). В своём мире он выключает все карверы пещер (в том числе добавленные другими модами) и использует свои наборы кораблекрушений, подводных руин и монументов. С 0.9.4 он использует и свои наборы деревень и аванпостов разбойников (`freshgenerator:villages`, `freshgenerator:pillager_outposts`, собраны из ванильных списков): моды и датапаки, которые меняют ванильные наборы `minecraft:villages` или `minecraft:pillager_outposts`, в мире FreshGenerator не действуют. Наземные постройки других модов с его реками и озёрами не сверяются. Его миксины оборачивают части генерации чанков (`NoiseChunk`, `NoiseBasedChunkGenerator`, `ChunkGenerator`, `ServerLevel`, `FeaturePlacer`). Поддерживается **Distant Horizons 3.4.0 / 3.4.1** во всех режимах генерации LOD (`RoughSurface`, `BIOMES`, `SURFACE`, `FEATURES`), а неблокирующие кэши и потокобезопасные проходы улучшают совместимость с **C2ME**.
+**Совместимость и старые миры.** FreshGenerator заменяет пресет мира `minecraft:normal` (отображается как **«FreshGenWorld»**). По умолчанию он выключает нативные карверы пещер и использует собственные наборы морских построек, деревень (`freshgenerator:villages`) и аванпостов разбойников (`freshgenerator:pillager_outposts`). В `1.0.0` вкладка **«Совместимость»** редактора мира распознаёт установленные моды на рельеф, биомы, деревья, структуры, сезоны и производительность и позволяет для каждого мира отдельно уступить рельеф внешнему моду («Уступить рельеф моду»), передать сетки структур («Уступить сетки структур»), отключить геологические руды или климатическую снеговую линию, оставить живые деревья, ветер, листопад и дождь поверх чужого рельефа («Живые системы на чужом рельефе») или подключить биомные моды **TerraBlender** (*Biomes O' Plenty*, *Regions Unexplored*, *Nature's Spirit*) прямо на рельеф `freshgenerator:highlands_v2`. Поддержка **Distant Horizons 3.4.0 / 3.4.1** (`RoughSurface`, `BIOMES`, `SURFACE`, `FEATURES`) и **C2ME** сохранена. Поскольку мод регистрирует собственные блоки живых деревьев и их состояние в чанках, удаление мода или откат ниже `0.9.9.5` может привести к потере этих блоков. Настройки редактора сохраняются внутри конкретного мира в `<world>/freshgenerator_world.json` и не влияют на другие сохранения.
 
-### Изменения с 0.9.8-beta.1
+### Изменения с 0.9.9.5 BETA
+
+Эталон для сравнения: `v0.9.9.5-beta` · `FreshGenerator-Fabric-26.4-0.9.9.5-beta.jar` (`2 656 293` байт, SHA-256 `6537d0b1600b5e63a734bf65ccea0fa9e0d8ac75a803de632b35d93c4d0057b2`).
+
+**Интерактивный редактор мира («FreshGenWorld»)**
+
+- Тип мира `minecraft:normal` переименован в **«FreshGenWorld»**, а на экране создания мира активирована кнопка **«Настроить»**, открывающая редактор из 7 вкладок (**«По умолчанию»**, **«Рельеф и вода»**, **«Климат XYZ»**, **«Деревья»**, **«Деревни»**, **«Биомы и руды»**, **«Совместимость»**) со сбросом в пресет **«По умолчанию»** и сводкой параметров.
+- **Рельеф и вода:** переключатели горной системы и рек/озёр, ползунки высоты гор (`0%–250%`), предгорий (`25%–200%`) и контраста рельефа, плавное сжатие вершин ниже `Y = 319` без плоского среза и настройка затопленности поверхности (опускает низины в архипелаги или поднимает сушу при сохранении `sea_level = 63` для пещер, берегов и структур).
+- **Климат XYZ:** общая температура, общая влажность, масштаб климатических поясов, раздельное растяжение по `X` и `Z`, высотное охлаждение (`Y`) и сдвиг снеговой линии. Изменения рельефа и климата применяются один раз при загрузке мира через компилятор графа плотностей (`FreshDensityRewriter`) без дублирования файлов датапака.
+- **Деревья:** включение живых деревьев, средняя высота крон (`50%–160%`), живой рост саженцев, самосев леса и индивидуальные ползунки популяции (`0%–200%`) для всех 12 пород (дуб, тёмный дуб, берёза, тополь, ель, сосна, тропическое дерево, акация, вишня, мангровое дерево, бледный дуб, лунная азалия).
+- **Деревни:** выбор режима роста деревень («Ванильные», «Компактные», «По умолчанию», «Крупные города»), частота появления (`0%–200%`), переключатели дорог между деревнями, подпорных стен и мелких деталей.
+- **Биомы и руды:** переключатели геологических руд (выключение возвращает стандартное или модовое распределение руд), климатической снеговой линии, наземных и пещерных биомов FreshGenWorld, а также фильтр декора по конкретному биому или глобально (`*`) в 6 категориях (осыпи и камни, кусты и подлесок, трава и цветы, грибы/мох/подстилка, водный и береговой декор, пещерный декор).
+- **Совместимость и TerraBlender:** автоматическое определение сторонних модов (`ModCompatDetector`), кнопка автонастройки под установленные моды, работа живых деревьев и погодных частиц на чужом рельефе и мост для регионов **TerraBlender** (`data/terrablender/tags/dimension_type/overworld_regions.json` + `TerraBlenderCompatMixin`).
+
+**Ветер, аэродинамический листопад и физичный дождь (клиент)**
+
+- Добавлено непрерывное мировое поле ветра (`WindField`), единое для падающей листвы и осадков вместо локального дрейфа только у камеры.
+- Добавлены 3D-частицы падающих листьев, хвойных иголок и лепестков (`LeafFallEngine`, `LeafAerodynamics`, `ObstacleDeflection`, `ChunkCanopyIndex`) с формами по породам, подхватом порывами, огибанием стволов и блоков и индексацией крон на всю дальность обзора, чтобы листопад был виден и на удалённых деревьях.
+- Добавлен физичный наклонный дождь (`PhysicalRainEngine`, `PhysicalRainRenderer`, `RainSpectrum`, `RainTrace`) с разными режимами осадков от мелкой мороси и штормовой взвеси до ливня, трассировкой укрытий и согласованными брызгами.
+- В стандартное меню **«Настройки»** Minecraft добавлена кнопка **«Частицы FreshGen...»** (`FreshParticlesScreen`) с отдельными настройками плотности и дальности листвы, плотности, дальности и брызг дождя, а также светлячков азалий.
+
+**Живые деревья, лунная азалия и бледный дуб**
+
+- Убраны декоративные кусты и саженцы азалии из наземного и подземного декора биомов FreshGenerator, чтобы не засорять поверхность и пещеры.
+- Добавлен ночной цикл **лунной азалии** (`AzaleaNocturnalCycle`, `AzaleaCrownLightMixin`, `AzaleaFireflyEngine`): саженцы растут и редко самосеются ночью на поверхности (с ограничением дистанции, без бесконтрольного разрастания под землёй), а кроны взрослых деревьев мягко светятся и собирают вокруг себя аккуратных светлячков, число которых зависит от размера дерева.
+- Добавлены проверки связанности и толщины живых ветвей бледного дуба для работы **скрипучего сердца** и распространения смолы (`PaleHeartSupportMixin`, `PaleResinSupportMixin`).
+- Встроенные ванильные деревья из шаблонов `minecraft:abandoned_camp/*` в Minecraft 26.4 детерминированно преобразуются в укоренённые живые деревья без изменения столбов палаток и костров (`StructureTrees`); уточнены архитектура и экология вишни.
+
+**Почвы, прибрежные низины, патчи поверхности и лавовые трубки**
+
+- Добавлены почвенные катены (`BiomeSoil`, `AridHighlandsSoil`, `CloudForestSoil`, `SemiDesertSoil`) и покров по уклону и влажности (`HabitatDecor`, `MountainRelief`, `CloudMoisture`) для переходных биомов суши, а также предварительная очистка мелких островков биомов до прорезания рек (`SurfacePatches`).
+- Исправлена ошибка порога высоты на 1 блок (`g < 63`) в `BiomeMicroDecor`, из-за которой сухие прибрежные равнины на `Y = 62` (например, `dry_woodland` и `monsoon_forest`) оставались без травы и подлеска; на мелководных отмелях разбиты искусственные круглые пятна глины, песка и гравия (`WaterDisks`).
+- Доработано оформление вулканических пещер (`MagmaVents`, `TubeInterior`, `LavaTubes`): отложения у магмовых жерл опираются на фактические источники жара после прокладки жил и каналов, а провалы в своде лавовых трубок определяются по точной модели трубки.
+- **Чистый игровой JAR:** сборочный манифест `freshgenerator-worldgen-manifest.json` исключён из игрового JAR (проверяется из `build/generated/worldgen/` при сборке и в CI), а тестовые, аудиторские и дымовые наблюдатели не попадают в релизный артефакт.
+
+**Проверки и ограничения**
+
+- **Сборка и автотесты:** `gradle clean check build` — прошли `1 070 / 1 070` Java-тестов (`0` ошибок, `0` пропусков; `878` сгенерированных ресурсов датапака), пройден `validate_release.py`, прошли `162` Python-теста (`15` пропущено) и чистые модельные проверки леса (`64` сида × `1 048 576` точек) и пещер (`2 000 000` точек).
+- **Проверка финального JAR (Метео-зонд, Minecraft 26.4, Fabric Loader 0.20.1, Fabric API 0.169.3+26.4, Java 25, сид `42`):** финальный артефакт запустился без ошибок (`0` записей `ERROR`, `73` биома Верхнего мира на `freshgenerator:highlands_v2`, `Y [-112, 319]`), сканирование `audit_area` на окне `192×192` в `(0, 0)` показало `0` поверхностных дефектов по всем детекторам (`fluids`, `water`, `survival`, `shapes`, `leaves`, `gravity`, `trees`, `floating`, `seams`).
+- **Парная проверка с TerraBlender (Метео-зонд):** проверена связка `FreshGenerator` + `TerraBlender 26.3.0.0.10` + `GlitchCore 26.3.0.0.6` + `Biomes O' Plenty 26.3.0.0.31` — зарегистрированы все `59` биомов BOP Верхнего мира (`44,3%` площади в `40` различных биомах BOP + `16` наземных биомов FreshGenerator поверх `freshgenerator:highlands_v2`).
+- **Ограничения:** два глобальных генератора рельефа (`noise_settings`) не могут одновременно объединять свои графы плотности в одном Верхнем мире — используйте переключатель **«Уступить рельеф моду»**, если нужен рельеф стороннего мода с сохранением живых деревьев, ветра, листопада, дождя и светлячков FreshGenerator. Экспериментальные рендеры неба и объёмных облаков в `1.0.0` не входят (работают стандартное небо/облака Minecraft и внешние шейдеры вроде Iris/Photon).
+
+### В 0.9.9.5 BETA
 
 **Деревья и леса**
 

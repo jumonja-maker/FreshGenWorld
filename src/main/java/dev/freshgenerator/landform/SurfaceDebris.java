@@ -6,6 +6,8 @@ import dev.freshgenerator.core.Landforms;
 import dev.freshgenerator.core.hydro.BaseTerrain;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.hydrology.HydrologyDensity;
+import dev.freshgenerator.hydrology.SeaReach;
+import dev.freshgenerator.core.hydro.HydroModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.resources.Identifier;
@@ -77,8 +79,19 @@ public record SurfaceDebris() implements Feature {
         if (!(generator instanceof NoiseBasedChunkGenerator noise)) return false;
         NoiseGeneratorSettings settings = noise.generatorSettings().value();
         RandomState state = level.getLevel().getChunkSource().randomState();
+        dev.freshgenerator.core.tree.FreshWorldConfig cfg = dev.freshgenerator.underground.FreshWorldSettings.of(state);
+        if (!cfg.isDecorEnabled("*", dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.SURFACE_DEBRIS)) return false;
         HydroField field = HydrologyDensity.field(state, settings);
         if (field == null) return false;
+        if (!cfg.disabledDecorByBiome().isEmpty()) {
+            int x0 = origin.getX() & ~15, z0 = origin.getZ() & ~15;
+            int centerY = Math.max(level.getMinY(), level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x0 + 8, z0 + 8));
+            String centerBiome = level.getBiome(new BlockPos(x0 + 8, centerY, z0 + 8))
+                    .unwrapKey().map(k -> k.identifier().toString()).orElse("");
+            if (!cfg.isDecorEnabled(centerBiome, dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.SURFACE_DEBRIS)) {
+                return false;
+            }
+        }
         Context c = new Context(level, state, settings, field, origin);
         c.noise = noise; c.random = state;
         boolean any = c.hotSprings();
@@ -151,6 +164,7 @@ public record SurfaceDebris() implements Feature {
         final WorldGenLevel level;
         final HydroField field;
         final BaseTerrain terrain;
+        final SeaReach sea;
         final long seed;
         final int x0, z0;
         final DensitySampler zoneT, moisture;
@@ -178,6 +192,7 @@ public record SurfaceDebris() implements Feature {
             zoneT = climate.zoneT;
             moisture = climate.moisture;
             landforms = LandformDensity.world(state, settings);
+            sea = SeaReach.of(state, terrain);
             patches = patchesOf(seed);
             for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) ground[dz * 16 + dx] = findGround(x0 + dx, z0 + dz);
         }
@@ -213,6 +228,10 @@ public record SurfaceDebris() implements Feature {
         boolean debrisLand(Holder<Biome> b) {
             if (b.is(BiomeTags.IS_OCEAN) || b.is(BiomeTags.IS_BEACH) || b.is(BiomeTags.IS_RIVER) || b.is(BiomeTags.IS_BADLANDS)) return false;
             String id = b.unwrapKey().map(k -> k.identifier().toString()).orElse("");
+            if (random != null && !dev.freshgenerator.underground.FreshWorldSettings.of(random)
+                    .isDecorEnabled(id, dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.SURFACE_DEBRIS)) {
+                return false;
+            }
             return !id.equals("minecraft:desert") && !id.equals("minecraft:mushroom_fields") && !id.equals("freshgenerator:salt_flat")
                     && !id.equals("minecraft:stony_shore");
         }
@@ -315,7 +334,7 @@ public record SurfaceDebris() implements Feature {
         }
         static boolean soil(BlockState s) {
             return s.is(Blocks.GRASS_BLOCK) || s.is(Blocks.DIRT) || s.is(Blocks.COARSE_DIRT) || s.is(Blocks.PODZOL) || s.is(Blocks.ROOTED_DIRT)
-                    || s.is(Blocks.MOSS_BLOCK) || s.is(Blocks.SNOW_BLOCK) || s.is(Blocks.MYCELIUM);
+                    || s.is(Blocks.MOSS_BLOCK) || s.is(Blocks.PALE_MOSS_BLOCK) || s.is(Blocks.SNOW_BLOCK) || s.is(Blocks.MYCELIUM);
         }
         BlockState talusBlock(int x, int z, boolean volcanic, double moisture, Holder<Biome> b) {
             double u = unit(x * 7L + 13, z * 11L + 5);
@@ -767,16 +786,11 @@ public record SurfaceDebris() implements Feature {
                 if (floor < 62 - FLAT_DEPTH || floor > 63) continue;
                 BlockState top = get(x, floor, z);
                 if (!(top.is(Blocks.SAND) || top.is(Blocks.GRAVEL) || top.is(Blocks.DIRT) || top.is(Blocks.CLAY))) continue;
-                boolean under = !get(x, floor + 1, z).getFluidState().isEmpty();
-                if (!under && floor > 63) continue;
                 field.column(x, z, col);
-                if (col.wet()) continue;                                 // the water of the drainage model, not the sea
-                if (!under && col.effectiveWater() == dev.freshgenerator.core.hydro.HydroModel.NO_WATER && col.wetDistance > 3) {
-                    // A dry shore column only right at the sea.
-                    boolean bySea = false;
-                    for (int[] d : DIRS) if (!get(x + d[0], floor, z + d[1]).getFluidState().isEmpty() || !get(x + d[0], floor + 1, z + d[1]).getFluidState().isEmpty()) { bySea = true; break; }
-                    if (!bySea) continue;
-                }
+                if (col.wet() || col.seaFree) continue;
+                // effectiveWater() can still say Y62 when solid ground occupies Y62.
+                // Test the actual source above the bed or beside the exposed shore.
+                if (!tidalContact(x, floor, z)) continue;
                 int q = (dx >> 3) | (dz >> 3) << 1;
                 if (Double.isNaN(shelter[q])) shelter[q] = shelter(x0 + (dx & 8) + 4, z0 + (dz & 8) + 4);
                 if (shelter[q] < FLAT_SHELTER) continue;
@@ -788,6 +802,18 @@ public record SurfaceDebris() implements Feature {
             }
             return any;
         }
+        private boolean tidalContact(int x, int floor, int z) {
+            if (floor < HydroModel.SEA_WATER) return tidalSource(x, z);
+            for (int[] d : DIRS) if (tidalSource(x + d[0], z + d[1])) return true;
+            return false;
+        }
+
+        private boolean tidalSource(int x, int z) {
+            BlockState water = get(x, HydroModel.SEA_WATER, z);
+            return water.is(Blocks.WATER) && water.getFluidState().isSource()
+                    && (sea.fineSea(x, z) || field.deltaAt(x, z) != null);
+        }
+
         /** Share of land (the ground of the model over the sea) on rings 48 and 96 blocks round a point, or 1 within a delta. */
         double shelter(int x, int z) {
             if (field.deltaAt(x, z) != null) return 1;
@@ -1266,6 +1292,15 @@ public record SurfaceDebris() implements Feature {
                     || s.getBlock() instanceof dev.freshgenerator.tree.DynamicBranchBlock
                     || s.is(net.minecraft.tags.BlockTags.LEAVES)
                     || s.is(net.minecraft.tags.BlockTags.LOGS)) continue;
+            // New peat and lava covers must not punch holes in bogs or spring rims.
+            // Restrict the additional ground types to the relevant custom biomes.
+            if (s.is(Blocks.PALE_MOSS_BLOCK) || s.is(Blocks.BLACKSTONE) || s.is(Blocks.SMOOTH_BASALT)) {
+                var key = level.getChunk(x >> 4, z >> 4).getBiome(x, y, z).unwrapKey().orElse(null);
+                if (key != null && key.identifier().getNamespace().equals("freshgenerator")) {
+                    String path = key.identifier().getPath();
+                    if (path.equals("mire") || path.equals("volcanic_field") || path.equals("tundra") || path.equals("paramo")) return y;
+                }
+            }
             return Context.natural(s) ? y : Integer.MIN_VALUE;
         }
         return Integer.MIN_VALUE;

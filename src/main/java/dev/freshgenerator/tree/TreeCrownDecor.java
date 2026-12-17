@@ -1,5 +1,6 @@
 package dev.freshgenerator.tree;
 
+import dev.freshgenerator.core.ForestEcology;
 import dev.freshgenerator.core.GradientNoise;
 import dev.freshgenerator.core.tree.*;
 import java.util.Set;
@@ -11,6 +12,8 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.BlockItemStateProperties;
@@ -22,6 +25,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.CreakingHeartState;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.phys.shapes.CollisionContext;
 
 /** Decorations of a natural tree after its buffered write succeeds. Each position is checked
  * against the live tree, build limits, the feature write window and its road/structure guard. */
@@ -50,7 +56,7 @@ public final class TreeCrownDecor {
     public static void decorate(WorldGenLevel level,BlockPos base,TreeSpecies species,TreeSiteForces site,
                                 TreeVoxelGraph tree,long seed,LocalTreeBuffer.Protection protect){
         if(tree.size()==0)return;
-        new TreeCrownDecor(level,base,species,site,tree,seed,protect).apply();
+        new TreeCrownDecor(level,base,species,site,tree,seed,protect).apply(site);
     }
 
     private boolean allowed(BlockPos p){
@@ -74,10 +80,11 @@ public final class TreeCrownDecor {
         return block instanceof DynamicBranchBlock wood && !(wood instanceof DynamicSurfaceRootBlock)
                 && wood.family()==WoodFamily.of(species);
     }
-    private void apply(){
+    private void apply(TreeSiteForces site){
         if(species==TreeSpecies.PALE_OAK && biome.equals("pale_garden") && unit(0x5A2FL)<.10) heart();
         double bees=nestChance(species,biome);
         if(bees>0 && unit(0x834F1L)<bees) nest();
+        if(species==TreeSpecies.CHERRY) cherryPetals(site);
         if((species==TreeSpecies.SPRUCE || species==TreeSpecies.PINE) && (ecotype==TreeEcotype.OLD_GROWTH || maturity>=0.52)) podzol();
         if((species==TreeSpecies.OAK || species==TreeSpecies.DARK_OAK || species==TreeSpecies.BIRCH || species==TreeSpecies.PALE_OAK)
                 && maturity>=0.55 && tree.size()>=14) broadleafHumus();
@@ -100,6 +107,73 @@ public final class TreeCrownDecor {
                 BlockPos q=p.below();
                 if(empty(q.below()))add(q,MangrovePropaguleBlock.createNewHangingPropagule((int)(chance(p,0x533DA)*5)));
             } else if(!pale && select<(jungle?.135:mangrove?.16:.075) && solidCrownLeaf(i)) vine(p);
+        }
+    }
+
+    /** A single fall at establishment, biased towards the exposed, flowering side.
+     * Keep biome flower patches intact and count a deep column of leaves only once. */
+    private void cherryPetals(TreeSiteForces site){
+        if(tree.leafCount()<64)return;
+        // Worldgen gap recruits also run tree decoration, then grow to stage 15 in ticks.
+        // Do not deposit petals on their first, juvenile pass.
+        var soil=level.getBlockState(base.below());
+        if(!(soil.getBlock() instanceof DynamicRootySoilBlock) || soil.getValue(DynamicRootySoilBlock.STAGE)!=15)return;
+        final int r=TreeVoxelGraph.REACH, side=2*r+1;
+        byte[] roof=new byte[side*side]; // relative y <= TreeVoxelGraph.MAX_Y (63)
+        for(int i=0;i<tree.leafCount();i++){
+            int at=(tree.leafZ(i)+r)*side+tree.leafX(i)+r;
+            roof[at]=(byte)Math.max(roof[at],tree.leafY(i));
+        }
+        for(int i=0;i<roof.length;i++){
+            if(roof[i]<4)continue;
+            int dx=i%side-r,dz=i/side-r;
+            if(dx*dx+dz*dz<4)continue;
+            BlockPos top=base.offset(dx,roof[i],dz);
+            double patch=ForestEcology.noise(seed^0x29EC59L,dx/3.,dz/3.);
+            double density=(.14+.25*patch)*Math.clamp(site.branchVigor(dx,dz),.35,1.3)
+                    *(1-.55*site.competition());
+            if(chance(top,0x4CE335L)>=density)continue;
+            BlockPos p=petalLanding(level,base,tree,top);
+            if(p==null)continue;
+            int amount=1+(int)(chance(p,0x159A3L)*(patch>.16?3:2));
+            add(p,Blocks.PINK_PETALS.defaultBlockState().setValue(FlowerBedBlock.AMOUNT,amount)
+                    .setValue(FlowerBedBlock.FACING,HORIZONTAL[(int)(chance(p,0x22069L)*4)]));
+        }
+    }
+
+    /** A competing crown or roof intercepts light. Only this cherry's own foliage
+     * may intervene between the visible flowers and bare, dry, natural ground. */
+    static BlockPos petalLanding(WorldGenLevel level,BlockPos base,TreeVoxelGraph tree,BlockPos top){
+        if(!level.isInsideBuildHeight(top) || !DynamicTreeWorldgen.canReadTerrain(level,top))return null;
+        var surface=level instanceof ServerLevel ? Heightmap.Types.WORLD_SURFACE : Heightmap.Types.WORLD_SURFACE_WG;
+        if(level.getHeight(surface,top.getX(),top.getZ())>top.getY()+1)return null;
+        int dx=top.getX()-base.getX(),dz=top.getZ()-base.getZ();
+        var p=top.mutable();
+        for(int y=top.getY();y>=Math.max(level.getMinY(),base.getY()-7);y--){
+            p.setY(y);
+            var state=level.getBlockState(p);
+            if(state.is(Blocks.CHERRY_LEAVES) && state.getFluidState().isEmpty()
+                    && tree.leafIndexAt(dx,y-base.getY(),dz)>=0)continue;
+            if(y==top.getY())return null;
+            if(state.isAir())continue;
+            if((state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT)) && level.getBlockState(p.above()).isAir()
+                    && state.isFaceSturdy(level,p,Direction.UP))return p.above();
+            return null;
+        }
+        return null;
+    }
+
+    /** A later feature can replace the ground even below an already validated petal patch.
+     * Check only this chunk at the end of decoration. findBlocks skips sections without
+     * petals by palette. Finish the read before mutating the palette or the height map. */
+    public static void finishPetals(WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk) {
+        var loose = new java.util.ArrayList<BlockPos>();
+        chunk.findBlocks(s -> s.is(Blocks.PINK_PETALS), (pos, state) -> {
+            if (!state.canSurvive(level, pos)) loose.add(pos.immutable());
+        });
+        for (var pos : loose) {
+            if (level.ensureCanWrite(pos) && level.getBlockState(pos).is(Blocks.PINK_PETALS))
+                level.setBlock(pos, Blocks.AIR.defaultBlockState(), WRITE);
         }
     }
 
@@ -127,13 +201,31 @@ public final class TreeCrownDecor {
             double score=(tree.radius(i)>=8 ? 0.0 : 10.0)+chance(p,0x76DE1L);
             if(score>=rank || !allowed(p) || !standing(p))continue;
             var st=level.getBlockState(p);
-            if(st.getValue(DynamicBranchBlock.WATERLOGGED) || !standing(p.above()) || !standing(p.below()))continue;
+            if(st.getValue(DynamicBranchBlock.WATERLOGGED) || !allowed(p.above()) || !allowed(p.below())
+                    || !standing(p.above()) || !standing(p.below()))continue;
+            var upper=level.getBlockState(p.above());var lower=level.getBlockState(p.below());
+            if(upper.getValue(DynamicBranchBlock.WATERLOGGED) || lower.getValue(DynamicBranchBlock.WATERLOGGED)
+                    || !DynamicBranchBlock.supportsHeart(upper,Direction.DOWN)
+                    || !DynamicBranchBlock.supportsHeart(lower,Direction.UP))continue;
             var heart=Blocks.CREAKING_HEART.defaultBlockState().setValue(CreakingHeartBlock.AXIS,Direction.Axis.Y);
             if(!CreakingHeartBlock.hasRequiredLogs(heart,level,p))continue;
             best=p;rank=score;
         }
-        if(best!=null)level.setBlock(best,Blocks.CREAKING_HEART.defaultBlockState().setValue(CreakingHeartBlock.AXIS,Direction.Axis.Y)
-                .setValue(CreakingHeartBlock.STATE,CreakingHeartState.DORMANT).setValue(CreakingHeartBlock.NATURAL,true),WRITE);
+        if(best==null)return;
+        // Widen only the two connected supports of a natural heart so resin always has full faces.
+        var up=best.above();var down=best.below();
+        var upper=level.getBlockState(up);var lower=level.getBlockState(down);
+        boolean widenUp=DynamicBranchBlock.radius(upper)<8,widenDown=DynamicBranchBlock.radius(lower)<8;
+        if(widenUp && !level.setBlock(up,upper.setValue(DynamicBranchBlock.RADIUS,8),WRITE))return;
+        if(widenDown && !level.setBlock(down,lower.setValue(DynamicBranchBlock.RADIUS,8),WRITE)){
+            if(widenUp)level.setBlock(up,upper,WRITE);
+            return;
+        }
+        if(!level.setBlock(best,Blocks.CREAKING_HEART.defaultBlockState().setValue(CreakingHeartBlock.AXIS,Direction.Axis.Y)
+                .setValue(CreakingHeartBlock.STATE,CreakingHeartState.DORMANT).setValue(CreakingHeartBlock.NATURAL,true),WRITE)){
+            if(widenUp)level.setBlock(up,upper,WRITE);
+            if(widenDown)level.setBlock(down,lower,WRITE);
+        }
     }
     static double nestChance(TreeSpecies species,String biome){
         if(species==TreeSpecies.CHERRY)return .05;
@@ -319,21 +411,92 @@ public final class TreeCrownDecor {
             if(braced)continue;
             var state=level.getBlockState(nest);
             hive.emptyAllLivingFromHive(null,state,BeehiveBlockEntity.BeeReleaseStatus.EMERGENCY);
+            if(level.getBlockEntity(nest)!=hive)continue;
             if(!hive.isEmpty()){
-                // If entities could not be released, their data travels in the item. Never remove
-                // an occupied nest on a server that has disabled item drops.
-                if(!level.getGameRules().get(GameRules.BLOCK_DROPS))continue;
-                var stack=new ItemStack(Blocks.BEE_NEST);
-                var data=hive.collectComponents();
-                var bees=data.get(DataComponents.BEES);
-                if(bees==null)continue;
-                stack.set(DataComponents.BEES,bees);
-                stack.set(DataComponents.BLOCK_STATE,BlockItemStateProperties.EMPTY.with(BeehiveBlock.HONEY_LEVEL,state));
-                Block.popResource(level,nest,stack);
-            }else if(player!=null && !player.preventsBlockDrops()){
+                // A failed emergency release still owns live occupants. Remove the old nest only
+                // when the item or its supported replacement has actually accepted the colony.
+                boolean drops=level.getGameRules().get(GameRules.BLOCK_DROPS)
+                        && (player==null || !player.preventsBlockDrops());
+                if(drops && dropColony(level,nest,state,hive))continue;
+                if(!settleColony(level,nest,state,hive,removed,foliage))
+                    org.slf4j.LoggerFactory.getLogger("FreshGenerator").warn(
+                            "Preserved occupied bee nest at {}: no safe transfer after emergency release",nest);
+                continue;
+            }
+            if(player!=null && !player.preventsBlockDrops()){
                 Block.dropResources(state,level,nest,hive,player,player.getMainHandItem());
             }
             level.removeBlock(nest,false);
         }
     }
+
+    static DataComponentMap colonyContents(BlockState state,BeehiveBlockEntity hive){
+        var bees=hive.collectComponents().get(DataComponents.BEES);
+        if(bees==null || bees.bees().size()!=hive.getOccupantCount() || hive.isEmpty())return DataComponentMap.EMPTY;
+        return DataComponentMap.builder().set(DataComponents.BEES,bees)
+                .set(DataComponents.BLOCK_STATE,BlockItemStateProperties.EMPTY.with(BeehiveBlock.HONEY_LEVEL,state)).build();
+    }
+
+    private static boolean dropColony(ServerLevel level,BlockPos nest,BlockState state,BeehiveBlockEntity hive){
+        var contents=colonyContents(state,hive);
+        if(contents.isEmpty())return false;
+        var stack=new ItemStack(Blocks.BEE_NEST);
+        stack.applyComponents(contents);
+        var item=new ItemEntity(level,nest.getX()+.5,nest.getY()+.5,nest.getZ()+.5,stack);
+        item.setDefaultPickUpDelay();
+        if(!level.addFreshEntity(item))return false;
+        if(level.getBlockEntity(nest)==hive && level.removeBlock(nest,false))return true;
+        item.discard();
+        return false;
+    }
+
+    /** No drops, missing component or entity spawn denied: use a free bank below the crown.
+     * Never replace plants, place in water, brace on the disappearing tree or enter unloaded chunks. */
+    static BlockPos landing(WorldGenLevel level,BlockPos nest,BlockState state,Set<BlockPos> removed,
+                            Map<BlockPos,Integer> foliage){
+        for(var column:BlockPos.spiralAround(nest,2,Direction.EAST,Direction.SOUTH)){
+            if(!level.hasChunkAt(column))continue;
+            for(int n=1;n<=48;n++){
+                var p=column.below(n);
+                var floor=p.below();
+                if(!level.isInsideBuildHeight(floor) || !level.getBlockState(p).isAir())break;
+                var support=level.getBlockState(floor);
+                if(support.isAir())continue;
+                if(removed.contains(p) || removed.contains(floor) || foliage.containsKey(p)
+                        || foliage.containsKey(floor) || DynamicRootySoilBlock.Substrate.from(support)==null
+                        || !support.isFaceSturdy(level,floor,Direction.UP))break;
+                var exit=p.relative(state.getValue(BeehiveBlock.FACING));
+                // BeehiveBlockEntity.setChanged probes fire in the whole 3x3x3 neighbourhood.
+                if(level.hasChunkAt(p.offset(-1,0,-1)) && level.hasChunkAt(p.offset(1,0,-1))
+                        && level.hasChunkAt(p.offset(-1,0,1)) && level.hasChunkAt(p.offset(1,0,1))
+                        && level.getBlockState(exit).isAir()
+                        && level.ensureCanWrite(p) && level.isUnobstructed(state,p,CollisionContext.empty()))return p;
+                break;
+            }
+        }
+        return null;
+    }
+
+    private static boolean settleColony(ServerLevel level,BlockPos nest,BlockState state,BeehiveBlockEntity hive,
+                                        Set<BlockPos> removed,Map<BlockPos,Integer> foliage){
+        if(level.getBlockEntity(nest)!=hive)return false;
+        var target=landing(level,nest,state,removed,foliage);
+        if(target==null || !level.getWorldBorder().isWithinBounds(target))return false;
+        var data=hive.saveWithoutMetadata(level.registryAccess());
+        if(!level.setBlock(target,state,WRITE))return false;
+        boolean moved=false;
+        try{
+            if(!(level.getBlockEntity(target) instanceof BeehiveBlockEntity landed))return false;
+            var errors=new ProblemReporter.Collector();
+            landed.loadWithComponents(TagValueInput.create(errors,level.registryAccess(),data));
+            if(errors.hasErrors() || landed.getOccupantCount()!=hive.getOccupantCount()
+                    || level.getBlockEntity(nest)!=hive || !level.removeBlock(nest,false))return false;
+            moved=true;
+            landed.setChanged();
+            return true;
+        }finally{
+            if(!moved && level.getBlockState(target)==state)level.removeBlock(target,false);
+        }
+    }
 }
+

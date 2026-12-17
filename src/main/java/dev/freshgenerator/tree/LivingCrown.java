@@ -1,6 +1,8 @@
 package dev.freshgenerator.tree;
 
 import dev.freshgenerator.core.GradientNoise;
+import dev.freshgenerator.core.hydro.CloudMoisture;
+import dev.freshgenerator.hydrology.CloudForestSoil;
 import dev.freshgenerator.core.tree.TreeSpecies;
 import dev.freshgenerator.tree.TreeVitalityRuntime.Tree;
 import net.minecraft.core.BlockPos;
@@ -163,6 +165,17 @@ final class LivingCrown {
         return x*x+z*z;
     }
 
+    /** A surviving end of a pruned lateral cherry limb can release a single upright bud.
+     * No exception for a topped stem, an undamaged leader or a cut across the trunk. A
+     * successful extension makes the old end nonterminal, consuming this opportunity. */
+    static boolean cherryRenewal(TreeSpecies species,BlockPos soil,BlockPos tip,Set<BlockPos> scars) {
+        if(species!=TreeSpecies.CHERRY || scars.isEmpty() || tip.getY()<soil.getY()+3)return false;
+        int dx=tip.getX()-soil.getX(),dz=tip.getZ()-soil.getZ();
+        if(dx*dx+dz*dz<9 || scars.contains(tip) || scars.contains(tip.above()))return false;
+        return dx!=0 && scars.contains(dx>0?tip.east():tip.west())
+                || dz!=0 && scars.contains(dz>0?tip.south():tip.north());
+    }
+
     /** A gap must still be open on a subsequent visit. Compare light at the *outside* of the crown.
      * Lateral light can win over the leading bud, particularly in spreading deciduous species. */
     private Shoot choose(int limit) {
@@ -173,12 +186,17 @@ final class LivingCrown {
         for(var p:sites) {
             int status=buds.getOrDefault(p,0);
             if(status!=0 || feed.get(p)<24 || p.getY()<soil.getY()+Math.max(3,tree.height()*species.openClearFraction()))continue;
+            boolean wounded=cherryRenewal(species,soil,p,scars) && tips.contains(p)
+                    && level.getBlockState(p).is(TreeBlocks.branch(WoodFamily.CHERRY,false));
             int mask=0;
             for(var d:FACES) {
                 if(d==Direction.DOWN)continue;
                 var q=p.relative(d);
-                if(!clear(q) || q.getY()>soil.getY()+limit || distance(q)>reach*reach)continue;
                 boolean up=d==Direction.UP;
+                // A wide, existing limb may lie beyond the adult spread budget. Turn up
+                // there without extending the footprint or growing through the old wound.
+                boolean renewal=up && wounded;
+                if(!clear(q) || q.getY()>soil.getY()+limit || (!renewal && distance(q)>reach*reach))continue;
                 if(up && scaffold.contains(p))continue;
                 if(!up && distance(q)<=distance(p))continue;
                 boolean open=true;
@@ -195,6 +213,7 @@ final class LivingCrown {
                 if((previous&bit)==0)continue;
                 double shape=up ? species.apicalDominance() : 1-species.apicalDominance();
                 double score=sky-(scaffold.contains(p)?1.5:0)+shape*3+feed.get(p)*.018+GradientNoise.unit(seed,q.asLong(),age)*1.7;
+                if(renewal)score+=2.5;
                 // Favour the brighter free side where an adjacent crown used to be.
                 if(!up && level.getBlockState(outer).isAir())score+=1.1;
                 if(best==null || score>best.score)best=new Shoot(p,d,score);
@@ -224,6 +243,23 @@ final class LivingCrown {
         if(!s.getValue(link) && !level.setBlock(p,s.setValue(link,true),FLAGS)) {
             level.setBlock(q,before,FLAGS);
             return false;
+        }
+        // Replacing a full-block leaf with a thin r=1 twig under UPDATE_KNOWN_SHAPE can orphan snow/carpets/vines.
+        var topQ = q.above();
+        if (level.hasChunkAt(topQ)) {
+            var topState = level.getBlockState(topQ);
+            if ((topState.is(Blocks.SNOW) || topState.is(Blocks.MOSS_CARPET) || topState.is(Blocks.PALE_MOSS_CARPET))
+                    && !topState.canSurvive(level, topQ)) {
+                level.setBlock(topQ, topState.getFluidState().createLegacyBlock(), FLAGS);
+            }
+        }
+        for (var sideDir : Direction.Plane.HORIZONTAL) {
+            var sidePos = q.relative(sideDir);
+            if (!level.hasChunkAt(sidePos)) continue;
+            var sideState = level.getBlockState(sidePos);
+            if ((sideState.is(Blocks.VINE) || sideState.is(Blocks.GLOW_LICHEN)) && !sideState.canSurvive(level, sidePos)) {
+                level.setBlock(sidePos, sideState.getFluidState().createLegacyBlock(), FLAGS);
+            }
         }
         buds.remove(p);
         // Widen a thin elbow and the supporting trunk only after real new demand.
@@ -306,7 +342,8 @@ final class LivingCrown {
         for(int y=-1;y<=Math.min(2,species.leafDepth());y++)
             for(int x=-radius;x<=radius;x++)for(int z=-radius;z<=radius;z++) {
                 int r2=x*x+z*z+2*y*y;
-                if(r2==0 || r2>radius*radius || r2>2 && GradientNoise.unit(seed,tip.offset(x,y,z).asLong(),8)<species.porosity())continue;
+                if(r2==0 || r2>radius*radius || Math.abs(x)+Math.abs(y)+Math.abs(z)>5
+                        || r2>2 && GradientNoise.unit(seed,tip.offset(x,y,z).asLong(),8)<species.porosity())continue;
                 var q=tip.offset(x,y,z);
                 if(q.getY()<soil.getY()+3 || !clear(q) || !level.getBlockState(q).isAir())continue;
                 if(level.getBrightness(LightLayer.SKY,q)>=species.minBranchLight())candidates.add(q);
@@ -328,8 +365,26 @@ final class LivingCrown {
         }
     }
 
+    // One measurement on the existing daily visit. Only naturally owned foliage collects
+    // fog. Skylight estimates exposure to open air without tracing rays into unloaded chunks.
+    static double fogDrip(Tree tree, RootWater water, double moisture) {
+        if (!water.complete() || water.supply() >= 1 || tree.leaves().isEmpty()) return 0;
+        var level = tree.level();
+        var soil = tree.soil();
+        if (!level.getBiome(soil).is(CloudForestSoil.BIOME)) return 0;
+        int units = 0, weightedY = 0;
+        for (var p : tree.leaves()) {
+            int open = Math.max(0, level.getBrightness(LightLayer.SKY, p) - 8);
+            units += open;
+            weightedY += open * p.getY();
+        }
+        if (units == 0) return 0;
+        return CloudMoisture.drip(water.supply(), units, weightedY / units, moisture);
+    }
+
     private void step(RootWater water,long now) {
-        int target=(int)Math.round(100*water.supply());
+        var climate=TreeSiteSampler.climate(level,soil);
+        int target=(int)Math.round(100*(water.supply() + fogDrip(tree,water,climate.moisture())));
         reserve=age==1?target:old.reserve()+Math.clamp(target-old.reserve(),-12,16);
         pipes();
         if(!tips.isEmpty() && tree.leaves().isEmpty() && reserve<20 &&
@@ -353,7 +408,6 @@ final class LivingCrown {
             if(supply>=18 && level.getBrightness(LightLayer.SKY,p)>=species.minBranchLight())energy++;
             if(supply<10 && level.getBlockState(p).getFluidState().isEmpty())wilt.add(p);
         }
-        var climate=TreeSiteSampler.climate(level,soil);
         int limit=ceiling(species,initial,GradientNoise.unit(seed,21,0),reserve,climate.temperature());
         Shoot selected=choose(limit);
         int shoots=old.shoots();

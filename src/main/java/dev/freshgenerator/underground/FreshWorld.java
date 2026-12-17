@@ -20,7 +20,11 @@ public final class FreshWorld {
     /** Whether a generator is the current world of the mod (supports both keyed presets and Holder.Direct inlined settings). */
     public static boolean is(ChunkGenerator generator) {
         if (!(generator instanceof NoiseBasedChunkGenerator noise)) return false;
-        var holder = noise.generatorSettings();
+        return matches(noise.generatorSettings());
+    }
+
+    /** Keys are authoritative. Only unkeyed inline settings may use the structural fallback. */
+    public static boolean matches(net.minecraft.core.Holder<NoiseGeneratorSettings> holder) {
         if (holder.is(SETTINGS)) return true;
         return holder.unwrapKey().isEmpty()
                 && dev.freshgenerator.hydrology.FastChunkFill.preliminaryMatches(holder.value());

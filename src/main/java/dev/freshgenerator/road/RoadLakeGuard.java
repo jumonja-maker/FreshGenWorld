@@ -1,5 +1,6 @@
 package dev.freshgenerator.road;
 
+import dev.freshgenerator.underground.FreshWorld;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.hydrology.HydrologyDensity;
 import net.minecraft.core.BlockPos;
@@ -18,15 +19,11 @@ import net.minecraft.world.level.levelgen.RandomState;
 public final class RoadLakeGuard {
     private RoadLakeGuard() { }
     static final int MARGIN = 3;
-    /** The current world's settings (compared by key: no identifier string per spring attempt). */
-    private static final net.minecraft.resources.ResourceKey<net.minecraft.world.level.levelgen.NoiseGeneratorSettings> WORLD =
-            net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.NOISE_SETTINGS,
-                    net.minecraft.resources.Identifier.parse("freshgenerator:highlands_v2"));
 
     /** The native surface lava lake (`lake_lava_surface`) is off in the current world: volcanic vents take its place in
      * deserts and badlands (VolcanicVents, user request 26.11). Lava lakes underground stay native. */
     public static boolean surfaceLakeOff(WorldGenLevel level, ChunkGenerator generator, net.minecraft.world.level.levelgen.placement.PlacedFeature placed) {
-        if (!(generator instanceof NoiseBasedChunkGenerator noise)) return false;
+        if (!(generator instanceof NoiseBasedChunkGenerator noise) || !FreshWorld.is(noise)) return false;
         String id = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.PLACED_FEATURE).getResourceKey(placed)
                 .map(k -> k.identifier().toString()).orElse("");
         if (!id.equals("minecraft:lake_lava_surface")) return false;
@@ -40,7 +37,7 @@ public final class RoadLakeGuard {
      * X-156 Y64 Z231, three such pools in 4 km2. The lake is skipped where the surface over its bounds (origin +
      * [-8,7] X/Z) comes within one block of its top; lakes deeper in the rock stay native. */
     public static boolean opensToSky(WorldGenLevel level, ChunkGenerator generator, BlockPos at) {
-        if (!(generator instanceof NoiseBasedChunkGenerator noise) || !noise.generatorSettings().is(WORLD)) return false;
+        if (!(generator instanceof NoiseBasedChunkGenerator noise) || !FreshWorld.is(noise)) return false;
         int top = at.getY() + 3;
         // The ground of the drainage model, not the height maps of the chunks round the lake (code audit 01.12 M-5: a
         // neighbour decorated first counted its trees as ground, and the lake stayed where the ground was low).
@@ -61,7 +58,7 @@ public final class RoadLakeGuard {
      * lush caves stood in them (audit 01.12, seed 2718281828: four lava pools of 16-127 blocks in lush pockets at Y22-28)
      * - lava among the azaleas would also set the forest on fire. */
     public static boolean inLush(WorldGenLevel level, ChunkGenerator generator, BlockPos at) {
-        if (!(generator instanceof NoiseBasedChunkGenerator noise) || !noise.generatorSettings().is(WORLD)) return false;
+        if (!(generator instanceof NoiseBasedChunkGenerator noise) || !FreshWorld.is(noise)) return false;
         if (level.getBiome(at).is(net.minecraft.world.level.biome.Biomes.LUSH_CAVES)) return true;
         // A lake reaches 8 blocks round its origin: none whose box comes into a garden hall either (its edge opened into
         // the hall from beyond the lush rock, review 01.12).
@@ -77,7 +74,7 @@ public final class RoadLakeGuard {
      * with hundreds of blocks of running water, washing away its plants, audit 01.12). The placed feature decides (its
      * feature, spring_lava_overworld, is not named as the placement is: review 01.12). */
     public static boolean springOff(WorldGenLevel level, ChunkGenerator generator, net.minecraft.world.level.levelgen.placement.PlacedFeature placed, BlockPos at) {
-        if (!(generator instanceof NoiseBasedChunkGenerator noise) || !noise.generatorSettings().is(WORLD)) return false;
+        if (!(generator instanceof NoiseBasedChunkGenerator noise) || !FreshWorld.is(noise)) return false;
         String id = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.PLACED_FEATURE).getResourceKey(placed)
                 .map(k -> k.identifier().toString()).orElse("");
         if (id.equals("minecraft:spring_lava")) return inLush(level, generator, at);
@@ -118,7 +115,7 @@ public final class RoadLakeGuard {
      * the spikes, 645 blocks in 20 s from one of them; glacier faces likewise). A spring is ground water coming out of
      * rock; ice holds none. */
     public static boolean inIce(WorldGenLevel level, ChunkGenerator generator, BlockPos at) {
-        if (!(generator instanceof NoiseBasedChunkGenerator noise) || !noise.generatorSettings().is(WORLD)) return false;
+        if (!(generator instanceof NoiseBasedChunkGenerator noise) || !FreshWorld.is(noise)) return false;
         if (level.getBlockState(at).is(net.minecraft.tags.BlockTags.ICE)) return true;
         for (var d : net.minecraft.core.Direction.values())
             if (level.getBlockState(at.relative(d)).is(net.minecraft.tags.BlockTags.ICE)) return true;
@@ -161,7 +158,7 @@ public final class RoadLakeGuard {
      * line or bridge - the road walked round the spikes. Roads are pure functions of the seed: the same answer in any
      * generation order. */
     public static boolean iceSpikeOff(WorldGenLevel level, ChunkGenerator generator, net.minecraft.world.level.levelgen.placement.PlacedFeature placed, BlockPos at) {
-        if (!(level instanceof WorldGenRegion region) || !(generator instanceof NoiseBasedChunkGenerator noise) || !noise.generatorSettings().is(WORLD)) return false;
+        if (!(level instanceof WorldGenRegion region) || !(generator instanceof NoiseBasedChunkGenerator noise) || !FreshWorld.is(noise)) return false;
         String id = placed.feature().unwrapKey().map(k -> k.identifier().toString()).orElse("");
         int r = id.equals("minecraft:ice_spike") ? SPIKE_REACH : id.equals("minecraft:ice_patch") ? PATCH_REACH : 0;
         if (r == 0) return false;

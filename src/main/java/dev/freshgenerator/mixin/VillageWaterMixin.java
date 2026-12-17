@@ -62,17 +62,30 @@ abstract class VillageWaterMixin {
         StructureStart out = VillageWater.filter(start, field);
         if (out == null || out.getPieces().isEmpty() || RoadNetwork.checkingBase()) return out;
         RoadNetwork roads = RoadNetwork.existing(state);
-        int tier = roads == null ? 0 : roads.villageTier(state, field, pos);
+        var cfg = dev.freshgenerator.underground.FreshWorldSettings.of(state);
+        var sizeMode = cfg.villageSizeMode();
+        int tier = switch (sizeMode) {
+            case VANILLA -> 0;
+            case COMPACT -> roads == null ? 0 : Math.min(1, roads.villageTier(state, field, pos));
+            case INTENDED -> roads == null ? 0 : roads.villageTier(state, field, pos);
+            case METROPOLIS -> {
+                int baseTier = roads == null ? 1 : roads.villageTier(state, field, pos);
+                yield baseTier >= 1 ? 3 : 2;
+            }
+        };
         if (tier > 0) {
             StructureStart larger = dev.freshgenerator.village.VillageExpansion.expand(out, tier, field,
                     () -> original.call(structure, level, registries, generator, biomes, sampler, state, templates, seed, pos, height, valid));
             if (larger == out) tier = 0;
             out = larger;
         }
+        int markTier = Math.min(2, tier);
         // Capacity and safety concern only accepted villages, never the expansion trial.
         if (VillageHousing.managed(out)) {
             out = VillageHousing.assign(out, templates);
-            VillageDetails.mark(out, tier);
+            if (cfg.villageDetailsEnabled()) {
+                VillageDetails.mark(out, markTier);
+            }
         }
         if (roads != null && !RoadNetwork.isPlanning()) roads.record(structure, out.getChunkPos(), out);
         return out;

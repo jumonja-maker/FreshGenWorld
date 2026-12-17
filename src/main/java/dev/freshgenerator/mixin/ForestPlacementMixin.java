@@ -3,6 +3,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.freshgenerator.forest.ForestEnvironment;
 import dev.freshgenerator.forest.ForestTelemetry;
+import dev.freshgenerator.tree.DynamicDeadwood;
 import dev.freshgenerator.ocean.OceanEnvironment;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
@@ -67,17 +68,14 @@ abstract class ForestPlacementMixin {
   double roll=dev.freshgenerator.core.GradientNoise.unit(level.getSeed(),at.getX()*31L+7,at.getZ());
   if(roll<survival)return false;
   // An active volcano burns the trees where they stand (charred trunks); a fresh impact felled them away from the centre.
-  if(roll<survival+(1-survival)*dev.freshgenerator.core.LandformMaterials.remains(sites,at.getX(),at.getZ()) && dev.freshgenerator.tree.DynamicDeadwood.allTrees(candidate)){
-   if(dev.freshgenerator.core.LandformMaterials.volcanicBurn(sites,at.getX(),at.getZ()))freshgenerator$snag(at);
-   else freshgenerator$fallenTrunk(sites,at);
+  if(roll<survival+(1-survival)*dev.freshgenerator.core.LandformMaterials.remains(sites,at.getX(),at.getZ()) && DynamicDeadwood.allTrees(candidate)){
+   var timber=DynamicDeadwood.timber(candidate,level,at);
+   if(timber!=null){
+    if(dev.freshgenerator.core.LandformMaterials.volcanicBurn(sites,at.getX(),at.getZ()))DynamicDeadwood.snag(level,at,timber);
+    else DynamicDeadwood.impact(level,at,sites,timber);
+   }
   }
   return true;
- }
- @Unique private void freshgenerator$snag(BlockPos at){
-  dev.freshgenerator.tree.DynamicDeadwood.snag(level,at);
- }
- @Unique private void freshgenerator$fallenTrunk(List<Object> sites,BlockPos at){
-  dev.freshgenerator.tree.DynamicDeadwood.impact(level,at,sites);
  }
  @WrapOperation(method="place(Lnet/minecraft/world/level/levelgen/placement/PlacedFeature;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;Z)Z",
   at=@At(value="INVOKE",target="Lnet/minecraft/world/level/levelgen/placement/PlacedFeature;placement()Ljava/util/List;"),require=1)

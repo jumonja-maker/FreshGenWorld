@@ -1,5 +1,6 @@
 package dev.freshgenerator.mixin;
 
+import dev.freshgenerator.underground.FreshWorld;
 import dev.freshgenerator.ice.TallIceSpikes;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.WorldGenRegion;
@@ -30,8 +31,7 @@ abstract class TallIceSpikeMixin {
     private void freshgenerator$tallSpike(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos pos,
             CallbackInfoReturnable<Boolean> cir) {
         if(state.is(Blocks.PACKED_ICE) && level instanceof WorldGenRegion && generator instanceof NoiseBasedChunkGenerator noise
-                && noise.generatorSettings().unwrapKey().map(k->k.identifier().toString()).orElse("")
-                    .equals("freshgenerator:highlands_v2"))
+                && FreshWorld.is(noise))
             cir.setReturnValue(TallIceSpikes.place(level, random, pos, state, canPlaceOn, canReplace));
     }
 }

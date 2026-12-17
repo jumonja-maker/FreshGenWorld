@@ -56,15 +56,25 @@ public record CaveDecor() implements Feature {
     @Override public boolean place(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos origin) {
         if (!FreshWorld.is(generator) || !(generator instanceof NoiseBasedChunkGenerator noise)) return false;
         var state = level.getLevel().getChunkSource().randomState();
+        dev.freshgenerator.core.tree.FreshWorldConfig cfg = FreshWorldSettings.of(state);
+        if (!cfg.isDecorEnabled("*", dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.CAVE_DECOR)) return false;
         HydroField field = HydrologyDensity.field(state, noise.generatorSettings().value());
         if (field == null) return false;
         int x0 = origin.getX() & ~15, z0 = origin.getZ() & ~15;
-        decorate(level, generator, noise, state, field, x0, z0);
+        if (!cfg.disabledDecorByBiome().isEmpty()) {
+            int sy = Math.max(level.getMinY(), level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x0 + 8, z0 + 8));
+            String surfBiome = level.getBiome(new BlockPos(x0 + 8, sy, z0 + 8))
+                    .unwrapKey().map(k -> k.identifier().toString()).orElse("");
+            if (!cfg.isDecorEnabled(surfBiome, dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.CAVE_DECOR)) {
+                return false;
+            }
+        }
+        decorate(level, generator, noise, state, field, x0, z0, cfg);
         return true;
     }
 
     private static void decorate(WorldGenLevel level, ChunkGenerator generator, NoiseBasedChunkGenerator noise, net.minecraft.world.level.levelgen.RandomState state,
-                                 HydroField field, int x0, int z0) {
+                                 HydroField field, int x0, int z0, dev.freshgenerator.core.tree.FreshWorldConfig cfg) {
         LandformDensity.World landforms = LandformDensity.world(state, noise.generatorSettings().value());
         UnderLayers layers = UnderLayers.of(level.getSeed(), landforms);
         int minY = level.getMinY(), cells = level.getHeight() >> 2;
@@ -72,9 +82,16 @@ public record CaveDecor() implements Feature {
         // Quart samples for the existing rock and vegetation passes. Ice uses the block-resolution palette.
         int[] kind = new int[16 * cells];
         boolean any = false;
+        boolean checkBiomeFilter = !cfg.disabledDecorByBiome().isEmpty();
         for (int cz = 0; cz < 4; cz++) for (int cx = 0; cx < 4; cx++) for (int cy = 0; cy < cells; cy++) {
             Holder<Biome> b = level.getBiome(x0 + (cx << 2), minY + (cy << 2), z0 + (cz << 2));
             int k = kindOf(b);
+            if (k != NONE && checkBiomeFilter) {
+                String bid = b.unwrapKey().map(key -> key.identifier().toString()).orElse("");
+                if (!cfg.isDecorEnabled(bid, dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.CAVE_DECOR)) {
+                    k = NONE;
+                }
+            }
             kind[(cy * 4 + cz) * 4 + cx] = k;
             any |= k != NONE;
         }
@@ -112,20 +129,21 @@ public record CaveDecor() implements Feature {
         // leaned on them, and an update beside it broke the plant and let it run (code review 01.12).
         rivers(level, field, landforms, layers, x0, z0, minY, seed, boxes, cols.craters, voids, p, q);
         IceDecor ice = iceSections == null ? null : new IceDecor(level, chunk, x0, z0, boxes, craters, seed, iceSections);
-        if (any) dress(level, chunk, kind, cells, x0, z0, minY, seed, surface, ground, ice, p, q);
+        MagmaVents vents = any ? dress(level, chunk, kind, cells, x0, z0, minY, seed, surface, ground, ice, boxes, p, q) : null;
         // The halls of the cave biomes (after the lakes: their shores take clay and dripleaf, the ice halls freeze them):
         // the forest of the garden halls, the ice of the ice halls, the columns of the dripstone halls.
         if (any && halls != null) {
             CaveGardenDecor.dress(level, generator, chunk, x0, z0, minY, seed, kind, cells, ground, halls, boxes, p);
             CaveHallDecor.dress(level, chunk, x0, z0, minY, seed, kind, cells, halls, boxes, ice, p);
         }
-        boolean[] tubed = tubes(level, landforms, field, x0, z0, seed, surface, p, q);
+        boolean[] tubed = tubes(level, chunk, landforms, field, x0, z0, seed, surface, ground, cols, boxes, p, q);
         boolean[] throat = ponors(level, landforms, field, x0, z0, seed, surface, p, q);
         if (any) crystals(level, kind, cells, x0, z0, minY, seed, p);
         excavations(level, kind, cells, x0, z0, minY, seed, p);
         dolineFloors(level, generator, kind, cells, field, x0, z0, minY, seed, surface, p);
         CaveDressing.dress(level, chunk, x0, z0, lo, hi, surface, ground, field, layers, cols, seed, kind, cells, minY, tubed, throat, p);
         if (any) hotRock(level, chunk, kind, cells, x0, z0, minY, seed, p);
+        if (vents != null) vents.finish(cols.dry, craters);
         if (ice != null) ice.galleries(surface, halls, CaveVoids.get(level, x0 >> 4, z0 >> 4));
         IceCraterDecor.dress(level, x0, z0, seed, craters, boxes);
         // Run icicle heat and detached ice-scrap cleanup safely inside FEATURES (3x3 lock, before LIGHT).
@@ -194,8 +212,10 @@ public record CaveDecor() implements Feature {
         return y + 1;
     }
 
-    private static void dress(WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk, int[] kind, int cells, int x0, int z0, int minY,
-                              long seed, int[] surface, int[] ground, IceDecor iceDecor, BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
+    private static MagmaVents dress(WorldGenLevel level, ChunkAccess chunk, int[] kind, int cells, int x0, int z0, int minY,
+                                    long seed, int[] surface, int[] ground, IceDecor iceDecor, java.util.List<BoundingBox> boxes,
+                                    BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
+        MagmaVents vents = null;
         // The air round the dressed cells, read once per block: dressing never makes or removes air (its blocks replace rock,
         // and water by ice), so the neighbour tests read this mask instead of the region up to seven times per block of the
         // hot bottom (about 40 000 reads a chunk - code review 30.11). The same blocks as before.
@@ -275,9 +295,14 @@ public record CaveDecor() implements Feature {
                         default -> null;
                     };
                     if (now != null) level.setBlock(p, now, 2);
+                    if (k == MAGMA && y > minY + DEEP_LAVA) {
+                        if (vents == null) vents = new MagmaVents(level, chunk, seed, x0, z0, boxes);
+                        vents.exposed(lx, y, lz, up, down);
+                    }
                 }
             }
         }
+        return vents;
     }
 
     /** Whether each block of a layer (the chunk and the ring round it, 18 x 18) is air. Out of the world: air, as the
@@ -483,8 +508,9 @@ public record CaveDecor() implements Feature {
      * rim of its windows - is dressed, whatever cells the biome of the tube covers (the biome keeps a cell under the
      * ground, the tube may come closer). */
     /** Returns the columns of the chunk with a tube under them (or near: the ring of a column beside one), null if none. */
-    private static boolean[] tubes(WorldGenLevel level, LandformDensity.World landforms, HydroField field, int x0, int z0, long seed, int[] surfaces,
-                                   BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
+    private static boolean[] tubes(WorldGenLevel level, ChunkAccess chunk, LandformDensity.World landforms, HydroField field,
+                                   int x0, int z0, long seed, int[] surfaces, int[] ground, Cols cols,
+                                   java.util.List<BoundingBox> boxes, BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
         if (landforms == null) return null;
         HydroField.Column column = new HydroField.Column();
         // The tube of every column of the chunk and of the ring round it (the rim of a window lies beside its hole).
@@ -531,9 +557,14 @@ public record CaveDecor() implements Feature {
                 boolean side = air(level, q.setWithOffset(p, 1, 0, 0)) || air(level, q.setWithOffset(p, -1, 0, 0))
                         || air(level, q.setWithOffset(p, 0, 0, 1)) || air(level, q.setWithOffset(p, 0, 0, -1));
                 if (!up && !down && !side) continue;
-                level.setBlock(p, tube(up, unit(seed, x, y, z)), 2);
+                BlockState rock = tube(up, unit(seed, x, y, z));
+                if (!up && !down && y < surface - SURFACE_KEEP
+                        && (boxes.isEmpty() || !CaveWater.nearPiece(boxes, x, y, y, z)))
+                    rock = TubeInterior.stain(seed, x, y, z, surface - y, cols.setting[dz << 4 | dx], rock);
+                level.setBlock(p, rock, 2);
             }
         }
+        new TubeInterior(level, seed, x0, z0, boxes).dress(chunk, span, surfaces, ground, cols.setting);
         return tubed;
     }
 

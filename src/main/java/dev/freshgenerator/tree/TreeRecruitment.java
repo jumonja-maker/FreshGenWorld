@@ -3,6 +3,7 @@ package dev.freshgenerator.tree;
 import dev.freshgenerator.core.ForestEcology;
 import dev.freshgenerator.core.ForestHabitat;
 import dev.freshgenerator.core.GradientNoise;
+import dev.freshgenerator.core.tree.AzaleaNocturnalCycle;
 import dev.freshgenerator.core.tree.TreeSpecies;
 import dev.freshgenerator.landform.LandformHeat;
 import net.minecraft.core.BlockPos;
@@ -34,9 +35,10 @@ final class TreeRecruitment {
             case PINE -> new Pattern(7, 14, 5, 13);
             case JUNGLE -> new Pattern(6, 11, 5, 10);
             case ACACIA -> new Pattern(8, 13, 6, 13);
-            case CHERRY -> new Pattern(6, 10, 5, 12);
+            case CHERRY -> new Pattern(6, 16, 5, 12);
             case MANGROVE -> new Pattern(5, 12, 4, 11);
-            case AZALEA -> new Pattern(4, 8, 3, 9);
+            case AZALEA -> new Pattern(AzaleaNocturnalCycle.DISPERSAL_MIN_RADIUS,
+                    AzaleaNocturnalCycle.DISPERSAL_MAX_RADIUS, 5, 11);
         };
     }
 
@@ -78,7 +80,16 @@ final class TreeRecruitment {
             case BIRCH -> (.15 + .85 * cool) * (.46 + .54 * wet);
             case POPLAR -> (.38 + .62 * temperate) * (bank ? 1 : .42 * wet);
             case AZALEA, DARK_OAK, PALE_OAK -> temperate * wet;
-            case CHERRY, OAK -> temperate * (.4 + .6 * wet);
+            case OAK -> temperate * (.4 + .6 * wet);
+            // Wild cherries keep the old upper bound on recruitment. Deep frost, hot
+            // lowlands, drought and saturated banks favour other species. A stream
+            // can partly offset local dryness without turning a floodplain into a grove.
+            case CHERRY -> {
+                double mild = Math.clamp((temperature + .49) / .25, 0, 1)
+                        * Math.clamp((.62 - temperature) / .40, 0, 1);
+                double supply = Math.clamp((moisture + .55 + (bank ? .20 : 0)) / .46, 0, 1);
+                yield temperate * (.4 + .6 * wet) * mild * supply * (bank ? .82 : 1);
+            }
         };
     }
 
@@ -96,17 +107,32 @@ final class TreeRecruitment {
         return level.getBiome(p).unwrapKey().map(k -> k.identifier().toString()).orElse("");
     }
 
+    // Local seed fall is unchanged in 15 attempts out of 16. The other attempt
+    // models a fruit carried a little farther into an open gap, never an extra roll.
+    static int cherryDistance(int draw) {
+        return draw < 5 ? 12 + draw : 6 + draw % 5;
+    }
+
     static boolean disperse(ServerLevel level, BlockPos soil, TreeSpecies species, RandomSource random) {
+        boolean azalea = species == TreeSpecies.AZALEA;
+        if (azalea && (!AzaleaNocturnalCycle.isNocturnalGrowthWindow(
+                level.getOverworldClockTime(), level.dimensionType().hasFixedTime())
+                || !level.canSeeSky(soil.above()))) {
+            return false;
+        }
         var plan = pattern(species);
         double angle = random.nextDouble() * (Math.PI * 2);
-        int distance = plan.near + random.nextInt(plan.far - plan.near + 1);
+        boolean cherry = species == TreeSpecies.CHERRY;
+        int distance = cherry ? cherryDistance(random.nextInt(80)) : plan.near + random.nextInt(plan.far - plan.near + 1);
+        boolean carried = cherry && distance > 10;
         var target = soil.offset((int)Math.round(Math.cos(angle) * distance), 0,
                 (int)Math.round(Math.sin(angle) * distance));
         // The guard plus two blocks for biome sampling spans at most two chunks on
         // either axis. An unloaded neighbour must not look like an apparent gap.
-        int radius = GUARD + 2;
-        for (int dx = -radius; dx <= radius; dx += 2 * radius) {
-            for (int dz = -radius; dz <= radius; dz += 2 * radius) {
+        int radius = azalea ? AzaleaNocturnalCycle.ANTI_CARPET_RADIUS : GUARD + 2;
+        int step = azalea ? radius : 2 * radius;
+        for (int dx = -radius; dx <= radius; dx += step) {
+            for (int dz = -radius; dz <= radius; dz += step) {
                 var q = target.offset(dx, 0, dz);
                 if (!level.hasChunkAt(q) || !level.getWorldBorder().isWithinBounds(q)) return false;
             }
@@ -123,7 +149,9 @@ final class TreeRecruitment {
                 break;
             }
         }
-        if (spot == null || level.getBrightness(LightLayer.SKY, spot) < plan.sky) return false;
+        if (spot == null || level.getBrightness(LightLayer.SKY, spot) < (carried ? 14 : plan.sky)) return false;
+        if (azalea && !level.canSeeSky(spot)) return false;
+        if (carried && !level.getBlockState(spot.above()).isAir()) return false;
         double local = capacity(biome(level, spot));
         if (local == 0) return false;
         double surrounding = .25 * (capacity(biome(level, spot.north(GUARD))) + capacity(biome(level, spot.south(GUARD)))
@@ -134,15 +162,43 @@ final class TreeRecruitment {
         if (!suitable(level.getSeed(), spot.getX(), spot.getZ(), local, surrounding,
                 affinity(species, climate.temperature(), climate.moisture(), bank))) return false;
         BlockState sapling = TreeSaplings.saplingBlock(species).defaultBlockState();
-        if (!sapling.canSurvive(level, spot) || !clear(level, spot, plan.clearance)
+        if (!sapling.canSurvive(level, spot) || !clear(level, spot, carried ? GUARD : plan.clearance)
+                || (azalea && !azaleaNeighborhoodOpen(level, spot))
                 || LandformHeat.hotInGame(level, level.getChunkSource().getGenerator(), spot)) return false;
         // Pine and spruce share the same native sapling. Start the actual juvenile here
         // if germination by biome would silently change the parent's species.
         if (TreeSaplings.species(level, spot, sapling) != species)
             return LiveTreeGrowthRuntime.plant(level, spot, species, false);
         if (!level.setBlock(spot, sapling, Block.UPDATE_ALL)) return false;
-        // Azalea has no native random tick. Leave world-decorated cave shrubs alone.
-        if (species == TreeSpecies.AZALEA) level.scheduleTick(spot, sapling.getBlock(), 400 + random.nextInt(801));
+        // Azalea has no native random tick. Schedule its next nocturnal growth wake-up.
+        if (azalea) {
+            int delay = AzaleaNocturnalCycle.ticksUntilGrowthRetry(
+                    level.getOverworldClockTime(), level.dimensionType().hasFixedTime(), random.nextInt(1601));
+            level.scheduleTick(spot, sapling.getBlock(), Math.max(600, delay));
+        }
+        return true;
+    }
+
+    /** Keeps azalea rare: rejects self-seeding if any azalea sapling or more than one mature azalea exists within 14 blocks. */
+    static boolean azaleaNeighborhoodOpen(BlockGetter level, BlockPos spot) {
+        int r = AzaleaNocturnalCycle.ANTI_CARPET_RADIUS;
+        int rSq = r * r;
+        int matureAzaleas = 0;
+        var p = new BlockPos.MutableBlockPos();
+        for (int dz = -r; dz <= r; dz++) {
+            for (int dx = -r; dx <= r; dx++) {
+                if (dx * dx + dz * dz > rSq) continue;
+                for (int dy = -6; dy <= 8; dy++) {
+                    p.set(spot.getX() + dx, spot.getY() + dy, spot.getZ() + dz);
+                    var s = level.getBlockState(p);
+                    if (s.isAir()) continue;
+                    if (s.is(Blocks.AZALEA) || s.is(Blocks.FLOWERING_AZALEA)) return false;
+                    if (s.getBlock() instanceof DynamicRootySoilBlock && DynamicRootySoilBlock.species(s) == TreeSpecies.AZALEA) {
+                        if (++matureAzaleas > AzaleaNocturnalCycle.MAX_NEARBY_MATURE_AZALEAS) return false;
+                    }
+                }
+            }
+        }
         return true;
     }
 
@@ -153,7 +209,7 @@ final class TreeRecruitment {
             for (int dy = -2; dy <= 0; dy++) {
                 p.set(spot.getX() + dx, spot.getY() + dy, spot.getZ() + dz);
                 // A waterlogged leaf, root or fence is not itself a bank.
-                if (level.getBlockState(p).is(Blocks.WATER)) return true;
+                if (RootWater.pool(level.getBlockState(p))) return true;
             }
         }
         return false;

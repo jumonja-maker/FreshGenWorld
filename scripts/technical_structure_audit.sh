@@ -13,10 +13,11 @@ fi
 scratch=$(mktemp -d "$PWD/build/structure-worlds-$seed.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 for mode in fg vanilla;do
- label="$mode-$seed";preset=freshgenerator_audit:vanilla_control;expected=minecraft:overworld
+ label="$mode-$seed";preset=minecraft:normal;expected=minecraft:overworld
  if [ "$mode" = fg ];then preset=freshgenerator:world;expected=freshgenerator:highlands_v2;fi
  run="$scratch/$mode"
  mkdir -p "$run"
+ if [ "$mode" = vanilla ]; then cp "$report/fg-$seed.json" "$run/paired-fg.json"; fi
  printf 'eula=true\n' > "$run/eula.txt"
  cat > "$run/server.properties" <<PROPS
 level-name=technical-$label
@@ -64,6 +65,8 @@ for mode in ('fg', 'vanilla'):
     data = json.loads((report / f'{label}.json').read_text())
     if data['completed'] is not True or data['seed'] != seed or data['case'] != label:
         raise ValueError(f'Unexpected structure observation: {label}')
+    if data['freshgenerator_loaded'] != (mode == 'fg'):
+        raise ValueError(f'Unexpected FreshGenerator presence: {label}')
     names.extend(f'{label}.{suffix}' for suffix in ('json', 'log', 'properties'))
 files = {name: hashlib.sha256((report / name).read_bytes()).hexdigest() for name in names}
 metadata = {'source_commit': sys.argv[3], 'seed': seed, 'actual_server_runs': 2, 'files_sha256': files}

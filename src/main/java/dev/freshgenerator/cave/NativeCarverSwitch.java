@@ -1,5 +1,6 @@
 package dev.freshgenerator.cave;
 
+import dev.freshgenerator.underground.FreshWorld;
 import dev.freshgenerator.core.CaveAccessModel;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
@@ -20,7 +21,7 @@ public final class NativeCarverSwitch {
     private NativeCarverSwitch() { }
 
     public static boolean carversOff(NoiseBasedChunkGenerator generator, RegistryAccess registries, RandomState state) {
-        if (!generator.generatorSettings().unwrapKey().map(k -> k.identifier().toString()).orElse("").equals(CaveAccessModel.SETTINGS)) return false;
+        if (!FreshWorld.is(generator)) return false;
         return registries.lookupOrThrow(Registries.DENSITY_FUNCTION).get(KEY)
                 .map(h -> state.getSampler(h.value()).sampleValue(SamplerContext.builder().build(), 0, 0, 0) >= .5).orElse(false);
     }

@@ -125,12 +125,38 @@ public final class HydroOutlet {
     /** Relative cost per block of a lattice step per block of its ground above the lake level. */
     static final double CLIMB_COST = 0.25;
 
+    /** A lake has a block shore, not the shoreline of its coarser flood graph. Connect a
+     * stranded inflow through low ground in this same basin. Never connect to an arbitrary
+     * water body nearby, change the lake level or trench across the divide. */
+    static HydroOutlet inlet(HydroModel m, HydroModel.Group g, HydroReach reach) {
+        HydroLakes.Mask mask = g.mask;
+        int x = m.x(reach.to), z = m.z(reach.to);
+        if (mask.contains(x, z) || reach.intoSink(m)) return null;
+        if (mask.distance(x, z) <= 1) return null; // already shares a face with lake water
+        // An inflow can cross a cove before its final node. It already drains into the lake.
+        for (int i = 0; i < reach.px.length; i++)
+            if (mask.contains((int) Math.round(reach.px[i]), (int) Math.round(reach.pz[i]))) return null;
+        long entry = Arrays.binarySearch(g.flood.region, reach.to) >= 0 ? reach.to : reach.from;
+        int j = reach.px.length - 2;
+        double dx = reach.px[j] - x, dz = reach.pz[j] - z, l = Math.max(1e-6, Math.hypot(dx, dz));
+        double[][] path = corridor(m, g, mask, mask.level, x, z, dx / l, dz / l, entry, true);
+        if (path == null || path[0].length < 2) return null;
+        // The final reach already descends to this lake level. A horizontal backwater can be
+        // sampled from either end, so reuse the shore-to-channel geometry without reversing it.
+        double half = Math.max(1.1, reach.w1 / 2);
+        return new HydroOutlet(path[0], path[1], half, new int[]{mask.level}, Math.max(1, reach.d1));
+    }
+
     /** The lowest way from the lake to the river start through the lattice region of the basin (a shortest path whose
      * steps cost more over higher ground), as a smoothed line from the shore to the river start that meets the river in its
      * own direction, or null when the region holds no way. Pure function of the basin and the terrain. */
     static double[][] corridor(HydroModel m, HydroModel.Group g, HydroLakes.Mask mask, int level, double ex, double ez, double tx, double tz) {
+        return corridor(m, g, mask, level, ex, ez, tx, tz, g.flood.rim, false);
+    }
+    private static double[][] corridor(HydroModel m, HydroModel.Group g, HydroLakes.Mask mask, int level,
+                                       double ex, double ez, double tx, double tz, long rim, boolean inlet) {
         long[] region = g.flood.region;
-        long rim = g.flood.rim;
+        double shoreReach = inlet ? HydroLakes.DIST_CAP - 1 : LAKE_REACH;
         if (Arrays.binarySearch(region, rim) < 0) return null;
         HashMap<Long, Double> cost = new HashMap<>();
         HashMap<Long, Long> parent = new HashMap<>();
@@ -142,7 +168,7 @@ public final class HydroOutlet {
             Step e = heap.poll();
             long k = e.key;
             if (e.cost > cost.get(k)) continue;
-            if (mask.distance(m.x(k), m.z(k)) <= LAKE_REACH) { target = k; break; }
+            if (mask.distance(m.x(k), m.z(k)) <= shoreReach) { target = k; break; }
             for (int d = 0; d < 8; d++) {
                 long nk = HydroModel.nb(k, d);
                 if (Arrays.binarySearch(region, nk) < 0) continue;
@@ -152,10 +178,10 @@ public final class HydroOutlet {
                 if (old == null || c < old) { cost.put(nk, c); parent.put(nk, k); heap.add(new Step(c, nk)); }
             }
         }
-        if (target == HydroModel.NONE || target == rim) return null;
+        if (target == HydroModel.NONE || !inlet && target == rim) return null;
         ArrayList<double[]> pts = new ArrayList<>();
         // Shore: the lake column nearest to the first node of the way.
-        int tx0 = m.x(target), tz0 = m.z(target), r = (int) Math.ceil(LAKE_REACH) + 2;
+        int tx0 = m.x(target), tz0 = m.z(target), r = (int) Math.ceil(shoreReach) + 2;
         double best = Double.POSITIVE_INFINITY; int qx = tx0, qz = tz0;
         for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
             if (!mask.contains(tx0 + dx, tz0 + dz)) continue;
@@ -163,14 +189,19 @@ public final class HydroOutlet {
             if (d < best) { best = d; qx = tx0 + dx; qz = tz0 + dz; }
         }
         if (Double.isInfinite(best)) return null;
-        pts.add(new double[]{qx + 0.5, qz + 0.5});
+        pts.add(inlet ? new double[]{qx, qz} : new double[]{qx + 0.5, qz + 0.5});
         for (long k = target; k != rim; k = parent.get(k)) {
             if (k != target || best > 1) pts.add(new double[]{m.x(k), m.z(k)});
         }
         // The last step meets the river along its own direction (no kink at the junction).
         double[] last = pts.get(pts.size() - 1);
         double back = Math.min(JOIN, 0.5 * Math.hypot(ex - last[0], ez - last[1]));
-        pts.add(new double[]{ex - tx * back, ez - tz * back});
+        // A shore lying behind the mouth must not make a hairpin crossing the incoming reach.
+        if (inlet) {
+            double toward = (ex - last[0]) * tx + (ez - last[1]) * tz;
+            back = Math.max(0, Math.min(back, toward * 0.5));
+        }
+        if (!inlet || back > 1e-6) pts.add(new double[]{ex - tx * back, ez - tz * back});
         pts.add(new double[]{ex, ez});
         // Chaikin corner cutting (end points kept): a lattice polyline has kinks every 32 blocks.
         for (int round = 0; round < 3; round++) {

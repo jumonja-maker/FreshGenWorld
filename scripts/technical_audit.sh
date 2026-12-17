@@ -8,11 +8,12 @@ trap 'rm -rf -- "$scratch"' EXIT
 for seed in 42 1337 -20261111; do
   for mode in fg vanilla; do
     label="$mode-$seed"
-    preset=freshgenerator_audit:vanilla_control
+    preset=minecraft:normal
     expected=minecraft:overworld
     if [ "$mode" = fg ]; then preset=freshgenerator:world; expected=freshgenerator:highlands_v2; fi
     run="$scratch/$label"
     mkdir -p "$run"
+    if [ "$mode" = vanilla ]; then cp "build/reports/technical/fg-$seed.json" "$run/paired-fg.json"; fi
     printf 'eula=true\n' > "$run/eula.txt"
     cat > "$run/server.properties" <<EOF
 level-name=audit-$label

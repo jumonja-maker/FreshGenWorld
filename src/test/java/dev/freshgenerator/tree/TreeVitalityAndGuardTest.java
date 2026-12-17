@@ -4,8 +4,11 @@ import dev.freshgenerator.tree.TreeDynamicsScheduler.Trigger;
 import dev.freshgenerator.tree.TreeDynamicsScheduler.WorkQueue;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CreakingHeartBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -19,16 +22,28 @@ class TreeVitalityAndGuardTest {
     @BeforeAll static void bootstrap() { TreeTestFixture.initBlocks(); }
 
     @Test void protectsStructuresPathsStorageAndPlacedLeavesOnly() {
+        Block whiteGlazed = BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("white_glazed_terracotta"));
+        Block orangeTerracotta = BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("orange_terracotta"));
+        assertNotSame(Blocks.AIR, whiteGlazed);
+        assertNotSame(Blocks.AIR, orangeTerracotta);
         for (Block b : List.of(Blocks.OAK_PLANKS, Blocks.BIRCH_FENCE, Blocks.SPRUCE_FENCE_GATE, Blocks.GLASS,
                 Blocks.GLASS_PANE, Blocks.TORCH, Blocks.DIRT_PATH, Blocks.FARMLAND, Blocks.CHEST, Blocks.BARREL,
                 Blocks.OAK_STAIRS, Blocks.STONE_BRICKS, Blocks.LANTERN, Blocks.IRON_CHAIN, Blocks.OBSERVER,
-                Blocks.REDSTONE_WIRE, Blocks.OAK_DOOR, Blocks.COPPER_BLOCK.asList().getFirst(), Blocks.COBBLESTONE)) {
+                Blocks.REDSTONE_WIRE, Blocks.OAK_DOOR, Blocks.COPPER_BLOCK.asList().getFirst(), Blocks.COBBLESTONE,
+                Blocks.POLISHED_DEEPSLATE, Blocks.DEEPSLATE_BRICKS, Blocks.SMITHING_TABLE, Blocks.LOOM,
+                Blocks.SEA_LANTERN, Blocks.GLOWSTONE, Blocks.SHROOMLIGHT, Blocks.LIGHTNING_ROD.asList().getFirst(),
+                whiteGlazed)) {
             assertTrue(PlayerBuildGuard.isArtificial(b.defaultBlockState()), b.toString());
             assertTrue(LiveTreeGrowthRuntime.isArtificialOrPath(b.defaultBlockState()));
         }
         for (Block b : List.of(Blocks.DIRT, Blocks.STONE, Blocks.GRASS_BLOCK, Blocks.PODZOL,
-                Blocks.WATER, Blocks.ROOTED_DIRT, Blocks.OAK_LOG, Blocks.AIR))
+                Blocks.WATER, Blocks.ROOTED_DIRT, Blocks.OAK_LOG, Blocks.AIR,
+                Blocks.TERRACOTTA, orangeTerracotta, Blocks.MOSSY_COBBLESTONE))
             assertFalse(PlayerBuildGuard.isArtificial(b.defaultBlockState()), b.toString());
+        assertFalse(PlayerBuildGuard.isArtificial(Blocks.CREAKING_HEART.defaultBlockState()
+                .setValue(CreakingHeartBlock.NATURAL, true)));
+        assertTrue(PlayerBuildGuard.isArtificial(Blocks.CREAKING_HEART.defaultBlockState()
+                .setValue(CreakingHeartBlock.NATURAL, false)));
         var leaf = Blocks.OAK_LEAVES.defaultBlockState();
         assertFalse(PlayerBuildGuard.isArtificial(leaf.setValue(LeavesBlock.PERSISTENT, false)));
         assertTrue(PlayerBuildGuard.isArtificial(leaf.setValue(LeavesBlock.PERSISTENT, true)));

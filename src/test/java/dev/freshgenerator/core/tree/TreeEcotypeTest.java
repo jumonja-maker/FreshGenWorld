@@ -23,9 +23,9 @@ class TreeEcotypeTest {
         return found;
     }
     @Test void closedForestFenAndWoodlandHaveDistinctPalettes() {
-        assertEquals(EnumSet.of(JUNGLE,OAK),recruits("cloud_forest",-.1,80,.4,.1));
+        assertEquals(EnumSet.of(JUNGLE,OAK,AZALEA),recruits("cloud_forest",-.1,80,.4,.1));
         assertEquals(EnumSet.of(JUNGLE,OAK,ACACIA),recruits("monsoon_forest",.3,99,.1,.14));
-        assertEquals(EnumSet.of(JUNGLE,OAK),recruits("monsoon_forest",-.5,99,.8,.1));
+        assertEquals(EnumSet.of(JUNGLE,OAK,AZALEA),recruits("monsoon_forest",-.5,99,.8,.1));
         assertEquals(EnumSet.of(ACACIA,OAK),recruits("dry_woodland",.12,70,0,.14));
         assertEquals(EnumSet.of(BIRCH,OAK),recruits("fen",-.1,55,.8,.12));
     }

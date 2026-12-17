@@ -10,8 +10,11 @@
     "LivingWorldTreeMixin",
     "LivingFallenTreeMixin",
     "LivingAzaleaMixin",
+    "AzaleaCrownLightMixin",
     "DeadwoodReplacementMixin",
     "ProtoDeadwoodReplacementMixin",
+    "PaleHeartSupportMixin",
+    "PaleResinSupportMixin",
     "LivingTreeFireMixin",
     "LivingTreeDestructionMixin",
     "LivingTreeLightningMixin",
@@ -81,10 +84,20 @@
     "RoundSamplerAccessor",
     "RoundIntSamplerAccessor",
     "ShiftBSamplerAccessor",
-    "GradientClampedAccessor"
+    "GradientClampedAccessor",
+    "MinecraftServerWorldConfigMixin",
+    "TerraBlenderCompatMixin"
   ],
   "client": [
-    "client.ClientLevelSnowMixin"
+    "client.ClientLevelRainSplashMixin",
+    "client.ClientLevelSnowMixin",
+    "client.CreateWorldScreenMixin",
+    "client.FallingParticlesLeavesBlockMixin",
+    "client.OptionsScreenParticlesMixin",
+    "client.WeatherEffectRendererMixin",
+    "client.WeatherRenderStateMixin",
+    "client.WorldCreationUiStateMixin",
+    "client.WorldTypeEntryMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -1,5 +1,6 @@
 package dev.freshgenerator.village;
 
+import dev.freshgenerator.underground.FreshWorld;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.level.WorldGenLevel;
@@ -16,13 +17,13 @@ public final class VillageLakeGuard {
     private VillageLakeGuard() { }
     public static boolean permit(WorldGenLevel level, ChunkGenerator generator, BlockPos origin) {
         if (!(level instanceof WorldGenRegion region) || !(generator instanceof NoiseBasedChunkGenerator noise)) return true;
-        if (!noise.generatorSettings().unwrapKey().map(k->k.identifier().toString()).orElse("")
-                .equals("freshgenerator:highlands_v2")) return true;
+        if (!FreshWorld.is(noise)) return true;
         var manager=region.getLevel().structureManager().forWorldGenRegion(region);
         if (!manager.shouldGenerateStructures()) return true;
         var state=region.getLevel().getChunkSource().randomState();
-        // Previously up to four separate 17x17 metadata sweeps per lake.
-        var pieces=VillageTerrainPlan.villagePieces(region,manager);
+        var metadataOrigin = VillageTerrainPlan.isDistantHorizonsRegion(region)
+                ? new net.minecraft.world.level.ChunkPos(origin.getX() >> 4, origin.getZ() >> 4) : region.getCenter();
+        var pieces=VillageTerrainPlan.villagePieces(region,manager,metadataOrigin);
         if(pieces.isEmpty())return true;
         int minX=origin.getX()-8,maxX=origin.getX()+7,minZ=origin.getZ()-8,maxZ=origin.getZ()+7;
         for(int cx=Math.floorDiv(minX,16);cx<=Math.floorDiv(maxX,16);cx++)

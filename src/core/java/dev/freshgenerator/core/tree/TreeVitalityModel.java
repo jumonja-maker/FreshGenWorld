@@ -100,15 +100,17 @@ public final class TreeVitalityModel {
 
         double tolerance = resilience(species).floodTolerance;
         int water = previous.waterStress;
-        if (tolerance >= .99) water = 0;
+        if (tolerance >= .99 || s.nearPlayerBuild) water = Math.max(0, water - 2);
         else if (s.submergedStem || s.waterSidesAtBase >= 3) water = Math.min(15, water + (tolerance < .35 ? 3 : 2));
         else if (s.waterSidesAtBase == 2 && tolerance < .30) water = Math.min(15, water + 1);
         else water = Math.max(0, water - 2);
 
-        int raw = s.missingBaseSupport ? 6 : 0;
-        if (s.missingRingSupport >= 5) raw += 4;
-        if (s.missingRingSupport >= 3 && s.waterSidesAtBase >= 1) raw += 3;
-        if (s.missingRingSupport >= 4 && s.steepSlope >= .65 && s.crownLeanMag >= 1.5) raw += 2;
+        int raw = s.nearPlayerBuild ? 0 : (s.missingBaseSupport ? 6 : 0);
+        if (!s.nearPlayerBuild) {
+            if (s.missingRingSupport >= 5) raw += 4;
+            if (s.missingRingSupport >= 3 && s.waterSidesAtBase >= 1) raw += 3;
+            if (s.missingRingSupport >= 4 && s.steepSlope >= .65 && s.crownLeanMag >= 1.5) raw += 2;
+        }
         int loss = raw == 0 ? Math.max(0, previous.rootLoss - 2)
                 : Math.min(15, previous.rootLoss + Math.max(1, raw / 2));
 
@@ -128,7 +130,7 @@ public final class TreeVitalityModel {
 
     /** Repeated storm notifications have the same result within an epoch and never advance stress counters. */
     public static boolean shouldFall(TreeSpecies species, State state, SiteSnapshot s) {
-        if (s.nearPlayerBuild || s.shadedByArtificial || s.woodCount < 5 || s.trunkHeight < 4) return false;
+        if (s.nearPlayerBuild || s.woodCount < 5 || s.trunkHeight < 4) return false;
         if (critical(state, s)) return true;
         if (!s.isThundering) return false;
         boolean unstable = state.rootLoss >= 7 || (s.steepSlope >= .55 && s.crownLeanMag >= 1.8);

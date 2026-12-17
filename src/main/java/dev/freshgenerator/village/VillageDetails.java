@@ -85,7 +85,7 @@ public final class VillageDetails {
         if (center.getX() >> 4 != chunk.x() || center.getZ() >> 4 != chunk.z()) return;
         int count = additionalGuards(tier, guards.size());
         for (int n = 0; n < count; n++) {
-            BlockPos feet = guardPosition(level, bounds, center, square.minY() + 1, guards);
+            BlockPos feet = guardPosition(start, level, bounds, center, square.minY() + 1, guards);
             if (feet == null) break;
             var guard = EntityTypes.IRON_GOLEM.create(level.getLevel(), EntitySpawnReason.STRUCTURE);
             if (guard == null) break;
@@ -97,8 +97,8 @@ public final class VillageDetails {
         }
     }
 
-    private static BlockPos guardPosition(WorldGenLevel level, BoundingBox bounds, BlockPos center, int y,
-                                          List<BlockPos> guards) {
+    private static BlockPos guardPosition(StructureStart start, WorldGenLevel level, BoundingBox bounds,
+                                          BlockPos center, int y, List<BlockPos> guards) {
         int best = Integer.MIN_VALUE;
         BlockPos result = null;
         var at = new BlockPos.MutableBlockPos();
@@ -112,7 +112,8 @@ public final class VillageDetails {
                 if (separation < 9) continue;
                 for (int dy = -4; dy <= 3; dy++) {
                     int score = separation - dx * dx - dz * dz - 12 * Math.abs(dy);
-                    if (score <= best || !safe(level, at, x, y + dy, z)) continue;
+                    if (score <= best || !safe(level, at, x, y + dy, z)
+                            || enclosed(start, level, at, x, y + dy, z)) continue;
                     result = new BlockPos(x, y + dy, z);
                     best = score;
                 }
@@ -120,16 +121,45 @@ public final class VillageDetails {
         return result;
     }
 
+    /** Keep extra golems in open squares/streets rather than trapped inside house interiors or fenced pens. */
+    private static boolean enclosed(StructureStart start, WorldGenLevel level, BlockPos.MutableBlockPos at,
+                                    int x, int y, int z) {
+        for (StructurePiece piece : start.getPieces()) {
+            String path = VillageExpansion.path(piece);
+            if ((path.contains("/houses/") || path.contains("animal_pen"))
+                    && piece.getBoundingBox().isInside(x, y, z)) return true;
+        }
+        int maxY = Math.min(level.getMaxY(), y + 9);
+        for (int i = x - 1; i <= x; i++) for (int j = z - 1; j <= z; j++) {
+            for (int cy = y + 3; cy <= maxY; cy++) {
+                BlockState s = level.getBlockState(at.set(i, cy, j));
+                if (!s.isAir() && !s.is(BlockTags.LEAVES) && !s.getCollisionShape(level, at).isEmpty()) return true;
+            }
+        }
+        return false;
+    }
+
+    /** True for air and non-hazardous walk-through ground cover (flowers, ferns, leaf litter, low snow,
+     * and carpets at foot level). Keeps villagers on carpeted house floors and golems on wildflower squares. */
+    static boolean passable(net.minecraft.world.level.BlockGetter level, BlockPos at, BlockState s, boolean feet) {
+        if (s.isAir()) return true;
+        if (!s.getFluidState().isEmpty() || s.is(Blocks.FIRE) || s.is(Blocks.SOUL_FIRE)
+                || s.is(Blocks.SWEET_BERRY_BUSH) || s.is(Blocks.COBWEB) || s.is(Blocks.POWDER_SNOW)
+                || s.is(Blocks.WITHER_ROSE)) return false;
+        if (feet && s.getBlock() instanceof net.minecraft.world.level.block.CarpetBlock) return true;
+        return s.getCollisionShape(level, at).isEmpty();
+    }
+
     static boolean safe(net.minecraft.world.level.BlockGetter level, BlockPos.MutableBlockPos at, int x, int y, int z) {
         for (int i = x - 1; i <= x; i++) for (int j = z - 1; j <= z; j++) {
             BlockState floor = level.getBlockState(at.set(i, y - 1, j));
             if (!floor.getFluidState().isEmpty() || floor.is(Blocks.MAGMA_BLOCK) || floor.is(Blocks.POWDER_SNOW)
-                    || floor.is(Blocks.CACTUS) || floor.is(BlockTags.FENCES) || floor.is(BlockTags.WALLS)) return false;
+                    || floor.is(Blocks.CACTUS) || floor.is(Blocks.CAMPFIRE) || floor.is(Blocks.SOUL_CAMPFIRE)
+                    || floor.is(BlockTags.LEAVES) || floor.is(BlockTags.FENCES) || floor.is(BlockTags.WALLS)) return false;
             if (!floor.is(Blocks.DIRT_PATH) && !floor.isFaceSturdy(level, at, Direction.UP)) return false;
             for (int h = 0; h < 3; h++) {
                 BlockState s = level.getBlockState(at.set(i, y + h, j));
-                if (!s.isAir() && !s.is(Blocks.SHORT_GRASS) && !s.is(Blocks.TALL_GRASS)
-                        && !(s.is(Blocks.SNOW) && s.getCollisionShape(level, at).isEmpty())) return false;
+                if (!passable(level, at, s, h == 0)) return false;
             }
         }
         return true;
@@ -193,7 +223,9 @@ public final class VillageDetails {
             }
         }
         BlockPos hook = pos.above(2), back = hook.relative(toward);
-        if (bounds.isInside(back) && level.getBlockState(hook).isAir() && level.getBlockState(pos.above()).isAir()
+        boolean backReadable = bounds.isInside(back)
+                || dev.freshgenerator.tree.DynamicTreeWorldgen.canReadTerrain(level, back);
+        if (backReadable && level.getBlockState(hook).isAir() && level.getBlockState(pos.above()).isAir()
                 && level.getBlockState(back).isFaceSturdy(level, back, toward.getOpposite())) {
             var connection = toward == Direction.NORTH ? BlockStateProperties.NORTH
                     : toward == Direction.SOUTH ? BlockStateProperties.SOUTH
@@ -206,8 +238,10 @@ public final class VillageDetails {
             }
             level.setBlock(hook, Blocks.AIR.defaultBlockState(), FLAGS);
         }
-        // No support in this column. Keep a lamp on a sill if possible, never float it.
+        // Put a standing lantern on a sill if possible; otherwise keep the valid wall torch so rooms
+        // and the plains meeting-point oak are never plunged into mob-spawning darkness.
         BlockState lamp = Blocks.LANTERN.defaultBlockState();
-        level.setBlock(pos, lamp.canSurvive(level, pos) ? lamp : Blocks.AIR.defaultBlockState(), FLAGS);
+        if (lamp.canSurvive(level, pos)) level.setBlock(pos, lamp, FLAGS);
+        else if (!torch.canSurvive(level, pos)) level.setBlock(pos, Blocks.AIR.defaultBlockState(), FLAGS);
     }
 }

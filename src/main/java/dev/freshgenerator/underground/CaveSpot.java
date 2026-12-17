@@ -159,18 +159,23 @@ public final class CaveSpot {
         int[] span = caves.span(landAbove, qx, qz, wanted);
         if (span == null) return null;
         held = true;
-        int top = Math.min((int) Math.floor(ground) - CaveBiomes.SHALLOW, span[1] + 4), bottom = Math.max(minY + CaveDecor.DEEP_LAVA + 2, span[0] - 1);
+        int baseTop = Math.min((int) Math.floor(ground) - CaveBiomes.SHALLOW, span[1] + 4);
+        int tubeTop = Math.min((int) Math.floor(ground) - (CaveBiomes.TUBE_SHALLOW - 2), span[1] + 4);
+        int top = caves.wantsTubes(wanted) ? Math.max(baseTop, tubeTop) : baseTop;
+        int bottom = Math.max(minY + CaveDecor.DEEP_LAVA + 2, span[0] - 1);
         int qTop = Math.floorDiv(top, 4), qBottom = Math.floorDiv(bottom, 4) + 1;
         double[][] tubes = new double[16][];
         boolean[] tubeLooked = new boolean[16];
         corners.clear();
         // A place of two blocks of air only, kept while one of three is looked for in the column.
         int[] fallback = null;
+        int[] shallowTubeFallback = null;
         // The wanted cells of the column, top down (every cell: a cave biome may be a single cell thick at its edge).
         for (int qy = qTop; qy >= qBottom; qy--) {
             Holder<Biome> b = cell(qx, qy, qz);
             if (!wanted.test(b) || !caves.isCave(b)) continue;
             int kind = kind(b);
+            int cellTop = kind == CaveDecor.TUBES ? tubeTop : baseTop;
             // No air in the cell unless a corner of its noise cell is air (the game interpolates between them).
             if (kind != CaveDecor.TUBES && !open(qx, qy, qz)) continue;
             double[] d = new double[7];
@@ -181,19 +186,25 @@ public final class CaveSpot {
                 double[] tube = kind == CaveDecor.TUBES ? tubes[i] : null;
                 java.util.Arrays.fill(d, Double.NaN);
                 for (int y = (qy << 2) + 3; y >= qy << 2; y--) {
-                    if (y + 1 > top || y - 1 < bottom) continue;
+                    if (y + 1 > cellTop || y - 1 < bottom) continue;
                     if (state(x, y, z, tube, d, y - y0) != 0 || state(x, y + 1, z, tube, d, y + 1 - y0) != 0 || state(x, y - 1, z, tube, d, y - 1 - y0) != 1) continue;
                     if (!safe(kind, x, y, z)) continue;
-                    if (!blended(x, y, z, wanted) || !blended(x, y + 1, z, wanted)) continue;
+                    if (!blended(x, y, z, wanted)) continue;
+                    if (!blended(x, y + 1, z, wanted)) {
+                        // A shallow lava tube just under TUBE_SHALLOW can have its feet strictly in lava_tubes
+                        // while the head quart blends with surface rock; refine() verifies the final block biome.
+                        if (kind == CaveDecor.TUBES && shallowTubeFallback == null) shallowTubeFallback = new int[]{x, y, z};
+                        continue;
+                    }
                     // Three blocks of air over the floor: the feet a block over it - the floor of a cave carries what the
                     // features put there after the noise (an azalea bush of a lush cave, a stalagmite, a knob of basalt),
                     // and /locate put the feet into an azalea (audit 30.11, seed 2718281828 X547 Y112 Z640).
-                    if (y + 2 <= top && state(x, y + 2, z, tube, d, y + 2 - y0) == 0 && blended(x, y + 2, z, wanted)) return new int[]{x, y + 1, z};
+                    if (y + 2 <= cellTop && state(x, y + 2, z, tube, d, y + 2 - y0) == 0 && blended(x, y + 2, z, wanted)) return new int[]{x, y + 1, z};
                     if (fallback == null) fallback = new int[]{x, y, z};
                 }
             }
         }
-        return fallback;
+        return fallback != null ? fallback : shallowTubeFallback;
     }
     /** Whether a corner of the noise cell of (qx, qy, qz) is air (the density there under zero). */
     private boolean open(int qx, int qy, int qz) {

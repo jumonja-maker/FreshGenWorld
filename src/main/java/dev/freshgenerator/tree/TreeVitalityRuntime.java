@@ -47,7 +47,15 @@ public final class TreeVitalityRuntime {
         for (var p : wood) {
             BlockState s = level.getBlockState(p);
             // A natural creaking heart is a block entity. Never amputate or displace it.
-            if (!(s.getBlock() instanceof DynamicBranchBlock b) || b.stripped()) return null;
+            // If the trunk base itself was stripped by a player, retire runtime tracking cleanly so attachments do not leak.
+            if (!(s.getBlock() instanceof DynamicBranchBlock b) || b.stripped()) {
+                if (p.equals(soil.above()) && s.getBlock() instanceof DynamicBranchBlock sb && sb.stripped()) {
+                    TreeVitality.remove(level, soil);
+                    CrownMemory.save(level, soil, CrownMemory.EMPTY);
+                    TreeDynamicsScheduler.forget(level, soil);
+                }
+                return null;
+            }
             if (b instanceof DynamicSurfaceRootBlock) continue;
             count++;
             height = Math.max(height,p.getY()-soil.getY());
@@ -223,9 +231,14 @@ public final class TreeVitalityRuntime {
         State state=d.state();
         if (d.action()==Action.FALL) {
             if (!collapse(t,site,state)) {
-                // Veto is atomic. Retain accumulated damage but never mark an intact crown as a snag.
-                TreeVitality.put(t.level,t.soil,new State(state.shadeStress(),state.waterStress(),state.rootLoss(),
-                        state.fireTrauma(),previous.stage(),state.causeMask(),state.lastEvalDay()));
+                if (state.stage()==Stage.SNAG && previous.stage()!=Stage.SNAG) {
+                    // All 5 laydown angles were blocked; convert honestly to a standing snag rather than keeping a green crown.
+                    snag(t, (state.causeMask() & TreeVitalityModel.FIRE_LIGHTNING)!=0);
+                    TreeVitality.put(t.level,t.soil,state);
+                } else {
+                    TreeVitality.put(t.level,t.soil,new State(state.shadeStress(),state.waterStress(),state.rootLoss(),
+                            state.fireTrauma(),previous.stage(),state.causeMask(),state.lastEvalDay()));
+                }
             }
             return;
         }
@@ -356,7 +369,7 @@ public final class TreeVitalityRuntime {
                 var s=level.getBlockState(q);
                 if (!(s.is(Blocks.VINE) || s.is(Blocks.PALE_HANGING_MOSS) || s.is(Blocks.MANGROVE_PROPAGULE)
                         || s.is(Blocks.COCOA) || s.is(Blocks.MOSS_CARPET) || s.is(Blocks.PALE_MOSS_CARPET)
-                        || s.is(Blocks.SNOW))) continue;
+                        || s.is(Blocks.SNOW) || s.is(Blocks.GLOW_LICHEN))) continue;
                 // VineBlock.canSurvive reads the adjacent faces, including across a chunk edge.
                 if (!level.hasChunkAt(q.east()) || !level.hasChunkAt(q.west())
                         || !level.hasChunkAt(q.north()) || !level.hasChunkAt(q.south())) continue;
@@ -447,7 +460,7 @@ public final class TreeVitalityRuntime {
         Tree t=tree(level,soil);
         if (t==null) return;
         var site=measure(t,10);
-        if (site.snapshot.nearPlayerBuild() || site.snapshot.shadedByArtificial()) return;
+        if (site.snapshot.nearPlayerBuild()) return;
         State previous=TreeVitality.get(level,soil);
         if (previous.stage()==Stage.SNAG && (previous.causeMask() & TreeVitalityModel.FIRE_LIGHTNING)!=0) return;
         apply(t,site,previous,TreeVitalityModel.impulse(previous,10,day(level)),true);

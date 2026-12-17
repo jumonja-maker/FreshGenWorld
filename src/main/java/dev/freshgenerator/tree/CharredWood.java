@@ -10,7 +10,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.ChunkAccess;
 
 /** Dark bark represents scorching only. Persist the original timber before a cut,
  * including when an explosion removes the first block before dropping anything. */
@@ -23,6 +23,28 @@ public final class CharredWood {
     }
 
     public static void initialize() { Data.ORIGINAL.identifier(); }
+
+    /** An unmarked dark node is real dark oak. Do not carry over the identity of an
+     * earlier scorched tree even if a new stump happens to have the same block state. */
+    record Origins(ServerLevel level) implements TreeWrites.Origins {
+        public WoodFamily read(BlockPos pos) {
+            return timber(level, pos, WoodFamily.DARK_OAK);
+        }
+        public boolean write(BlockPos pos, WoodFamily timber) {
+            var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+            if (chunk == null) return false;
+            update(chunk, pos, timber == WoodFamily.DARK_OAK ? null : timber);
+            return true;
+        }
+    }
+
+    static boolean hasOverride(ServerLevel level, BlockPos p) {
+        if (!level.getServer().isSameThread()) return false;
+        var chunk = level.getChunkSource().getChunkNow(p.getX() >> 4, p.getZ() >> 4);
+        if (chunk == null) return false;
+        var stored = ((AttachmentTarget)(Object)chunk).getAttached(Data.ORIGINAL);
+        return stored != null && stored.containsKey(Long.toString(p.asLong()));
+    }
 
     static WoodFamily timber(ServerLevel level, BlockPos p, WoodFamily bark) {
         if (bark != WoodFamily.DARK_OAK || !level.getServer().isSameThread()) return bark;
@@ -44,22 +66,37 @@ public final class CharredWood {
         if (original != WoodFamily.DARK_OAK) update(chunk, p, original);
     }
 
-    public static void replaced(LevelChunk chunk, BlockPos p, BlockState old, BlockState next) {
+    /** A deadwood weathering step changes radius, which normally clears provenance. */
+    static boolean resize(ServerLevel level, BlockPos p, BlockState thinner, int flags) {
+        var bark = ((DynamicBranchBlock)thinner.getBlock()).family();
+        var original = timber(level, p, bark);
+        if (!level.setBlock(p, thinner, flags) || level.getBlockState(p) != thinner) return false;
+        if (original != bark) new Origins(level).write(p, original);
+        return true;
+    }
+
+    public static void replaced(ChunkAccess chunk, BlockPos p, BlockState old, BlockState next) {
         if (old.getBlock() instanceof DynamicBranchBlock b && b.family() == WoodFamily.DARK_OAK
                 && (next.getBlock() != old.getBlock() || DynamicBranchBlock.radius(next) != DynamicBranchBlock.radius(old)))
             update(chunk, p, null);
     }
 
-    private static void update(LevelChunk chunk, BlockPos p, WoodFamily family) {
+    static void update(ChunkAccess chunk, BlockPos p, WoodFamily family) {
         var target = (AttachmentTarget)(Object)chunk;
-        var old = target.getAttached(Data.ORIGINAL);
-        if (family == null && old == null) return;
         String key = Long.toString(p.asLong());
-        if (family == null && !old.containsKey(key)) return;
-        var copy = old == null ? new HashMap<String,String>() : new HashMap<>(old);
-        if (family == null) copy.remove(key);
-        else copy.put(key, family.id());
-        if (copy.isEmpty()) target.removeAttached(Data.ORIGINAL);
-        else target.setAttached(Data.ORIGINAL, Map.copyOf(copy));
+        // Adjacent 3x3 WorldGenRegions can concurrently mutate attachments on a shared ProtoChunk under C2ME.
+        synchronized (target) {
+            var old = target.getAttached(Data.ORIGINAL);
+            if (family == null) {
+                if (old == null || !old.containsKey(key)) return;
+            } else if (old != null && family.id().equals(old.get(key))) {
+                return;
+            }
+            var copy = old == null ? new HashMap<String,String>() : new HashMap<>(old);
+            if (family == null) copy.remove(key);
+            else copy.put(key, family.id());
+            if (copy.isEmpty()) target.removeAttached(Data.ORIGINAL);
+            else target.setAttached(Data.ORIGINAL, Map.copyOf(copy));
+        }
     }
 }

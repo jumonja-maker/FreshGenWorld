@@ -88,3 +88,4 @@ class TrunkTaperTest {
         assertTrue(LivingCrown.adultLimit(TreeSpecies.AZALEA, 12) <= 5);
     }
 }
+

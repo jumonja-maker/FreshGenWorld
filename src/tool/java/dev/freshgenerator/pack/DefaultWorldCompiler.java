@@ -20,5 +20,15 @@ public final class DefaultWorldCompiler {
         tag.add("values",new JsonArray());
         output.put(NORMAL,world.deepCopy());
         output.put(WorldgenCatalog.NORMAL_TAG,tag);
+
+        JsonObject tbEntry=new JsonObject();
+        tbEntry.addProperty("id","freshgenerator:overworld");
+        tbEntry.addProperty("required",false);
+        JsonArray tbValues=new JsonArray();
+        tbValues.add(tbEntry);
+        JsonObject tbTag=new JsonObject();
+        tbTag.addProperty("replace",false);
+        tbTag.add("values",tbValues);
+        output.put(WorldgenCatalog.TERRABLENDER_OVERWORLD_TAG,tbTag);
     }
 }

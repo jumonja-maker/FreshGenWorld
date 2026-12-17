@@ -107,6 +107,11 @@ public final class TreeGrowthSolver {
                 trunkFraction = Math.min(0.76, trunkFraction + 0.18 * c + 0.04 * mat);
             }
         }
+        if (species == TreeSpecies.CHERRY && decurrentCrown) {
+            // Open-grown trees divide low. Forest trees first lift the fork toward the canopy.
+            double shelter = site.stand().interiority() * site.stand().disturbanceShield();
+            trunkFraction = Math.clamp(.31 + .18 * shelter + .24 * c + .14 * (noise(0xCA30) - .5), .28, .68);
+        }
         int pad = roofIsFlat() ? 0
                 : height < 7 || species == TreeSpecies.BIRCH || species == TreeSpecies.POPLAR || species == TreeSpecies.MANGROVE ? 1
                 : Math.min(2, species.leafDepth());
@@ -342,7 +347,7 @@ public final class TreeGrowthSolver {
             }
         }
         // Any non-slope trunk deflection above y>=2 emits a balancing lateral branch at the bend so it reads as a fork.
-        if (shifted && h >= clear && !dwarf() && beforeTop >= 0) {
+        if (shifted && h >= clear && !dwarf() && beforeTop >= 0 && !cherryCrown()) {
             double counterAngle = Math.atan2(-(tz - curZ), -(tx - curX)) + 0.5 * (noise(h * 29L) - 0.5);
             int counterLen = Math.clamp((int) Math.round(2.5 + 0.10 * height), 2, 5);
             addBud(beforeTop, counterLen, 1, counterAngle, 0.55 + 0.25 * noise(h * 31L), 0.15, false);
@@ -380,6 +385,10 @@ public final class TreeGrowthSolver {
      * 3-5 major ascending scaffold limbs that carry the upper multi-dome canopy up to the full height ceiling.
      */
     private void divideDecurrentCrown(int h, int apex) {
+        if (cherryCrown()) {
+            divideCherryCrown(h, apex);
+            return;
+        }
         int remaining = Math.max(2, height - 1 - h);
         int limbs = species == TreeSpecies.ACACIA ? 3 + (int) (2 * noise(0xC001))
                 : species == TreeSpecies.PINE ? 4 + (int) (2 * noise(0xC002))
@@ -391,7 +400,7 @@ public final class TreeGrowthSolver {
         double lx = (light(x + 1, h, z) - light(x - 1, h, z)) / 15.0;
         double lz = (light(x, h, z + 1) - light(x, h, z - 1)) / 15.0;
         boolean wideSite = type == TreeEcotype.OPEN_GROWN || type == TreeEcotype.WETLAND
-                || type == TreeEcotype.RIPARIAN || species == TreeSpecies.CHERRY;
+                || type == TreeEcotype.RIPARIAN;
         double spreadFactor = (1.08 - 0.34 * site.competition()) * (wideSite ? 1.22 : 1.0);
 
         for (int j = 0; j < limbs; j++) {
@@ -401,20 +410,48 @@ public final class TreeGrowthSolver {
             if (vigor < 0.7 && limbs > 3 && noise(0xC040 + j) > vigor) continue;
             a = Math.atan2(vz + 0.45 * lz, vx + 0.45 * lx);
             // Major scaffold limbs sweep both outward AND upward to form broad asymmetric sub-domes.
-            int maxReach = species == TreeSpecies.CHERRY ? 8 : 12;
-            double reachScale = species == TreeSpecies.ACACIA ? 0.98 : species == TreeSpecies.CHERRY ? 0.76 : 0.84;
+            double reachScale = species == TreeSpecies.ACACIA ? 0.98 : 0.84;
             int reach = Math.clamp((int) Math.round((remaining * reachScale + 1.8)
-                    * spreadFactor * (0.80 + 0.38 * noise(0xC060 + j))), 3, maxReach);
+                    * spreadFactor * (0.80 + 0.38 * noise(0xC060 + j))), 3, 12);
             double targetClimb = remaining * (0.84 + 0.24 * noise(0xC080 + j));
             double rise = species == TreeSpecies.PINE
                     ? Math.clamp(targetClimb / Math.max(2.0, reach), 0.30, 0.82)
                     : species == TreeSpecies.ACACIA
                     ? Math.clamp(targetClimb / Math.max(2.0, reach), 0.40, 0.86)
-                    : species == TreeSpecies.CHERRY
-                    ? Math.clamp(targetClimb / Math.max(2.0, reach), 0.45, 0.98)
                     : Math.clamp(targetClimb / Math.max(2.0, reach), 0.68, 1.35);
             double curve = (noise(0xC0A0 + j) - 0.5) * 0.48;
             addBud(apex, reach, 1, a, rise, curve, true);
+        }
+    }
+
+    private boolean cherryCrown() {
+        return species == TreeSpecies.CHERRY && decurrentCrown;
+    }
+
+    /** The side of a small gap can be several blocks from the fork. Look ahead along each
+     * scaffold, keeping wind, slope and the light at the branch tips as independent signals. */
+    private double cherryExposure(int origin, double angle, int lift) {
+        double dx = Math.cos(angle), dz = Math.sin(angle);
+        int x = graph.x(origin), z = graph.z(origin), y = graph.y(origin);
+        int inner = light(x + (int) Math.round(3 * dx), y + lift / 2, z + (int) Math.round(3 * dz));
+        int outer = light(x + (int) Math.round(5 * dx), y + lift, z + (int) Math.round(5 * dz));
+        return (inner + outer) / 30.0;
+    }
+
+    private void divideCherryCrown(int h, int apex) {
+        int room = Math.max(1, height - 1 - h);
+        int arms = noise(0xCA31) < .42 ? 4 : 3;
+        double axis = TAU * noise(0xCA32);
+        // Siblings share a habit from spreading to upright, with a different reach for each arm.
+        double width = (3.4 + .38 * room + 1.5 * noise(0xCA33)) * (1.06 - .39 * site.competition());
+        for (int j = 0; j < arms; j++) {
+            double a = axis + TAU * j / arms + .34 * (noise(0xCA41 + j) - .5);
+            double sun = cherryExposure(apex, a, room);
+            double pull = site.branchVigor(Math.cos(a), Math.sin(a));
+            double scale = Math.clamp(pull, .60, 1.18) * (.56 + .44 * sun);
+            int reach = Math.clamp((int) Math.round(width * scale * (.82 + .31 * noise(0xCA51 + j))), 2, 7);
+            double lift = room * (j == 0 ? .98 : .62 + .34 * noise(0xCA61 + j));
+            addBud(apex, reach, 1, a, lift / reach, .50 * (noise(0xCA71 + j) - .5), true);
         }
     }
 
@@ -451,6 +488,18 @@ public final class TreeGrowthSolver {
         if (space.light(graph.x(p), h, graph.z(p)) < species.minBranchLight()) return;
         // Decurrent species and tall emergent jungles launch their main head at h == leaderHeight.
         if ((decurrentCrown || (species == TreeSpecies.JUNGLE && height >= 22)) && h == leaderHeight) return;
+        if (cherryCrown()) {
+            // A staggered lateral below the fork, not a second broad whorl at the same level.
+            if (h != clear || leaderHeight - h < 2) return;
+            double a = TAU * noise(0xCA32) + GOLDEN_ANGLE;
+            double light = cherryExposure(p, a, 2);
+            if (light > noise(0xCA34)) {
+                int len = Math.clamp((int) Math.round((3.5 + .12 * height) * light
+                        * site.branchVigor(Math.cos(a), Math.sin(a))), 2, 6);
+                addBud(p, len, 1, a, .50 + .28 * noise(0xCA35), .21, false);
+            }
+            return;
+        }
         boolean whorl = species.whorlSize() > 0;
         int spacing = switch (species) {
             case SPRUCE -> height >= 26 ? 3 : 2;
@@ -529,6 +578,10 @@ public final class TreeGrowthSolver {
         } else if (species == TreeSpecies.BIRCH) {
             // Order-1 birch limbs ascend cleanly without 90-degree flat hooks; gentle arch only on outer tips.
             rise = b.order == 1 ? b.rise * step * (1.0 - 0.16 * t * t) : b.rise * step - 0.85 * t * t;
+        } else if (cherryCrown()) {
+            // Main arms climb steeply, then flatten. Their lateral sprays turn down at the rim.
+            rise = b.crownLeader ? rise * (1.80 - .80 * t)
+                    : rise * (1.38 - .38 * t) - (.54 + .92 * noise(0xCA91 + id)) * t * t * t;
         } else if (species == TreeSpecies.CHERRY) {
             rise = b.rise * step - 0.75 * Math.pow(t, 2.4);
         } else if (species == TreeSpecies.ACACIA) {
@@ -542,7 +595,7 @@ public final class TreeGrowthSolver {
             double room = height - 1 - graph.y(b.origin) - species.leafDepth()
                     - .18 * edge - .75 * noise(0x53c7L + id);
             rise = room > 0 ? room * -Math.expm1(-rise / room) : Math.max(-1.8, room) * t;
-        } else if (b.crownLeader && !roofIsFlat() && rise >= 0) {
+        } else if (b.crownLeader && !roofIsFlat() && rise >= 0 && !cherryCrown()) {
             // Decurrent scaffold limbs arch smoothly into a rounded multi-dome canopy reaching full realized height.
             double room = Math.max(1.0, height - 1 - graph.y(b.origin));
             rise = room * -Math.expm1(-1.85 * rise / Math.max(1.2, room));
@@ -558,6 +611,20 @@ public final class TreeGrowthSolver {
         // Secondary and tertiary branching inside the canopy creates rich 3D crown architecture.
         if (b.order == 1 && b.length >= 3 && (step == (b.length + 1) / 2 || (b.length >= 6 && step == b.length - 2))) {
             double sign = noise(578 + id) > .5 ? 1 : -1;
+            if (cherryCrown()) {
+                // Split the fans near mid-arm; the outer fork carries a single shorter spray.
+                boolean outer = step > (b.length + 1) / 2;
+                int count = b.crownLeader && !outer ? 2 : 1;
+                for (int j = 0; j < count; j++) {
+                    int key = 31 * id + step * 2 + j;
+                    double side = j == 0 ? sign : -sign;
+                    int len = outer ? 2 : Math.clamp((int) Math.round(b.length * (.38 + .19 * noise(0xCB10 + key))), 2, 4);
+                    double sub = a + side * (.66 + .46 * noise(0xCC30 + key));
+                    double rise2 = outer ? .14 : .40 + .46 * noise(0xCE40 + key);
+                    addBud(i, len, 2, sub, rise2, side * .24, false);
+                }
+                return;
+            }
             int forks = (b.crownLeader || species.apicalDominance() < .68 || species == TreeSpecies.JUNGLE) ? 2 : 1;
             for (int j = 0; j < forks; j++) {
                 int subLen = Math.clamp((int) Math.round(b.length * (.40 + .20 * noise(id + 48 + j))), 2, 5);
@@ -826,6 +893,8 @@ public final class TreeGrowthSolver {
             boolean highCrown = graph.kind(i) == Kind.BRANCH && graph.y(i) >= actualMaxWoodY - 2
                     && species != TreeSpecies.SPRUCE && species != TreeSpecies.PINE && species != TreeSpecies.POPLAR;
             int rNode = graph.radius(i);
+            // Leave clear windows between rising cherry scaffolds; keep cover on all upper joints.
+            if (cherryCrown() && !highCrown && !tip && graph.kind(i) == Kind.BRANCH && rNode >= 2) continue;
             if (!highCrown) {
                 int maxBranchR = (species == TreeSpecies.CHERRY || (graph.kind(i) == Kind.BRANCH && graph.y(i) >= leaderHeight)) ? 3 : 2;
                 if (i != top && !tip && rNode > maxBranchR) continue;
@@ -883,8 +952,25 @@ public final class TreeGrowthSolver {
                 if (md == 1 && noise(k + 4761) < nearHole && age >= 4) continue;
                 if (graph.indexAt(x + a, ly, z + c) >= 0 || graph.leafIndexAt(x + a, ly, z + c) >= 0) continue;
                 if (!free(x + a, ly, z + c) || space.foreignBranchDistance(x + a, ly, z + c) == 0) continue;
-                if (space.light(x + a, ly, z + c) + 2 < species.minBranchLight() && md > 1) continue;
+                int sun = space.light(x + a, ly, z + c);
+                if (species == TreeSpecies.CHERRY && md > 1) {
+                    // One threshold per cell even where several growing sprays overlap.
+                    if (noise(k + 0xCA11) > .06 + .94 * sun / 15.0) continue;
+                } else if (sun + 2 < species.minBranchLight() && md > 1) continue;
                 graph.leafCandidate(x + a, ly, z + c);
+            }
+
+            // A few short hanging clusters at exposed cherry tips, never below the skirt.
+            if (cherryCrown() && tip && graph.kind(i) == Kind.BRANCH && age >= 18 && y >= minLeafY + 2
+                    && noise(0xCA21 + i) < .48 && Math.hypot(x - stemX, z - stemZ) > 3) {
+                int drop = noise(0xCA22 + i) < .22 ? 3 : 2;
+                for (int q = 1; q <= drop && y - q >= minLeafY; q++) {
+                    int wy = y - q;
+                    if (graph.leafIndexAt(x, wy, z) >= 0) continue;
+                    if (graph.indexAt(x, wy, z) >= 0 || !free(x, wy, z) || space.foreignBranchDistance(x, wy, z) == 0
+                            || noise(0xCA23 + i * 3L + q) > light(x, wy, z) / 15.0) break;
+                    graph.leafCandidate(x, wy, z);
+                }
             }
 
             // Delicate weeping peripheral sprays on Betula pendula outer tips.

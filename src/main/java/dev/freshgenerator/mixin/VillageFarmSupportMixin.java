@@ -1,5 +1,6 @@
 package dev.freshgenerator.mixin;
 
+import dev.freshgenerator.underground.FreshWorld;
 import com.mojang.datafixers.util.Either;
 import dev.freshgenerator.village.VillageFarmSupport;
 import net.minecraft.core.BlockPos;
@@ -35,8 +36,7 @@ abstract class VillageFarmSupportMixin {
         CallbackInfoReturnable<Boolean> result) {
         if (!result.getReturnValue() || !(level instanceof WorldGenRegion region)
                 || !(generator instanceof NoiseBasedChunkGenerator noise)) return;
-        if (!noise.generatorSettings().unwrapKey().map(k -> k.identifier().toString()).orElse("")
-                .equals("freshgenerator:highlands_v2")) return;
+        if (!FreshWorld.is(noise)) return;
         var location = template.left().orElse(null);
         if (location == null || !VillageFarmSupport.eligibleTemplate(location.toString())) return;
         VillageFarmSupport.support(region, getTemplate(manager), origin, rotation, bounds);

@@ -18,8 +18,9 @@ abstract class DeepLavaMixin {
     private static void freshgenerator$deepLava(NoiseGeneratorSettings settings, CallbackInfoReturnable<Aquifer.FluidPicker> cir) {
         int minY = settings.noiseSettings().minY();
         // Only the current world's settings (code audit 26.11 KO-03: another deep world - a datapack or mod with its floor
-        // at Y-128 - got its lava moved too). They carry the landform debug label.
-        if (minY >= -64 || settings.debugFunctions().functions().stream().noneMatch(d -> dev.freshgenerator.landform.LandformDensity.LABEL.equals(d.label()))) return;
+        // at Y-128 - got its lava moved too). Require both the terrain signature and landform support.
+        if (minY >= -64 || !dev.freshgenerator.hydrology.FastChunkFill.preliminaryMatches(settings)
+                || settings.debugFunctions().functions().stream().noneMatch(d -> dev.freshgenerator.landform.LandformDensity.LABEL.equals(d.label()))) return;
         int lavaLevel = minY + 10, seaLevel = settings.seaLevel();
         Aquifer.FluidStatus lava = new Aquifer.FluidStatus(lavaLevel, Blocks.LAVA.defaultBlockState());
         Aquifer.FluidStatus sea = new Aquifer.FluidStatus(seaLevel, settings.defaultFluid());

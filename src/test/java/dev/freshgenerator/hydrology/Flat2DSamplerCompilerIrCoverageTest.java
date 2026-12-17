@@ -1,6 +1,7 @@
 package dev.freshgenerator.hydrology;
 
 import dev.freshgenerator.landform.FastSpline;
+import dev.freshgenerator.landform.LandformDensity;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
@@ -56,6 +57,24 @@ class Flat2DSamplerCompilerIrCoverageTest {
             @Override public int domainAxes() { return AXIS_X | AXIS_Z; }
             @Override public com.mojang.serialization.MapCodec<? extends DensityFunction> codec() { throw new UnsupportedOperationException(); }
         };
+    }
+
+    @Test void aridityParticipatesInLandformSharingInEitherCompileOrder() {
+        var height = new ConstantFunction(100);
+        var wet = new LandformDensity(height);
+        var dry = new LandformDensity(height, java.util.Optional.of(new ConstantFunction(1)),
+                LandformDensity.HEIGHT, java.util.Optional.empty(), java.util.Optional.empty());
+        for (boolean wetFirst : new boolean[]{true, false}) {
+            var context = compileCtx();
+            (wetFirst ? wet : dry).compileSampler(context);
+            var a = LandformDensity.worldOf(wet.compileSampler(context));
+            var b = LandformDensity.worldOf(dry.compileSampler(context));
+            assertNotSame(a, b);
+            assertSame(a, LandformDensity.worldOf(wet.compileSampler(context)));
+            assertSame(b, LandformDensity.worldOf(dry.compileSampler(context)));
+            assertEquals(0, a.aridity(22906, -16640));
+            assertEquals(1, b.aridity(22906, -16640));
+        }
     }
 
     @Test

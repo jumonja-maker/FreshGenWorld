@@ -479,3 +479,4 @@ class TreeMorphologyCoreTest {
         }
     }
 }
+

@@ -1,0 +1,173 @@
+package dev.freshgenerator.client;
+
+import dev.freshgenerator.core.tree.FreshWorldConfig;
+import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.ModContainer;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Runtime detector of installed third-party worldgen, biome, structure, tree, weather,
+ * and performance mods for the Compatibility tab of {@link FreshWorldEditorScreen}.
+ */
+public final class ModCompatDetector {
+    public enum ModGroup {
+        TERRAIN_GENERATOR,
+        BIOME_MOD,
+        TREE_MOD,
+        STRUCTURE_MOD,
+        SEASON_SNOW_MOD,
+        PERFORMANCE_MOD
+    }
+
+    public record KnownMod(String modId, String displayName, ModGroup group, String noteKey) { }
+
+    public record DetectedMod(String modId, String displayName, String version, ModGroup group, String noteKey) { }
+
+    private static final List<KnownMod> KNOWN_MODS = List.of(
+            // Global Overworld terrain generators
+            new KnownMod("tectonic", "Tectonic", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
+            new KnownMod("terralith", "Terralith", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
+            new KnownMod("continents", "Continents", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
+            new KnownMod("mr_lithosphere", "Lithosphere", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
+            new KnownMod("lithosphere", "Lithosphere", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
+            new KnownMod("wwoo", "William Wythers' Overhauled Overworld", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
+            new KnownMod("bigglobe", "Big Globe", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.bigglobe"),
+
+            // Biome & TerraBlender ecosystem mods
+            new KnownMod("terrablender", "TerraBlender", ModGroup.BIOME_MOD, "worldeditor.freshgenerator.compat.note.terrablender"),
+            new KnownMod("biomesoplenty", "Biomes O' Plenty", ModGroup.BIOME_MOD, "worldeditor.freshgenerator.compat.note.terrablender"),
+            new KnownMod("regions_unexplored", "Regions Unexplored", ModGroup.BIOME_MOD, "worldeditor.freshgenerator.compat.note.terrablender"),
+            new KnownMod("natures_spirit", "Nature's Spirit", ModGroup.BIOME_MOD, "worldeditor.freshgenerator.compat.note.naturesspirit"),
+            new KnownMod("geophilic", "Geophilic", ModGroup.BIOME_MOD, "worldeditor.freshgenerator.compat.note.decor_ok"),
+            new KnownMod("ecologics", "Ecologics", ModGroup.BIOME_MOD, "worldeditor.freshgenerator.compat.note.decor_ok"),
+
+            // Tree replacement mods
+            new KnownMod("mr_better_trees", "Better Trees", ModGroup.TREE_MOD, "worldeditor.freshgenerator.compat.note.trees"),
+            new KnownMod("dynamictrees", "Dynamic Trees", ModGroup.TREE_MOD, "worldeditor.freshgenerator.compat.note.trees"),
+
+            // Structure & village mods
+            new KnownMod("t_and_t", "Towns and Towers", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.structures"),
+            new KnownMod("mr_dungeons_andtaverns", "Dungeons and Taverns", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.structures"),
+            new KnownMod("ctov", "ChoiceTheorem's Overhauled Village", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.structures"),
+            new KnownMod("bettervillages", "Better Villages", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.structures"),
+            new KnownMod("cristellib", "Cristel Lib", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.structures"),
+            new KnownMod("yungsapi", "YUNG's Structure Mods", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.decor_ok"),
+            new KnownMod("structory", "Structory", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.decor_ok"),
+            new KnownMod("tidal_towns", "Tidal Towns", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.decor_ok"),
+            new KnownMod("explorify", "Explorify", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.decor_ok"),
+            new KnownMod("moogs_voyager_structures", "Moog's Structures", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.decor_ok"),
+
+            // Seasons & snow mods
+            new KnownMod("sereneseasons", "Serene Seasons", ModGroup.SEASON_SNOW_MOD, "worldeditor.freshgenerator.compat.note.seasons"),
+            new KnownMod("snowrealmagic", "Snow! Real Magic!", ModGroup.SEASON_SNOW_MOD, "worldeditor.freshgenerator.compat.note.seasons"),
+
+            // Performance & rendering mods (auto-compatible)
+            new KnownMod("c2me", "C2ME", ModGroup.PERFORMANCE_MOD, "worldeditor.freshgenerator.compat.note.perf_ok"),
+            new KnownMod("distanthorizons", "Distant Horizons", ModGroup.PERFORMANCE_MOD, "worldeditor.freshgenerator.compat.note.perf_ok"),
+            new KnownMod("sodium", "Sodium", ModGroup.PERFORMANCE_MOD, "worldeditor.freshgenerator.compat.note.perf_ok"),
+            new KnownMod("iris", "Iris Shaders", ModGroup.PERFORMANCE_MOD, "worldeditor.freshgenerator.compat.note.perf_ok"),
+            new KnownMod("lithium", "Lithium", ModGroup.PERFORMANCE_MOD, "worldeditor.freshgenerator.compat.note.perf_ok"),
+            new KnownMod("noisium", "Noisium", ModGroup.PERFORMANCE_MOD, "worldeditor.freshgenerator.compat.note.perf_ok")
+    );
+
+    private ModCompatDetector() { }
+
+    public static List<DetectedMod> detectInstalled() {
+        FabricLoader loader = FabricLoader.getInstance();
+        List<DetectedMod> out = new ArrayList<>();
+        for (KnownMod km : KNOWN_MODS) {
+            Optional<ModContainer> mod = loader.getModContainer(km.modId());
+            if (mod.isPresent()) {
+                String ver = mod.get().getMetadata().getVersion().getFriendlyString();
+                out.add(new DetectedMod(km.modId(), km.displayName(), ver, km.group(), km.noteKey()));
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    public static List<DetectedMod> filterByGroup(List<DetectedMod> mods, ModGroup group) {
+        List<DetectedMod> res = new ArrayList<>();
+        for (DetectedMod m : mods) {
+            if (m.group() == group) res.add(m);
+        }
+        return res;
+    }
+
+    public static String joinNames(List<DetectedMod> mods) {
+        if (mods.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < mods.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(mods.get(i).displayName());
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Applies recommended non-destructive compatibility switches for detected mods
+     * and returns the number of settings changed.
+     */
+    public static int applyRecommended(FreshWorldConfig.Builder builder, List<DetectedMod> detected) {
+        FreshWorldConfig before = builder.build();
+        int changes = 0;
+
+        boolean hasExternalTerrain = false;
+        boolean hasTerraBlender = false;
+        boolean hasTreeReplacement = false;
+        boolean hasVillageOverhaul = false;
+        boolean hasSeasonSnow = false;
+
+        for (DetectedMod m : detected) {
+            switch (m.group()) {
+                case TERRAIN_GENERATOR -> {
+                    if (!"bigglobe".equals(m.modId())) hasExternalTerrain = true;
+                }
+                case BIOME_MOD -> {
+                    if ("terrablender".equals(m.modId()) || "biomesoplenty".equals(m.modId())
+                            || "regions_unexplored".equals(m.modId()) || "natures_spirit".equals(m.modId())) {
+                        hasTerraBlender = true;
+                    }
+                }
+                case TREE_MOD -> hasTreeReplacement = true;
+                case STRUCTURE_MOD -> {
+                    if ("ctov".equals(m.modId()) || "bettervillages".equals(m.modId())) {
+                        hasVillageOverhaul = true;
+                    }
+                }
+                case SEASON_SNOW_MOD -> hasSeasonSnow = true;
+                case PERFORMANCE_MOD -> { }
+            }
+        }
+
+        if (hasExternalTerrain) {
+            if (!before.yieldTerrainToExternalMod()) {
+                builder.yieldTerrainToExternalMod(true);
+                changes++;
+            }
+            if (!before.allowLivingSystemsOnForeignTerrain()) {
+                builder.allowLivingSystemsOnForeignTerrain(true);
+                changes++;
+            }
+        }
+        if (hasTerraBlender && !before.terraBlenderCompatEnabled()) {
+            builder.terraBlenderCompatEnabled(true);
+            changes++;
+        }
+        if (hasTreeReplacement && before.dynamicTreesEnabled()) {
+            builder.dynamicTreesEnabled(false);
+            changes++;
+        }
+        if (hasVillageOverhaul && !before.yieldStructureSets()) {
+            builder.yieldStructureSets(true);
+            changes++;
+        }
+        if (hasSeasonSnow && before.snowLineEnabled()) {
+            builder.snowLineEnabled(false);
+            changes++;
+        }
+        return changes;
+    }
+}

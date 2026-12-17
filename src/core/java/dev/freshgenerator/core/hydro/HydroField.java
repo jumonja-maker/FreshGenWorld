@@ -222,13 +222,17 @@ public final class HydroField {
         int d = HydroLakes.DIST_CAP + 1;
         for (HydroModel.Group g : model.basinsNear(i0 + MARGIN / 2, j0 + MARGIN / 2, i1 - MARGIN / 2, j1 - MARGIN / 2)) {
             model.decided(g);
-            if (g.pan && model.playa(g) != null && g.playa.intersects(bx0 - 8, bz0 - 8, bx1 + 8, bz1 + 8)) pans.add(g);
+            if (g.pan && model.playa(g) != null && g.playa.intersects(bx0 - d, bz0 - d, bx1 + d, bz1 + d)) pans.add(g);
             if (model.water(g) != HydroModel.NO_WATER) {
                 // The shore distance reaches DIST_CAP beyond the mask: a lake just outside the tile still guards its bank
                 // inside it (audit 23.11: seed 8675309 X1569 Z-4225 saw no lake 19 blocks away - cave mouths allowed).
                 // A lake's shore cut (HydroShore) may reach farther than its water.
                 if (g.mask != null && (g.mask.intersects(bx0 - d, bz0 - d, bx1 + d, bz1 + d)
                         || (g.mask.shore != null && g.mask.shore.intersects(bx0, bz0, bx1, bz1)))) lakes.add(g);
+                // A tributary may end several lattice cells short of the real lake shore.
+                // Index the entire extension from the basin, even on tiles beyond the original reach.
+                for (HydroOutlet inlet : model.inlets(g))
+                    if (inlet.intersects(bx0, bz0, bx1, bz1)) outlets.add(inlet);
                 HydroOutlet o = model.outlet(g);
                 if (o != null && o.intersects(bx0, bz0, bx1, bz1)) outlets.add(o);
             }
@@ -364,11 +368,23 @@ public final class HydroField {
 
     /** Flood level of the salt flat (playa) containing (x, z), or NO_WATER if none covers this point. */
     public int playaAt(int x, int z) {
-        for (HydroModel.Group g : tile(x, z).pans) {
-            HydroLakes.Mask p = g.playa;
-            if (p != null && p.contains(x, z)) return p.level;
+        int qx = x >> 7, qz = z >> 7;
+        Epoch e = current;
+        Tile ready = e.readyTile(qx, qz, true);
+        if (ready != null && current == e) {
+            for (HydroModel.Group g : ready.pans) {
+                HydroLakes.Mask p = g.playa;
+                if (p != null && p.contains(x, z)) return p.level;
+            }
+            return HydroModel.NO_WATER;
         }
-        return HydroModel.NO_WATER;
+        // Cold tile: avoid building a full query tile (reaches, rivers, mouths, lakes) for distant structure/road probes.
+        int bx0 = qx * QUERY, bz0 = qz * QUERY, bx1 = bx0 + QUERY - 1, bz1 = bz0 + QUERY - 1;
+        int i0 = Math.floorDiv(bx0, HydroModel.SPACING) - MARGIN / 2;
+        int i1 = Math.floorDiv(bx1, HydroModel.SPACING) + MARGIN / 2;
+        int j0 = Math.floorDiv(bz0, HydroModel.SPACING) - MARGIN / 2;
+        int j1 = Math.floorDiv(bz1, HydroModel.SPACING) + MARGIN / 2;
+        return e.model.playaAtCold(x, z, i0, j0, i1, j1);
     }
     /** Non-karst wet headwater spring points within 8 blocks of chunk (x0, z0):
      * {x, z, water level, uphill dir x, uphill dir z, slope}. Own tile only. */
@@ -460,9 +476,28 @@ public final class HydroField {
         final Column neighbour = new Column(), result = new Column();
         final Scratch scratch = new Scratch();
     }
-    private static final ThreadLocal<Local> LOCAL = ThreadLocal.withInitial(Local::new);
+    // Long-lived worker threads retain only a small slot after shutdown. Never
+    // mutate a scratch buffer while a worker may still be evaluating a column.
+    private static final class Slot { volatile Local value; }
+    private static final java.util.Set<Slot> SLOTS =
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+    private static final ThreadLocal<Slot> LOCAL = ThreadLocal.withInitial(() -> {
+        Slot slot = new Slot();
+        synchronized (SLOTS) { SLOTS.add(slot); }
+        return slot;
+    });
+
+    public static void clearOnStop() {
+        synchronized (SLOTS) {
+            for (Slot slot : SLOTS) slot.value = null;
+        }
+        HydroLakes.clearOnStop();
+    }
+
     private Local local() {
-        Local l = LOCAL.get();
+        Slot slot = LOCAL.get();
+        Local l = slot.value;
+        if (l == null) slot.value = l = new Local();
         if (l.ownerId != id) {
             l.memo.clear();
             l.raw.clear();
@@ -711,7 +746,7 @@ public final class HydroField {
                 if (wm > 0 && s0 + wm > 1e-9) carve = (carve * s0 + strandCarve(found, tmp, count, m, other) * wm) / (s0 + wm);
             }
         }
-        // Lake outlets: the overflow notch from the shore to the outlet river.
+        // Lake inlets and outlets share carving, bank protection and column ownership.
         for (HydroOutlet o : t.outlets) {
             if (!o.inBox(x, z)) continue;
             o.evaluate(x, z, ev);
@@ -751,12 +786,15 @@ public final class HydroField {
             terrain = h0 - (h0 - terrain) * HydroClimate.smooth(HydroModel.SEA_LEVEL - MOUTH_FADE, HydroModel.SEA_LEVEL, h0);
         // Lake shores drawn into the valleys of their slopes (HydroShore): the lake's water was filled over this cut ground,
         // so every column of the shore is lowered by the same cut - the water stands on it, the dry slopes beside the coves
-        // come down to it. A river's own channel keeps its bed (the cut keeps away from rivers anyway).
-        if (!(owned && ownerWet)) for (HydroModel.Group g : t.lakes) {
+        // come down to it. HydroShore excludes ordinary rivers from that cut, but deliberately lets it
+        // cross final reaches. Skipping those channels left a raised strip through the drowned valley.
+        boolean channel = owned && ownerWet;
+        if (!channel || !sunk && kind == RIVER && hold == water) for (HydroModel.Group g : t.lakes) {
             HydroShore sh = g.mask.shore;
-            if (sh == null) continue;
+            if (sh == null || channel && water != g.mask.level) continue;
             double cut = sh.incision(x, z, h0, pr);
-            if (cut > 0) terrain = Math.min(terrain, h0 - cut);
+            if (cut > 0) terrain = channel ? inletFloor(g.mask, x, z, out.width, terrain, h0 - cut)
+                                          : Math.min(terrain, h0 - cut);
         }
         // Closed pockets below a held channel's water are ponds at that level (HydroReach.pocketLevel).
         if (!owned) for (int q = 0; q < count; q++) {
@@ -841,6 +879,31 @@ public final class HydroField {
             out.wetDistance = 0; out.nearWater = (int) sp[3];
             break;
         }
+        // Ordinary lowland springs. Test the same integer sample positions as reach.project.
+        // A dry donor may enter the bowl, but existing lakes, other channels and falls keep their levels.
+        if (!sunk && (water == HydroModel.NO_WATER || kind == RIVER)) for (int q = 0; q < count; q++) {
+            HydroReach head = found[q];
+            if (head.headRun <= 0 || tmp[2 * q] > 14) continue;
+            HydroReach.Seep pool = head.seep(model);
+            if (pool == null || water != HydroModel.NO_WATER && water != pool.water()) continue;
+            double r2 = pool.radiusSquared(x, z);
+            if (r2 > 1) {
+                if (water == HydroModel.NO_WATER) {
+                    double distance = (Math.sqrt(r2) - 1) * pool.across();
+                    // Blend to the regular reach distance before the local search ends.
+                    distance = Math.max(distance, tmp[2 * q] * HydroClimate.smooth(9, 14, tmp[2 * q]));
+                    if (distance < out.wetDistance) { out.wetDistance = distance; out.nearWater = pool.water(); }
+                }
+                continue;
+            }
+            terrain = Math.min(terrain, pool.water() - 0.5 - 1.8 * (1 - r2));
+            if (water == HydroModel.NO_WATER) {
+                water = hold = pool.water();
+                kind = POOL;
+            }
+            out.wetDistance = 0; out.nearWater = water;
+            break;
+        }
         // Exact (chamfer) distance to every nearby lake: no shore shape slips between probes.
         if (out.wetDistance > 0) for (HydroModel.Group g : t.lakes) {
             double dd = g.mask.distance(x, z);
@@ -883,8 +946,24 @@ public final class HydroField {
 
     /** Scratch layout of evaluate: distance and arc per candidate at 2q, 2q + 1; carve, in-channel flag, side arc
      * (HydroReach.project) and edge weight at these offsets + q. */
-    private static final int CARVES = 128, FLAGS = 192, SIDE = 256, EW = 320;
+    static final int CARVES = 128, FLAGS = 192, SIDE = 256, EW = 320;
     static final double SWAP_BLEND = 6, OUTLET_FADE = 16;
+
+    /** Same-level lake mouth. The flood mask intentionally omits river cells, so its edge may lie
+     * half a channel away from the thalweg. Follow the submerged valley across that gap, fading out
+     * upstream. Only an edge sharing a face with the actual lake can become newly wet. The normal
+     * containment pass still protects the dry neighbours of that edge. */
+    static double inletFloor(HydroLakes.Mask lake, int x, int z, double width, double bed, double shore) {
+        if (shore >= bed || shore > lake.level) return bed;
+        double distance = lake.distance(x, z);
+        if (distance <= 1) return shore;
+        if (bed > lake.level) return bed;
+        double full = Math.min(HydroLakes.DIST_CAP - 5, 1 + width * 0.5);
+        if (distance <= full) return shore;
+        if (distance >= full + 4) return bed;
+        return shore + (bed - shore) * HydroClimate.smooth(full, full + 4, distance);
+    }
+
     /** Deepest carving of a sink column per block of its distance from the outer edge of the rift walls. */
     static final double SINK_EDGE_CUT = 4;
 
@@ -915,19 +994,30 @@ public final class HydroField {
         }
         return in;
     }
-    /** Carve of a strand whose nearest candidate is n: combine with n as the nearest reach, blended over SWAP_BLEND
-     * blocks with the strand's next nearest candidate (which reaches a reach joins - and so which valleys carve - changes
-     * where the nearest reach of the river changes: a wall of 20 blocks at seed 42 X1765 Z-1985, audit 24.11). */
-    private static double strandCarve(HydroReach[] found, double[] tmp, int count, int n, long strand) {
+    /** Blend every close section of a meandering river. Keeping only the runner-up caused a cliff where
+     * the second and third sections exchanged places, even with an unchanged nearest section (seed
+     * 725596045044877832, X1049 Z2950, a 17-block step on ground changing by 0.02). */
+    static double strandCarve(HydroReach[] found, double[] tmp, int count, int n, long strand) {
         double c = combine(found, tmp, count, n);
+        double nearest = 0, extra = 0;
         for (int k = n + 1; k < count; k++) {
-            if ((strand >>> k & 1) == 0) continue;
             double gap = tmp[k * 2] - tmp[n * 2];
             if (gap >= SWAP_BLEND) break;
+            if ((strand >>> k & 1) == 0) continue;
             double w = 0.5 + 0.5 * HydroClimate.smooth(0, SWAP_BLEND, gap);
-            return combine(found, tmp, count, k) * (1 - w) + c * w;
+            double side = combine(found, tmp, count, k);
+            if (nearest == 0) {
+                // Preserve the two-section calculation, including its rounding.
+                nearest = w;
+                c = side * (1 - w) + c * w;
+            } else {
+                // Each additional section has the same weight ratio to the nearest as in its own pair.
+                double weight = nearest * (1 - w) / w;
+                extra += weight;
+                c += side * weight;
+            }
         }
-        return c;
+        return extra == 0 ? c : c / (1 + extra);
     }
     /** Strongest edge weight among the candidates of a strand. */
     private static double groupWeight(HydroReach[] found, double[] tmp, int count, long strand) {

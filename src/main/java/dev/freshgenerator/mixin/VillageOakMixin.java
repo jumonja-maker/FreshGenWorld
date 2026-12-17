@@ -1,6 +1,7 @@
 package dev.freshgenerator.mixin;
 
 import com.mojang.datafixers.util.Either;
+import dev.freshgenerator.tree.StructureTrees;
 import dev.freshgenerator.tree.VillageOak;
 import dev.freshgenerator.underground.FreshWorld;
 import net.minecraft.core.BlockPos;
@@ -32,9 +33,15 @@ abstract class VillageOakMixin {
             StructureManager structures, ChunkGenerator generator, BlockPos origin, BlockPos pivot, Rotation rotation,
             BoundingBox bounds, RandomSource random, LiquidSettings liquids, boolean keepJigsaws,
             CallbackInfoReturnable<Boolean> result) {
-        if (!result.getReturnValue()) return;
+        if (!result.getReturnValue() || !FreshWorld.is(generator)) return;
         var id = template.left().orElse(null);
-        if (VillageOak.matches(id) && FreshWorld.is(generator))
-            VillageOak.replace(level, origin, rotation, bounds, id.getPath().contains("/zombie/"));
+        if (VillageOak.matches(id)) {
+            if (!VillageOak.replace(level, origin, rotation, bounds, id.getPath().contains("/zombie/"))) {
+                VillageOak.unpersistCrown(level, origin, rotation, bounds);
+            }
+        } else if (StructureTrees.matches(id)) {
+            StructureTrees.replace(manager.get(id).orElse(null), level, origin, rotation, bounds);
+        }
     }
 }
+

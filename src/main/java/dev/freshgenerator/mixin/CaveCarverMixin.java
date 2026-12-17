@@ -1,11 +1,11 @@
 package dev.freshgenerator.mixin;
 
+import dev.freshgenerator.underground.FreshWorld;
 import com.llamalad7.mixinextras.injector.wrapoperation.*;
 import com.llamalad7.mixinextras.sugar.*;
 import com.llamalad7.mixinextras.sugar.ref.LocalRef;
 import dev.freshgenerator.cave.CaveCarverGuard;
 import dev.freshgenerator.cave.NativeCarverSwitch;
-import dev.freshgenerator.core.CaveAccessModel;
 import net.minecraft.core.Holder;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.util.RandomSource;
@@ -45,7 +45,7 @@ abstract class CaveCarverMixin {
    LevelHeightAccessor heightAccessor,VerticalAnchor.Context anchors,
    @Local Holder<WorldCarver> definition,@Share("surfaceCaveGuard") LocalRef<CaveCarverGuard> shared) {
   var generator=(NoiseBasedChunkGenerator)(Object)this;
-  if(region!=null&&generator.generatorSettings().unwrapKey().map(k->k.identifier().toString()).orElse("").equals(CaveAccessModel.SETTINGS)) {
+  if(region!=null&&FreshWorld.is(generator)) {
    // 0.9.2 (audit "build10" T02): the value of the marker function decides, not a debug label.
    if(NativeCarverSwitch.carversOff(generator,region.registryAccess(),state))return false;
    String id=definition.unwrapKey().map(k->k.identifier().toString()).orElse("");

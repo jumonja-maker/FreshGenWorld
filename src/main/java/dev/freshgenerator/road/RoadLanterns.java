@@ -48,6 +48,7 @@ public final class RoadLanterns {
 
     public static void decorate(WorldGenLevel level, ChunkAccess chunk, ChunkGenerator generator) {
         if (!(generator instanceof NoiseBasedChunkGenerator noise)
+                || !dev.freshgenerator.underground.FreshWorld.is(noise)
                 || !level.getLevel().structureManager().shouldGenerateStructures()) return;
         var state = level.getLevel().getChunkSource().randomState();
         RoadNetwork net = RoadNetwork.existing(state);
@@ -106,7 +107,7 @@ public final class RoadLanterns {
                             ? (tx > 0 ? Direction.SOUTH : Direction.NORTH) : (tz > 0 ? Direction.WEST : Direction.EAST);
                     if (design.side() < 0) out = out.getOpposite();
                     if (tryPost(level, chunk, roads, ax, ay, az, out, design, stand.wood, at)
-                            || tryPost(level, chunk, roads, ax, ay, az, out.getOpposite(), design, stand.wood, at)) return;
+                            || tryPost(level, chunk, roads, ax, ay, az, out.getOpposite(), design, stand.wood, at)) break;
                 }
             }
         }

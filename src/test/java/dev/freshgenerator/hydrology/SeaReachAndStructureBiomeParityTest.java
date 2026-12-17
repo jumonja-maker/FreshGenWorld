@@ -81,11 +81,21 @@ class SeaReachAndStructureBiomeParityTest {
         HydroField field = new HydroField(new HydroModel(aridIsland, 4242L));
         HydroField.Column col = new HydroField.Column();
         int playaPoints = 0;
+        // First pass: cold-tile playaAt must NOT force full query-tile river/lake builds and must match full column playa.
+        int[] coldPlaya = new int[25 * 25];
+        int idx = 0;
         for (int z = -32; z <= 160; z += 8) {
             for (int x = 32; x <= 224; x += 8) {
-                int fastPlaya = field.playaAt(x, z);
+                coldPlaya[idx++] = field.playaAt(x, z);
+            }
+        }
+        assertFalse(field.ready(128, 64), "cold playaAt must not build full HydroField query tiles");
+        idx = 0;
+        for (int z = -32; z <= 160; z += 8) {
+            for (int x = 32; x <= 224; x += 8) {
                 field.column(x, z, col);
-                assertEquals(col.playa, fastPlaya, "playaAt must match full column playa at (" + x + "," + z + ")");
+                assertEquals(col.playa, coldPlaya[idx++], "cold playaAt must match full column playa at (" + x + "," + z + ")");
+                assertEquals(col.playa, field.playaAt(x, z), "warm playaAt must match full column playa at (" + x + "," + z + ")");
                 if (col.playa != HydroModel.NO_WATER) playaPoints++;
             }
         }

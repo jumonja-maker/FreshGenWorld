@@ -7,12 +7,12 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 
-/** The client side of the snow line (user request 05.12): the server's corners of each chunk, kept while the chunk is
- * loaded, decide rain or snow in the client's weather. */
+/** The client side of the snow line (user request 05.12) and wind-driven leaf fall. */
 public final class FreshGeneratorClient implements ClientModInitializer {
     @Override public void onInitializeClient() {
         dev.freshgenerator.client.tree.TreeColors.register();
         SnowCover.client = ClientSnow::of;
+        ClientWindState.register();
         ClientPlayNetworking.registerGlobalReceiver(SnowLinePayload.TYPE, (payload, context) -> {
             ClientSnow snow = ClientSnow.of(context.client().level);
             if (snow != null) snow.put(payload);

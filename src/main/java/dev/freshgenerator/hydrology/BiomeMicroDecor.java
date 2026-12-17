@@ -6,6 +6,7 @@ import dev.freshgenerator.core.LandBiomeRules;
 import dev.freshgenerator.core.SnowLine;
 import dev.freshgenerator.core.hydro.HydroClimate;
 import dev.freshgenerator.core.hydro.HydroField;
+import dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory;
 import dev.freshgenerator.landform.LandformDensity;
 import dev.freshgenerator.underground.UnderLayers;
 import net.minecraft.core.Direction;
@@ -59,15 +60,13 @@ final class BiomeMicroDecor {
         boolean hasLitter = ctx.anyProbeBiome(BiomeMicroDecor::isDeciduousLitterForest);
         boolean hasUnderstory = ctx.anyProbeBiome(BiomeMicroDecor::isUnderstoryForestBiome);
         boolean hasDesert = ctx.anyProbeBiome(id -> id.equals("minecraft:desert") || id.equals(LandBiomeRules.SEMI_DESERT));
-        boolean hasAlpineTundra = highChunk || ctx.anyProbeBiome(id -> id.equals(LandBiomeRules.TUNDRA) || id.equals(LandBiomeRules.ALPINE_HEATH));
-        boolean hasFenMire = ctx.anyProbeBiome(id -> id.equals(LandBiomeRules.FEN) || id.equals(LandBiomeRules.MIRE));
+        boolean hasHabitat = ctx.anyProbeBiome(HabitatDecor::handles);
         boolean hasCloudForest = ctx.anyProbeBiome(id -> id.equals(LandBiomeRules.CLOUD_FOREST));
-        boolean hasSaltFlat = ctx.anyProbeBiome(id -> id.equals(LandBiomeRules.SALT_FLAT));
-        boolean hasParamo = ctx.anyProbeBiome(id -> id.equals(LandBiomeRules.PARAMO));
+        HabitatDecor habitat = hasHabitat || hasCloudForest ? new HabitatDecor(ctx, settings) : null;
         boolean checkRoadVerge = ctx.anyProbeBiome(BiomeMicroDecor::isDenseForestId) && ctx.hasRoadsNearChunk();
 
         if (hasDamp || hasLitter || hasUnderstory || edgeChunk || treelineChunk || hasDesert
-                || hasAlpineTundra || hasFenMire || hasCloudForest || hasSaltFlat || hasParamo || checkRoadVerge) {
+                || highChunk || habitat != null || checkRoadVerge) {
             for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
                 int idx = (dz << 4) | dx;
                 HydroField.Column c = cols[idx];
@@ -79,33 +78,44 @@ final class BiomeMicroDecor {
                 boolean doLitter = hasLitter && isDeciduousLitterForest(bid);
                 boolean doUnderstory = hasUnderstory && isUnderstoryForestBiome(bid);
                 boolean doDesert = hasDesert && (bid.equals("minecraft:desert") || bid.equals(LandBiomeRules.SEMI_DESERT));
-                boolean doAlpine = hasAlpineTundra && (highChunk || bid.equals(LandBiomeRules.TUNDRA) || bid.equals(LandBiomeRules.ALPINE_HEATH));
-                boolean doFenMire = hasFenMire && (bid.equals(LandBiomeRules.FEN) || bid.equals(LandBiomeRules.MIRE));
+                boolean custom = hasHabitat && HabitatDecor.handles(bid);
                 boolean doCloud = hasCloudForest && bid.equals(LandBiomeRules.CLOUD_FOREST);
-                boolean doSalt = hasSaltFlat && bid.equals(LandBiomeRules.SALT_FLAT);
-                boolean doParamo = hasParamo && bid.equals(LandBiomeRules.PARAMO);
                 boolean doRoad = checkRoadVerge && isDenseForestId(bid);
-                if (!doDamp && !doLitter && !doUnderstory && !edgeChunk && !treelineChunk && !doDesert
-                        && !doAlpine && !doFenMire && !doCloud && !doSalt && !doParamo && !doRoad) continue;
-                // Only scan real blocks when at least one pass is active in this column.
+                boolean needTreeLine = treelineChunk && c.wetDistance >= 4.0
+                        && (!custom || bid.equals(LandBiomeRules.ALPINE_HEATH) || bid.equals(LandBiomeRules.TUNDRA));
+                boolean needHabitat = custom && HabitatDecor.mayAct(bid, ctx.seed, x, z, c);
+                if (custom) {
+                    if (!doDamp && !doLitter && !needTreeLine && !doDesert && !needHabitat && !doRoad) continue;
+                } else {
+                    if (!doDamp && !doLitter && !doUnderstory && !edgeChunk && !needTreeLine && !doDesert
+                            && !highChunk && !doCloud && !doRoad) continue;
+                }
                 int g = ctx.surfaceGround(x, z);
-                if (g == Integer.MIN_VALUE || g < 63) continue;
-                if (doDamp) any |= shelfMushroom(ctx, x, z, g);
-                if (doLitter) any |= canopyLeafLitter(ctx, x, z, g);
-                if (doUnderstory) any |= canopyUnderstory(ctx, x, z, g, bid);
-                if (edgeChunk) any |= forestEdgeFlora(ctx, x, z, g, bid);
-                if (treelineChunk && g >= 100 && c.wetDistance >= 4.0) any |= treelineKrummholz(ctx, x, z, g, bid);
-                if (doDesert) any |= desertMicroDecor(ctx, x, z, g);
-                if (doAlpine) any |= alpineAndTundraMicro(ctx, x, z, g, bid, c.wetDistance);
-                if (doFenMire) any |= fenAndMireEndemic(ctx, x, z, g, bid, c.wetDistance);
-                if (doCloud) any |= cloudForestEndemic(ctx, x, z, g);
-                if (doSalt) any |= saltFlatEndemic(ctx, x, z, g, c.wetDistance);
-                if (doParamo) any |= paramoEndemic(ctx, x, z, g, c.wetDistance);
-                if (doRoad) any |= forestRoadVerge(ctx, x, z, g);
+                // Sea water fills Y <= 62, so dry coastal lowlands start at Y = 62 (surfaceGround already returns MIN_VALUE under water).
+                if (g == Integer.MIN_VALUE || (g < 62 && !bid.equals(LandBiomeRules.SALT_FLAT))) continue;
+                boolean allowFungi = ctx.decorEnabled(bid, DecorCategory.FUNGI_LITTER);
+                boolean allowUnderstory = ctx.decorEnabled(bid, DecorCategory.UNDERSTORY);
+                boolean allowFlora = ctx.decorEnabled(bid, DecorCategory.GROUND_FLORA);
+                if (doDamp && allowFungi) any |= shelfMushroom(ctx, x, z, g);
+                if (doLitter && allowFungi) any |= canopyLeafLitter(ctx, x, z, g);
+                if (doUnderstory && !custom && allowUnderstory) any |= canopyUnderstory(ctx, x, z, g, bid);
+                if (edgeChunk && !custom && allowFlora) any |= forestEdgeFlora(ctx, x, z, g, bid);
+                if (needTreeLine && g >= 100 && allowUnderstory)
+                    any |= treelineKrummholz(ctx, x, z, g, bid);
+                if (doDesert && allowFlora) any |= desertMicroDecor(ctx, x, z, g, custom);
+                if (needHabitat) any |= habitat.place(bid, x, g, z, c);
+                else if (!custom && highChunk && ctx.decorEnabled(bid, DecorCategory.SURFACE_DEBRIS)) any |= frostSlab(ctx, x, z, g, bid, c.wetDistance);
+                if (doCloud) {
+                    if (allowFungi) any |= cloudForestEndemic(ctx, x, z, g);
+                    any |= habitat.cloudFringe(x,g,z,c);
+                }
+                if (doRoad && allowFlora) any |= forestRoadVerge(ctx, x, z, g);
             }
         }
         // E1: Karst cave-mouth surface "cool breath" halo (only in karst provinces).
-        any |= karstMouthBreath(ctx, settings, centerT, settingsArr[136]);
+        if (ctx.anyProbeDecorEnabled(DecorCategory.CAVE_DECOR)) {
+            any |= karstMouthBreath(ctx, settings, centerT, settingsArr[136]);
+        }
         return any;
     }
 
@@ -230,7 +240,7 @@ final class BiomeMicroDecor {
             } else if (humid) {
                 if (u < 0.048) flora = Blocks.FERN.defaultBlockState();
                 else if (u < 0.080 && ctx.get(x, g + 2, z).isAir()) { flora = Blocks.LARGE_FERN.defaultBlockState(); tall = true; }
-                else if (u < 0.098) flora = Blocks.AZALEA.defaultBlockState();
+                else if (u < 0.098) flora = Blocks.BUSH.defaultBlockState();
                 else flora = Blocks.MOSS_CARPET.defaultBlockState();
             } else {
                 if (u < 0.042) flora = Blocks.FERN.defaultBlockState();
@@ -330,19 +340,28 @@ final class BiomeMicroDecor {
         double u = ctx.unit(0xC20A_4012L, x, z);
         if (u >= 0.175) return false;
         if (!ctx.clear(x, z, 4, 3) || ctx.nearArtificial(x, g + 1, z)) return false;
-        // Prostrate dwarf spruce tuft anchored by a ground-flush spruce log (distance 1-2 -> never decays!).
-        if (u < 0.035) {
-            ctx.set(x, g, z, Blocks.SPRUCE_LOG.defaultBlockState().setValue(RotatedPillarBlock.AXIS, Direction.Axis.Y));
-            BlockState leaf = Blocks.SPRUCE_LEAVES.defaultBlockState().setValue(LeavesBlock.DISTANCE, 1).setValue(LeavesBlock.PERSISTENT, false);
-            ctx.set(x, g + 1, z, leaf);
-            for (Direction d : Direction.Plane.HORIZONTAL) {
-                int nx = x + d.getStepX(), nz = z + d.getStepZ();
-                if (ctx.own(nx, nz) && ctx.get(nx, g + 1, nz).isAir() && !ctx.get(nx, g, nz).isAir()
-                        && ctx.unit(0xC20A_1EAFL, nx, nz) < 0.55) {
-                    ctx.set(nx, g + 1, nz, leaf.setValue(LeavesBlock.DISTANCE, 2));
+        // Prostrate dwarf spruce tuft anchored by dynamic rooty soil + low spruce stem (distance 1 -> never decays!).
+        int lx = x & 15, lz = z & 15;
+        if (u < 0.035 && lx >= 1 && lx <= 14 && lz >= 1 && lz <= 14 && ctx.get(x, g + 2, z).isAir()) {
+            BlockState rootSoil = dev.freshgenerator.tree.DynamicRootySoilBlock.stateFor(
+                    top, dev.freshgenerator.core.tree.TreeSpecies.SPRUCE, 15);
+            if (rootSoil != null) {
+                ctx.set(x, g, z, rootSoil);
+                ctx.set(x, g + 1, z, dev.freshgenerator.tree.TreeBlocks
+                        .branch(dev.freshgenerator.tree.WoodFamily.SPRUCE, false)
+                        .nodeState(3, false, 1 << Direction.DOWN.ordinal()));
+                BlockState leaf = Blocks.SPRUCE_LEAVES.defaultBlockState()
+                        .setValue(LeavesBlock.DISTANCE, 1).setValue(LeavesBlock.PERSISTENT, false);
+                ctx.set(x, g + 2, z, leaf);
+                for (Direction d : Direction.Plane.HORIZONTAL) {
+                    int nx = x + d.getStepX(), nz = z + d.getStepZ();
+                    if (ctx.get(nx, g + 1, nz).isAir() && !ctx.get(nx, g, nz).isAir()
+                            && ctx.unit(0xC20A_1EAFL, nx, nz) < 0.55) {
+                        ctx.set(nx, g + 1, nz, leaf);
+                    }
                 }
+                return true;
             }
-            return true;
         }
         BlockState shrub = u < 0.085 ? Blocks.BUSH.defaultBlockState()
                 : u < 0.130 ? Blocks.RED_SHRUB.defaultBlockState()
@@ -353,13 +372,14 @@ final class BiomeMicroDecor {
     }
 
     // ---- C3: Desert/semi-desert cactus_flower blooms & rare inter-dune dry pockets --------------------------------
-    private static boolean desertMicroDecor(DecorClearance ctx, int x, int z, int g) {
+    private static boolean desertMicroDecor(DecorClearance ctx, int x, int z, int g, boolean customGuard) {
         boolean any = false;
         // 1. Rare regional cactus_flower bloom patches crowning existing cacti.
         if (ctx.patch(x, z, 280, 9100, -6400) > 0.50) {
             int top = ctx.level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
             if (top > g && top <= g + 5 && ctx.get(x, top, z).is(Blocks.CACTUS) && ctx.get(x, top + 1, z).isAir()) {
-                if (ctx.unit(0xCAC7_F10EL, x, z) < 0.45) {
+                if (ctx.unit(0xCAC7_F10EL, x, z) < 0.45
+                        && (!customGuard || (ctx.clear(x, z, 4, 3) && !ctx.nearArtificial(x, g, z)))) {
                     BlockState fl = Blocks.CACTUS_FLOWER.defaultBlockState();
                     if (fl.canSurvive(ctx.level, ctx.at.set(x, top + 1, z))) {
                         ctx.set(x, top + 1, z, fl);
@@ -372,7 +392,8 @@ final class BiomeMicroDecor {
         BlockState ground = ctx.get(x, g, z);
         if ((ground.is(Blocks.SAND) || ground.is(Blocks.RED_SAND)) && ctx.get(x, g + 1, z).isAir()) {
             if (ctx.patch(x, z, 200, -8300, 4400) > 0.52 && ctx.unit(0xD04E_4011L, x, z) < 0.14
-                    && ctx.concavity(x, z, 10) <= -0.80 && ctx.clear(x, z, 3, 2)) {
+                    && ctx.concavity(x, z, 10) <= -0.80
+                    && (customGuard ? (ctx.clear(x, z, 4, 3) && !ctx.nearArtificial(x, g, z)) : ctx.clear(x, z, 3, 2))) {
                 BlockState dry = ctx.unit(0xD04E_D271L, x, z) < 0.72
                         ? Blocks.SHORT_DRY_GRASS.defaultBlockState() : Blocks.DEAD_BUSH.defaultBlockState();
                 if (dry.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) {
@@ -444,14 +465,6 @@ final class BiomeMicroDecor {
             }
             if (!ctx.get(x, g + 1, z).isAir()) continue;
             double p = ctx.unit(0xCA57_F102L, x, z);
-            if (centerT > 0.45 && bestD <= 4.5 && p < 0.025 && DecorClearance.isSoil(top)) {
-                BlockState az = (p < 0.008 ? Blocks.FLOWERING_AZALEA : Blocks.AZALEA).defaultBlockState();
-                if (az.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) {
-                    ctx.set(x, g + 1, z, az);
-                    any = true;
-                    continue;
-                }
-            }
             if (p < 0.16 * fade) {
                 BlockState fern = Blocks.FERN.defaultBlockState();
                 if (fern.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) { ctx.set(x, g + 1, z, fern); any = true; }
@@ -463,91 +476,37 @@ final class BiomeMicroDecor {
                     any = true;
                 }
             } else if (p < 0.34 * fade) {
+                BlockState floor = ctx.get(x, g, z);
                 BlockState mc = Blocks.MOSS_CARPET.defaultBlockState();
-                if (mc.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) { ctx.set(x, g + 1, z, mc); any = true; }
+                if (floor.getFluidState().isEmpty()
+                        && floor.isFaceSturdy(ctx.level, ctx.at.set(x, g, z), Direction.UP)
+                        && mc.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) {
+                    ctx.set(x, g + 1, z, mc);
+                    any = true;
+                }
             }
         }
         return any;
     }
 
-    // ---- E2: Frost-shattered bare rock slabs on convex crests & tundra/alpine lee cushions ------------------------
-    private static boolean alpineAndTundraMicro(DecorClearance ctx, int x, int z, int g, String bid, double wetDist) {
-        if (wetDist < 3.0) return false;
+    // ---- E2: Frost-shattered bare rock slabs on convex crests ------------------------
+    private static boolean frostSlab(DecorClearance ctx, int x, int z, int g, String bid, double wetDist) {
+        if (wetDist < 3.0 || !HabitatDecor.slabInterior(x - ctx.x0, z - ctx.z0)) return false;
         BlockState top = ctx.get(x, g, z);
         if (!ctx.get(x, g + 1, z).isAir()) return false;
         // 1. Walkable half-block frost-shattered slabs strictly on bare exposed stone/andesite ridge crests (NO boulders!).
         if (g >= 95 && (top.is(Blocks.STONE) || top.is(Blocks.ANDESITE))
                 && (bid.equals("minecraft:stony_peaks") || bid.equals("minecraft:windswept_hills")
-                || bid.equals("minecraft:windswept_gravelly_hills") || bid.equals(LandBiomeRules.ALPINE_HEATH)
-                || bid.equals(LandBiomeRules.ARID_HIGHLANDS) || bid.equals(LandBiomeRules.TUNDRA))) {
+                || bid.equals("minecraft:windswept_gravelly_hills"))) {
             if (ctx.patch(x, z, 140, 3300, 8100) > 0.30 && ctx.unit(0x51AB_C2E5L, x, z) < 0.09
-                    && ctx.concavity(x, z, 6) >= 0.55 && ctx.slope(x, z) <= 0.65 && ctx.clear(x, z, 4, 3)) {
+                    && ctx.concavity(x, z, 6) >= 0.55 && ctx.slope(x, z) <= 0.65
+                    && ctx.clear(x, z, 4, 3) && !ctx.nearArtificial(x, g, z)) {
                 Block slab = top.is(Blocks.ANDESITE) ? Blocks.ANDESITE_SLAB : Blocks.STONE_SLAB;
                 ctx.set(x, g + 1, z, slab.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.BOTTOM));
                 return true;
             }
         }
-        // 2. Sheltered lee-hollow cushion mats in tundra & alpine_heath.
-        if ((bid.equals(LandBiomeRules.TUNDRA) || bid.equals(LandBiomeRules.ALPINE_HEATH))
-                && !ctx.freezes(x, g + 1, z) && DecorClearance.isSoil(top)) {
-            if (ctx.patch(x, z, 160, -4400, -7600) > 0.36 && ctx.concavity(x, z, 8) <= -0.55) {
-                double u = ctx.unit(0x704D_C054L, x, z);
-                if (u < 0.14 && ctx.clear(x, z, 3, 2)) {
-                    BlockState cushion = u < 0.055 ? Blocks.MOSS_CARPET.defaultBlockState()
-                            : u < 0.105 ? Blocks.RED_SHRUB.defaultBlockState()
-                            : Blocks.SWEET_BERRY_BUSH.defaultBlockState().setValue(SweetBerryBushBlock.AGE, u < 0.125 ? 1 : 2);
-                    if (cushion.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) {
-                        ctx.set(x, g + 1, z, cushion);
-                        return true;
-                    }
-                }
-            }
-        }
         return false;
-    }
-
-    // ---- G1: Endemic peat hummocks (fen & mire) + watertight fen sedge hollows ------------------------------------
-    private static boolean fenAndMireEndemic(DecorClearance ctx, int x, int z, int g, String bid, double wetDist) {
-        if (ctx.freezes(x, g + 1, z)) return false;
-        BlockState top = ctx.get(x, g, z);
-        if (!DecorClearance.isSoil(top) || !ctx.get(x, g + 1, z).isAir()) return false;
-        double u = ctx.unit(0xFE40_40A1L, x, z);
-        if (u >= 0.14) return false;
-        if (!ctx.clear(x, z, 4, 3) || ctx.nearArtificial(x, g + 1, z)) return false;
-
-        // 1. Watertight shallow sedge hollows in fen (SurfaceDebris.bogPools covers mire only).
-        if (bid.equals(LandBiomeRules.FEN) && u < 0.042 && wetDist >= 3.0
-                && x >= ctx.x0 + 2 && x <= ctx.x0 + 13 && z >= ctx.z0 + 2 && z <= ctx.z0 + 13
-                && ctx.slope(x, z) <= 0.08 && ctx.patch(x, z, 18, 1700, -3400) > 0.34) {
-            if (isEnclosedSolidDepression(ctx, x, g, z, false)) {
-                ctx.set(x, g - 1, z, Blocks.MUD.defaultBlockState());
-                ctx.set(x, g, z, Blocks.WATER.defaultBlockState());
-                return true;
-            }
-        }
-
-        // 2. Peat hummocks & cranberry-moss tussocks on flat/damp fen & mire ground.
-        if (ctx.slope(x, z) > 0.18 || ctx.patch(x, z, 42, -5100, 2900) < 0.20) return false;
-        // Rare 1-block raised mossy peat tussock only when all 4 cardinal neighbours are solid ground.
-        if (u < 0.024 && ctx.get(x, g + 2, z).isAir() && allCardinalsSolidGround(ctx, x, g, z)) {
-            ctx.set(x, g + 1, z, Blocks.MOSS_BLOCK.defaultBlockState());
-            BlockState cap = u < 0.010 ? Blocks.MOSS_CARPET.defaultBlockState()
-                    : u < 0.017 ? Blocks.RED_SHRUB.defaultBlockState()
-                    : Blocks.FERN.defaultBlockState();
-            if (cap.canSurvive(ctx.level, ctx.at.set(x, g + 2, z))) ctx.set(x, g + 2, z, cap);
-            return true;
-        }
-        // Flush mossy peat cushion + bog herbs.
-        if (top.is(Blocks.MUD) || top.is(Blocks.GRASS_BLOCK)) {
-            if (u < 0.065) ctx.set(x, g, z, Blocks.MOSS_BLOCK.defaultBlockState());
-        }
-        BlockState flora = u < 0.055 ? Blocks.MOSS_CARPET.defaultBlockState()
-                : u < 0.090 ? Blocks.FERN.defaultBlockState()
-                : u < 0.118 ? Blocks.RED_SHRUB.defaultBlockState()
-                : Blocks.SWEET_BERRY_BUSH.defaultBlockState().setValue(SweetBerryBushBlock.AGE, 1);
-        if (!flora.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) return false;
-        ctx.set(x, g + 1, z, flora);
-        return true;
     }
 
     // ---- G2: Endemic cloud_forest epiphytic lichen drapes & slope-seated mossy rock outcrops ----------------------
@@ -584,8 +543,7 @@ final class BiomeMicroDecor {
             if (sl >= 0.22 && sl <= 0.78 && DecorClearance.isSoil(top) && ctx.clear(x, z, 4, 3) && !ctx.nearArtificial(x, g + 1, z)) {
                 ctx.set(x, g, z, (u < 0.048 ? Blocks.MOSSY_COBBLESTONE : Blocks.MOSS_BLOCK).defaultBlockState());
                 BlockState drape = u < 0.040 ? Blocks.MOSS_CARPET.defaultBlockState()
-                        : u < 0.068 ? Blocks.FERN.defaultBlockState()
-                        : Blocks.AZALEA.defaultBlockState();
+                        : Blocks.FERN.defaultBlockState();
                 if (drape.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) ctx.set(x, g + 1, z, drape);
                 any = true;
             }
@@ -596,6 +554,10 @@ final class BiomeMicroDecor {
     // ---- G3: Endemic salt_flat flush polygonal evaporite crust rims & rare watertight edge brine mirrors ----------
     /** Pure deterministic 2D Voronoi cellular edge distance in [0..1] (0 at polygon rim, ~1 at cell interior). */
     static double polygonalRim(long seed, int x, int z, double cellSize) {
+        return polygonalRim(seed, (double) x, (double) z, cellSize);
+    }
+
+    static double polygonalRim(long seed, double x, double z, double cellSize) {
         double fx = x / cellSize, fz = z / cellSize;
         int ix = (int) Math.floor(fx), iz = (int) Math.floor(fz);
         double d1 = Double.POSITIVE_INFINITY, d2 = Double.POSITIVE_INFINITY;
@@ -609,87 +571,6 @@ final class BiomeMicroDecor {
             else if (d < d2) { d2 = d; }
         }
         return Math.clamp(d2 - d1, 0.0, 1.0);
-    }
-
-    private static boolean saltFlatEndemic(DecorClearance ctx, int x, int z, int g, double wetDist) {
-        BlockState top = ctx.get(x, g, z);
-        if (!ctx.get(x, g + 1, z).isAir()) return false;
-        boolean saltCrust = top.is(Blocks.CALCITE) || top.is(Blocks.DIORITE)
-                || top.is(Blocks.PACKED_MUD) || top.is(Blocks.CLAY) || top.is(Blocks.SAND) || top.is(Blocks.TERRACOTTA);
-        if (!saltCrust) return false;
-        if (!ctx.clear(x, z, 4, 3) || ctx.nearArtificial(x, g + 1, z)) return false;
-
-        // 1. Rare watertight shallow brine mirror strictly near pan margins (never freezing, never gravity rim).
-        double u = ctx.unit(0x5A17_B21EL, x, z);
-        if (u < 0.032 && wetDist >= 4.0 && wetDist <= 15.0 && !ctx.freezes(x, g + 1, z)
-                && x >= ctx.x0 + 2 && x <= ctx.x0 + 13 && z >= ctx.z0 + 2 && z <= ctx.z0 + 13
-                && ctx.slope(x, z) <= 0.06 && ctx.patch(x, z, 28, -7200, 4600) > 0.42) {
-            if (isEnclosedSolidDepression(ctx, x, g, z, true)) {
-                ctx.set(x, g - 1, z, Blocks.CALCITE.defaultBlockState());
-                ctx.set(x, g, z, Blocks.WATER.defaultBlockState());
-                return true;
-            }
-        }
-
-        // 2. Flush polygonal evaporite crust seams (calcite/diorite desiccation hexagons, 0 raised blocks).
-        double rim = polygonalRim(ctx.seed, x, z, 11.0);
-        if (rim <= 0.11 && ctx.patch(x, z, 96, 6300, -1900) > -0.18) {
-            BlockState seam = (wetDist <= 12.0 && u < 0.35)
-                    ? Blocks.PACKED_MUD.defaultBlockState()
-                    : (top.is(Blocks.CALCITE) ? Blocks.DIORITE : Blocks.CALCITE).defaultBlockState();
-            ctx.set(x, g, z, seam);
-            return true;
-        }
-        return false;
-    }
-
-    // ---- G4: Endemic paramo high-altitude cushion tufts -----------------------------------------------------------
-    private static boolean paramoEndemic(DecorClearance ctx, int x, int z, int g, double wetDist) {
-        if (wetDist < 3.0 || ctx.freezes(x, g + 1, z)) return false;
-        BlockState top = ctx.get(x, g, z);
-        if (!DecorClearance.isSoil(top) || !ctx.get(x, g + 1, z).isAir()) return false;
-        double u = ctx.unit(0x9A2A_4011L, x, z);
-        if (u >= 0.13) return false;
-        if (ctx.patch(x, z, 88, -2800, 7400) < 0.22 || ctx.concavity(x, z, 8) > -0.15) return false;
-        if (!ctx.clear(x, z, 4, 3) || ctx.nearArtificial(x, g + 1, z)) return false;
-        if (u < 0.058 && (top.is(Blocks.GRASS_BLOCK) || top.is(Blocks.COARSE_DIRT) || top.is(Blocks.DIRT))) {
-            ctx.set(x, g, z, Blocks.MOSS_BLOCK.defaultBlockState());
-        }
-        BlockState tuft = u < 0.045 ? Blocks.MOSS_CARPET.defaultBlockState()
-                : u < 0.078 ? Blocks.RED_SHRUB.defaultBlockState()
-                : u < 0.105 ? Blocks.FERN.defaultBlockState()
-                : u < 0.120 ? Blocks.BUSH.defaultBlockState()
-                : (u < 0.126 ? Blocks.AZALEA : Blocks.FLOWERING_AZALEA).defaultBlockState();
-        if (!tuft.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) return false;
-        ctx.set(x, g + 1, z, tuft);
-        return true;
-    }
-
-    private static boolean allCardinalsSolidGround(DecorClearance ctx, int x, int g, int z) {
-        for (Direction d : Direction.Plane.HORIZONTAL) {
-            BlockState n = ctx.get(x + d.getStepX(), g, z + d.getStepZ());
-            if (!DecorClearance.isNaturalGround(n) || !n.getFluidState().isEmpty()) return false;
-        }
-        return true;
-    }
-
-    /** Verifies a 1-block depressed water cell at (x, g, z) is completely walled by solid natural ground
-     * on all 4 cardinal sides and sits on solid 2-deep substrate (never leaking or dropping gravity blocks). */
-    private static boolean isEnclosedSolidDepression(DecorClearance ctx, int x, int g, int z, boolean forbidGravity) {
-        BlockState bed1 = ctx.get(x, g - 1, z);
-        BlockState bed2 = ctx.get(x, g - 2, z);
-        if (!DecorClearance.isNaturalGround(bed1) || !DecorClearance.isNaturalGround(bed2)) return false;
-        if (forbidGravity && (isGravityBlock(bed1) || isGravityBlock(bed2))) return false;
-        for (Direction d : Direction.Plane.HORIZONTAL) {
-            BlockState n = ctx.get(x + d.getStepX(), g, z + d.getStepZ());
-            if (!DecorClearance.isNaturalGround(n) || !n.getFluidState().isEmpty()) return false;
-            if (forbidGravity && isGravityBlock(n)) return false;
-        }
-        return true;
-    }
-
-    private static boolean isGravityBlock(BlockState s) {
-        return s.is(Blocks.SAND) || s.is(Blocks.RED_SAND) || s.is(Blocks.GRAVEL);
     }
 
     // ---- F2: Sunlit roadside wildflowers along dark-forest road verges --------------------------------------------
@@ -712,8 +593,7 @@ final class BiomeMicroDecor {
 
     // ---- Biome classifiers ----------------------------------------------------------------------------------------
     static boolean isDeciduousLitterForest(String id) {
-        // Excludes forest, dark_forest, dappled_forest, monsoon_forest, dry_woodland, cloud_forest
-        // which already generate native MC 26.4 leaf_litter (audit dec-s2/dec-s3 avoided doubling litter).
+        // Dry woodland and monsoon forest use their own canopy-dependent litter pass.
         return id.equals("minecraft:birch_forest") || id.equals("minecraft:old_growth_birch_forest")
                 || id.equals("minecraft:flower_forest") || id.equals("minecraft:cherry_grove")
                 || id.equals("minecraft:sparse_jungle");

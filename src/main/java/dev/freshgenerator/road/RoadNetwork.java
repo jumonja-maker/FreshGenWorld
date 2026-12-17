@@ -56,7 +56,11 @@ public final class RoadNetwork {
     public static void clearOnStop() {
         lastNetwork = null;
         synchronized (NETWORKS) {
-            for (RoadNetwork n : NETWORKS.values()) if (n != null && n != ABSENT) n.stopped = true;
+            for (RoadNetwork n : NETWORKS.values()) if (n != null && n != ABSENT) {
+                n.stopped = true;
+                n.chunkRoads.clear();
+                synchronized (n.structureResolvers) { n.structureResolvers.clear(); }
+            }
             NETWORKS.clear();
         }
         AHEAD.getQueue().clear();
@@ -73,6 +77,13 @@ public final class RoadNetwork {
     /** A placement cell (packed i, j) with a mixed hash. */
     private record Cell(long v) {
         @Override public int hashCode() { return (int) dev.freshgenerator.core.road.RoadHash.mix(v); }
+    }
+    /** A chunk road query (chunkX, chunkZ, blockMargin) with a mixed hash. */
+    private record ChunkQuery(int cx, int cz, int margin) {
+        @Override public int hashCode() {
+            return (int) dev.freshgenerator.core.road.RoadHash.mix(
+                    ((long) cx << 32) ^ (cz & 0xffffffffL) ^ (margin * 0x9E3779B97F4A7C15L));
+        }
     }
 
     private final RegistryAccess registries;
@@ -94,11 +105,15 @@ public final class RoadNetwork {
     private final Memo<Cell, VillagePlan> plans = new Memo<>(1 << 13, "village plan", () -> {
         this.edges.clear();
         this.roads.clear();
+        this.chunkRoads.clear();
     });
     private final Memo<Edge, Boolean> edges = new Memo<>(1 << 16, "road pair");
     /** Roads, 2048 at most (code audit 01.12 M-8: about 25 KB each; a road is asked for by the chunks along it, which
      * are generated close together - a dropped one is planned again, the same). */
     private final Memo<Edge, Road> roads = new Memo<>(1 << 11, "road");
+    /** Cached per-(chunkX, chunkZ, margin) road lists: tree placement, debris, lanterns and surface passes query the
+     * same chunk dozens of times, so caching the pure immutable result avoids repeated grid scans and allocations. */
+    private final Memo<ChunkQuery, List<Road>> chunkRoads = new Memo<>(1 << 13, "chunk roads");
     /** Village starts the planner built, waiting for the world's structure stage: {structure, start} by start chunk. A
      * village is generated once - by the planner or by the world, whichever comes first (Structure.generate costs
      * ~0.7 s per village in this world: a height query per jigsaw connection). */
@@ -125,6 +140,7 @@ public final class RoadNetwork {
         this.reach = RoadGraph.FACTOR * RoadGraph.MAX_SPAN + 2 * RoadGraph.REACH + 16;
         this.reachCells = (int) Math.ceil(reach / (spacing * 16.0)) + 1;
         this.structureState = new java.lang.ref.WeakReference<>(level.getChunkSource().getGeneratorState());
+        for (int i = 0; i < recentAhead.length(); i++) recentAhead.set(i, Long.MIN_VALUE);
     }
 
     /** The world's structure placement state, held weakly (it holds the random state the network is keyed by). */
@@ -137,6 +153,7 @@ public final class RoadNetwork {
     private static boolean surfaceStructure(String id) {
         return id.equals("minecraft:pillager_outpost") || id.equals("minecraft:igloo") || id.equals("minecraft:desert_pyramid")
                 || id.equals("minecraft:jungle_pyramid") || id.equals("minecraft:swamp_hut")
+                || id.startsWith("minecraft:abandoned_camp")
                 || (id.startsWith("minecraft:ruined_portal") && !id.endsWith("_ocean") && !id.endsWith("_nether"));
     }
     /** Boxes {minX, minZ, maxX, maxZ} of the surface structures of other sets that reach into a road's corridor. */
@@ -182,10 +199,21 @@ public final class RoadNetwork {
     /** The structure the native selection of ChunkGenerator.createStructures picks at a chunk by the biome check alone
      * (weighted choice, the next one when its biomes do not hold the chunk's middle at the ground of the drainage field),
      * or null. The terrain checks of the structure itself are left out: a road may keep off a start that does not come. */
+    private final Map<Thread, NoiseBiomeResolver> structureResolvers = new WeakHashMap<>();
+
     private NoiseBiomeResolver structureBiomes(RandomState state) {
+        Thread worker = Thread.currentThread();
+        synchronized (structureResolvers) {
+            NoiseBiomeResolver cached = structureResolvers.get(worker);
+            if (cached != null) return cached;
+        }
         NoiseBiomeResolver raw = generator.getBiomeSource().createCachingResolver(state);
         NoiseBiomeResolver layered = dev.freshgenerator.underground.CaveBiomes.structureResolver(raw, generator, generator.getBiomeSource(), state);
-        return layered != null ? layered : raw;
+        NoiseBiomeResolver res = layered != null ? layered : raw;
+        synchronized (structureResolvers) {
+            if (!stopped) structureResolvers.put(worker, res);
+        }
+        return res;
     }
 
     private String selected(RandomState state, HydroField field, Holder<StructureSet> set, ChunkPos pos) {
@@ -235,12 +263,25 @@ public final class RoadNetwork {
         return absent ? null : n;
     }
     private static RoadNetwork create(ServerLevel level, NoiseBasedChunkGenerator generator) {
-        var set = level.registryAccess().lookupOrThrow(Registries.STRUCTURE_SET).get(ResourceKey.create(Registries.STRUCTURE_SET, VILLAGES));
-        if (set.isEmpty() || !(set.get().value().placement() instanceof RandomSpreadStructurePlacement spread)) {
+        var cfg = dev.freshgenerator.underground.FreshWorldSettings.of(level);
+        if (cfg.villageFrequencyPercent() <= 0) return ABSENT;
+        Holder<StructureSet> activeSet = null;
+        for (Holder<StructureSet> candidate : level.getChunkSource().getGeneratorState().possibleStructureSets()) {
+            if (dev.freshgenerator.hydrology.StructureSets.isVillageSet(candidate)) {
+                activeSet = candidate;
+                break;
+            }
+        }
+        if (activeSet == null) {
+            var fallback = level.registryAccess().lookupOrThrow(Registries.STRUCTURE_SET)
+                    .get(ResourceKey.create(Registries.STRUCTURE_SET, VILLAGES));
+            if (fallback.isPresent()) activeSet = fallback.get();
+        }
+        if (activeSet == null || !(activeSet.value().placement() instanceof RandomSpreadStructurePlacement spread)) {
             Diagnostics.warnOnce("road-set", "FreshGenerator: no adapted village set " + VILLAGES + "; village roads are off");
             return ABSENT;
         }
-        return new RoadNetwork(level, generator, set.get(), spread);
+        return new RoadNetwork(level, generator, activeSet, spread);
     }
 
     /** The network of a world, if one was created (no creation: structure generation calls this). */
@@ -281,6 +322,7 @@ public final class RoadNetwork {
         if (plans.offer(key, VillagePlan.of(start, id))) {
             edges.clear();
             roads.clear();
+            chunkRoads.clear();
         }
     }
 
@@ -299,6 +341,9 @@ public final class RoadNetwork {
         List<RoadGraph.Site> near = new ArrayList<>();
         for (int i = Math.floorDiv((int)a.x()-radius,cs); i <= Math.floorDiv((int)a.x()+radius,cs); i++)
             for (int j = Math.floorDiv((int)a.z()-radius,cs); j <= Math.floorDiv((int)a.z()+radius,cs); j++) {
+                if (cell(i, j) == a.cell()) continue;
+                ChunkPos cand = placement.getPotentialStructureChunk(seed, i * spacing, j * spacing);
+                if (Math.hypot(a.x() - cand.getMinBlockX(), a.z() - cand.getMinBlockZ()) > radius) continue;
                 RoadGraph.Site b = site(state,field,i,j);
                 if (b != null && b.cell() != a.cell() && a.distance(b) <= radius) near.add(b);
             }
@@ -326,6 +371,7 @@ public final class RoadNetwork {
     }
 
     public int villageTier(RandomState state, HydroField field, ChunkPos pos) {
+        if (stopped) return 0;
         int i = Math.floorDiv(pos.x(),spacing), j = Math.floorDiv(pos.z(),spacing);
         RoadGraph.Site a = site(state,field,i,j);
         if (a == null || pos.getMinBlockX() != a.x() || pos.getMinBlockZ() != a.z()) return 0;
@@ -334,8 +380,15 @@ public final class RoadNetwork {
         if (t == 0) return 0;
         List<RoadGraph.Site> confirmed = new ArrayList<>();
         for (RoadGraph.Site b : around(state,field,a,VillageRegion.RADIUS)) {
+            if (stopped) return 0;
             if (!VillageRegion.close(a,b)) continue;
-            if (Boolean.TRUE.equals(viable.get(new Cell(b.cell()), () -> {
+            Cell bCell = new Cell(b.cell());
+            if (Boolean.TRUE.equals(viable.get(bCell, () -> {
+                var existing = plans.map.get(bCell);
+                if (existing != null && existing.isDone()) return existing.getNow(null) != null;
+                // Ordinary tier-0 neighbours are never expanded, so computing plan(state, b) once caches
+                // their final VillagePlan + pending StructureStart and avoids regenerating them twice.
+                if (winner(state, field, b) == 0) return plan(state, b) != null;
                 CHECKING.set(Boolean.TRUE);
                 try { return generatePlan(state,b) != null; }
                 finally { CHECKING.remove(); }
@@ -352,35 +405,70 @@ public final class RoadNetwork {
 
     /** The roads that may cover a chunk. */
     public List<Road> roadsAt(RandomState state, HydroField field, int chunkX, int chunkZ) {
+        return roadsNear(state, field, chunkX, chunkZ, 0);
+    }
+
+    /** The roads that may cover a chunk expanded by blockMargin blocks on each side. */
+    public List<Road> roadsNear(RandomState state, HydroField field, int chunkX, int chunkZ, int blockMargin) {
+        if (stopped || !dev.freshgenerator.underground.FreshWorldSettings.of(state).villageRoadsEnabled()) return List.of();
+        int margin = Math.max(0, blockMargin);
+        ChunkQuery query = new ChunkQuery(chunkX, chunkZ, margin);
+        var cached = chunkRoads.map.get(query);
+        if (cached != null) return Memo.await(cached);
+        List<Road> result = chunkRoads.get(query, () -> computeRoadsNear(state, field, chunkX, chunkZ, margin));
+        return result == null ? List.of() : result;
+    }
+
+    private List<Road> computeRoadsNear(RandomState state, HydroField field, int chunkX, int chunkZ, int margin) {
+        if (stopped) return List.of();
         int x0 = chunkX << 4, z0 = chunkZ << 4;
         double px = x0 + 8, pz = z0 + 8;
         int ci = Math.floorDiv(chunkX, spacing), cj = Math.floorDiv(chunkZ, spacing);
-        List<RoadGraph.Site> near = new ArrayList<>();
-        for (int dj = -reachCells; dj <= reachCells; dj++) for (int di = -reachCells; di <= reachCells; di++) {
-            RoadGraph.Site s = site(state, field, ci + di, cj + dj);
-            if (s != null && Math.hypot(s.x() - px, s.z() - pz) <= reach) near.add(s);
+        // Any pair (sa, sb) with dist(sa, sb) <= MAX_SPAN and covers(sa, sb, px, pz, 24 + margin) obeys
+        // dist(p, sa) <= 0.5 * (1 + FACTOR) * MAX_SPAN + REACH + 24 + margin by the triangle inequality.
+        double maxReach = Math.min(reach + margin,
+                0.5 * (1.0 + RoadGraph.FACTOR) * RoadGraph.MAX_SPAN + RoadGraph.REACH + 24.0 + margin + 1.0);
+        int cellReach = (int) Math.ceil(maxReach / (spacing * 16.0)) + 1;
+        List<RoadGraph.Site> near = null;
+        for (int dj = -cellReach; dj <= cellReach; dj++) for (int di = -cellReach; di <= cellReach; di++) {
+            int si = ci + di, sj = cj + dj;
+            ChunkPos cand = placement.getPotentialStructureChunk(seed, si * spacing, sj * spacing);
+            if (Math.hypot(cand.getMinBlockX() - px, cand.getMinBlockZ() - pz) > maxReach) continue;
+            RoadGraph.Site s = site(state, field, si, sj);
+            if (s != null && Math.hypot(s.x() - px, s.z() - pz) <= maxReach) {
+                if (near == null) near = new ArrayList<>();
+                near.add(s);
+            }
         }
-        List<RoadGraph.Site[]> pairs = new ArrayList<>();
-        java.util.LinkedHashSet<RoadGraph.Site> needed = new java.util.LinkedHashSet<>();
+        if (near == null || near.size() < 2) return List.of();
+        List<RoadGraph.Site[]> pairs = null;
+        java.util.LinkedHashSet<RoadGraph.Site> needed = null;
         for (int a = 0; a < near.size(); a++) for (int b = a + 1; b < near.size(); b++) {
             RoadGraph.Site sa = near.get(a), sb = near.get(b);
             if (sa.cell() > sb.cell()) { RoadGraph.Site t = sa; sa = sb; sb = t; }
             // The road is routed inside the same ellipse (foci at the sites): a chunk it touches always asks for it
             // (code audit 25.11 N-7: the corridor used the village centres, the chunk filter the sites).
-            if (sa.distance(sb) > RoadGraph.MAX_SPAN || !RoadGraph.covers(sa, sb, px, pz, 24) || !considered(state, field, sa, sb)) continue;
+            if (sa.distance(sb) > RoadGraph.MAX_SPAN || !RoadGraph.covers(sa, sb, px, pz, 24 + margin) || !considered(state, field, sa, sb)) continue;
+            if (pairs == null) pairs = new ArrayList<>();
             pairs.add(new RoadGraph.Site[]{sa, sb});
             if (edges.map.containsKey(new Edge(sa.cell(), sb.cell()))) continue;
+            if (needed == null) needed = new java.util.LinkedHashSet<>();
             needed.add(sa); needed.add(sb);
             needed.addAll(blockers(state, field, sa, sb));
         }
-        prefetch(state, needed);
-        List<Road> out = new ArrayList<>();
+        if (pairs == null) return List.of();
+        if (needed != null) prefetch(state, needed);
+        List<Road> out = null;
         for (RoadGraph.Site[] p : pairs) {
+            if (stopped) return List.of();
             if (!edge(state, field, p[0], p[1])) continue;
             Road r = road(state, field, p[0], p[1]);
-            if (r != null && r.line().touches(x0, z0, x0 + 15, z0 + 15)) out.add(r);
+            if (r != null && r.line().touches(x0 - margin, z0 - margin, x0 + 15 + margin, z0 + 15 + margin)) {
+                if (out == null) out = new ArrayList<>();
+                out.add(r);
+            }
         }
-        return out;
+        return out == null ? List.of() : List.copyOf(out);
     }
 
     /** Builds the plans of several villages side by side and returns when all are known (code audit 25.11 Opus KO-10:
@@ -394,25 +482,32 @@ public final class RoadNetwork {
         for (RoadGraph.Site s : todo) running.add(CompletableFuture.runAsync(() -> { if (!stopped) plan(state, s); }, PLANNER));
         for (CompletableFuture<?> f : running) Memo.await(f);
     }
+    private final java.util.concurrent.atomic.AtomicLongArray recentAhead = new java.util.concurrent.atomic.AtomicLongArray(256);
+
     /** Roads planned ahead (code audit 01.12 V-3: a new pair of villages - their plans, the route, the drainage tiles of
      * its ellipse - was planned by the decoration of the first chunk on the way, a synchronous stage: the whole server
      * waited 0.1-1.5 s). A chunk that gets its structure starts asks for the roads that may cover it on a background
      * thread; its decoration, several stages later, finds them planned or waits for the same computation (each memo key
-     * is computed once). Pure values: the same roads in any order. The queue is bounded: when it overflows, the oldest
-     * chunks are planned by their decoration as before. */
+     * is computed once). Pure values: the same roads in any order. Deduplicated per 2x2 chunk block with a short queue so
+     * long teleports drop stale pre-teleport jobs immediately instead of starving the destination chunk. */
     public void ahead(RandomState state, HydroField field, int chunkX, int chunkZ) {
-        if (stopped) return;
+        if (stopped || !dev.freshgenerator.underground.FreshWorldSettings.of(state).villageRoadsEnabled()) return;
+        int mx = chunkX >> 1, mz = chunkZ >> 1;
+        long key = ((long) mx << 32) | (mz & 0xffffffffL);
+        int slot = ((mx * 31) ^ (mz * 17)) & 255;
+        if (recentAhead.getAndSet(slot, key) == key) return;
+        int baseX = mx << 1, baseZ = mz << 1;
         AHEAD.execute(() -> {
             if (stopped) return;
             try {
-                roadsAt(state, field, chunkX, chunkZ);
+                roadsNear(state, field, baseX, baseZ, 16);
             } catch (RuntimeException | StackOverflowError e) {
                 Diagnostics.warnOnce("road-ahead", "FreshGenerator: roads planned ahead of a chunk failed and are planned with it instead (" + e + ")");
             }
         });
     }
     private static final java.util.concurrent.ThreadPoolExecutor AHEAD = new java.util.concurrent.ThreadPoolExecutor(1, 1, 30,
-            java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>(1024), runnable -> {
+            java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>(64), runnable -> {
                 Thread t = new Thread(runnable, "FreshGenerator road planner");
                 t.setDaemon(true);
                 t.setPriority(Thread.NORM_PRIORITY - 1);
@@ -420,9 +515,9 @@ public final class RoadNetwork {
             }, new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
     static { AHEAD.allowCoreThreadTimeOut(true); }
     /** Dedicated ForkJoinPool so {@link dev.freshgenerator.core.Waits#await} uses ForkJoinPool.managedBlock compensation
-     * without thread starvation when village plans wait on hydrology tiles. */
+     * without oversubscribing CPU cores alongside C2ME workers and HydroParallel during teleports. */
     private static final java.util.concurrent.ForkJoinPool PLANNER = new java.util.concurrent.ForkJoinPool(
-            Math.max(1, Runtime.getRuntime().availableProcessors() - 2), pool -> {
+            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 3)), pool -> {
                 var t = java.util.concurrent.ForkJoinPool.defaultForkJoinWorkerThreadFactory.newThread(pool);
                 t.setName("FreshGenerator village planner-" + t.getPoolIndex());
                 t.setDaemon(true);
@@ -436,6 +531,11 @@ public final class RoadNetwork {
         int i0 = Math.floorDiv((int) Math.floor(mx - d), cs) - 1, i1 = Math.floorDiv((int) Math.ceil(mx + d), cs) + 1;
         int j0 = Math.floorDiv((int) Math.floor(mz - d), cs) - 1, j1 = Math.floorDiv((int) Math.ceil(mz + d), cs) + 1;
         for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
+            long k = cell(i, j);
+            if (k == a.cell() || k == b.cell()) continue;
+            ChunkPos cand = placement.getPotentialStructureChunk(seed, i * spacing, j * spacing);
+            int cx = cand.getMinBlockX(), cz = cand.getMinBlockZ();
+            if (Math.hypot(a.x() - cx, a.z() - cz) >= d || Math.hypot(b.x() - cx, b.z() - cz) >= d) continue;
             RoadGraph.Site s = site(state, field, i, j);
             if (s != null && !RoadGraph.neighbours(a, b, List.of(s))) out.add(s);
         }
@@ -558,6 +658,10 @@ public final class RoadNetwork {
             double minZ = Math.min(pa.z(), pb.z()) - reach / 2, maxZ = Math.max(pa.z(), pb.z()) + reach / 2;
             for (int j = Math.floorDiv((int) Math.floor(minZ), cs) - 1; j <= Math.floorDiv((int) Math.ceil(maxZ), cs) + 1; j++)
                 for (int i = Math.floorDiv((int) Math.floor(minX), cs) - 1; i <= Math.floorDiv((int) Math.ceil(maxX), cs) + 1; i++) {
+                    long k = cell(i, j);
+                    if (k == a.cell() || k == b.cell()) continue;
+                    ChunkPos cand = placement.getPotentialStructureChunk(seed, i * spacing, j * spacing);
+                    if (!RoadGraph.covers(a, b, cand.getMinBlockX(), cand.getMinBlockZ(), 148)) continue;
                     RoadGraph.Site s = site(state, field, i, j);
                     if (s != null && s.cell() != a.cell() && s.cell() != b.cell() && RoadGraph.covers(a, b, s.x(), s.z(), 148)) corridor.add(s);
                 }

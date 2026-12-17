@@ -41,15 +41,35 @@ import java.util.function.Function;
 /** Snow and ice by the snow line (SnowLine, user request 05.12) wherever the game asks a biome for them: the top layer of
  * generation (SnowAndFreezeMixin), snowfall and freezing in the game (ServerLevelBiomeMixin), rain or snow at a place
  * (LevelSnowMixin: fire, wet entities, lightning; the client's weather through ClientLevelSnowMixin), lake ice and the
- * river biomes of the drainage model. The temperature of the biome no longer decides; whether a biome has precipitation
- * at all (deserts, savannas, badlands) still does. A world without the zone climate (another generator, the Nether, the
+ * river biomes of the drainage model. Generation still honours the biome precipitation flag. Regional storms have
+ * a separate live-only entry point. A world without the zone climate (another generator, the Nether, the
  * End) and a client without the server's data keep the native rule. */
 public final class SnowCover {
     private SnowCover() { }
     private static final int SEA_LEVEL = 63;
 
     /** The zone temperature of a column (NaN: unknown - the native rule decides). */
-    public interface Field { double temperature(int x, int z); }
+    public interface Field {
+        double temperature(int x, int z);
+        default double coolingFactor() { return 1.0; }
+        default int snowOffsetBlocks() { return 0; }
+        default boolean hasCurveOverride() { return coolingFactor() != 1.0 || snowOffsetBlocks() != 0; }
+        default boolean isCold(double t, int x, int y, int z) {
+            return hasCurveOverride()
+                    ? SnowLine.coldConfigured(t, x, y, z, coolingFactor(), snowOffsetBlocks())
+                    : SnowLine.cold(t, x, y, z);
+        }
+        default double effective(double t, double y) {
+            return hasCurveOverride()
+                    ? SnowLine.effectiveConfigured(t, y, coolingFactor(), snowOffsetBlocks())
+                    : SnowLine.effective(t, y);
+        }
+        default double threshold(double t, double y) {
+            return hasCurveOverride()
+                    ? SnowLine.thresholdConfigured(t, y, snowOffsetBlocks())
+                    : SnowLine.threshold(t, y);
+        }
+    }
     /** A level's field, resolved once (LevelSnowMixin). */
     public interface Holder { Field freshgenerator$snowField(); }
 
@@ -102,6 +122,8 @@ public final class SnowCover {
     /** The same for the zone temperature function of the world's settings (null: none). */
     public static ServerField of(RandomState state, DensityFunction zoneT) {
         if (state == null) return null;
+        var cfg = dev.freshgenerator.underground.FreshWorldSettings.of(state);
+        if (!cfg.snowLineEnabled()) return null;
         LastField l = lastField;
         if (l != null && l.state.get() == state) {
             if (l.none) return null;
@@ -117,7 +139,7 @@ public final class SnowCover {
             }
         }
         // Compile sampler outside the global FIELDS monitor to avoid cross-lock contention with RandomState under C2ME.
-        ServerField built = zoneT == null ? null : new ServerField(state.getSampler(zoneT));
+        ServerField built = zoneT == null ? null : new ServerField(state.getSampler(zoneT), cfg.altitudeCoolingPercent(), cfg.snowLineOffsetBlocks());
         ServerField result;
         synchronized (FIELDS) {
             Optional<ServerField> f = FIELDS.get(state);
@@ -137,8 +159,18 @@ public final class SnowCover {
         private record Corner(int i, int j, float t) { }
         private static final int BITS = 12, MASK = (1 << BITS) - 1;
         private final dev.freshgenerator.hydrology.Flat2DSamplerCompiler.Float2D zoneT;
+        private final int coolingPercent;
+        private final int snowOffsetBlocks;
         private final AtomicReferenceArray<Corner> table = new AtomicReferenceArray<>(1 << BITS);
-        ServerField(DensitySampler zoneT) { this.zoneT = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(zoneT); }
+        ServerField(DensitySampler zoneT) { this(zoneT, 100, 0); }
+        ServerField(DensitySampler zoneT, int coolingPercent, int snowOffsetBlocks) {
+            this.zoneT = dev.freshgenerator.hydrology.Flat2DSamplerCompiler.compileEmptyContext(zoneT);
+            this.coolingPercent = coolingPercent;
+            this.snowOffsetBlocks = snowOffsetBlocks;
+        }
+        public int coolingPercent() { return coolingPercent; }
+        @Override public double coolingFactor() { return coolingPercent / 100.0; }
+        @Override public int snowOffsetBlocks() { return snowOffsetBlocks; }
 
         /** The zone temperature at the corner (i * CELL, j * CELL). */
         public float corner(int i, int j) {
@@ -154,7 +186,7 @@ public final class SnowCover {
             return SnowLine.bilinear(corner(i, j), corner(i + 1, j), corner(i, j + 1), corner(i + 1, j + 1), x, z);
         }
         /** Whether snow lies and still water freezes at the block. */
-        public boolean cold(int x, int y, int z) { return SnowLine.cold(temperature(x, z), x, y, z); }
+        public boolean cold(int x, int y, int z) { return isCold(temperature(x, z), x, y, z); }
     }
 
     // ---- the native rules with the snow line for the temperature --------------------------------------------------
@@ -170,7 +202,7 @@ public final class SnowCover {
         if (Double.isNaN(t)) return null;
         int y = pos.getY();
         if (level != null) y = Math.min(y, ground(level, x, z));
-        return SnowLine.cold(t, x, y, z);
+        return field.isCold(t, x, y, z);
     }
     /** Top of the ground of a column: the heightmap without leaves, under the trunk and the branches of a tree standing in
      * it. That heightmap counts logs: the crowns of tall trees took the snow of their trunk tops, up to 32 blocks over a
@@ -195,13 +227,19 @@ public final class SnowCover {
                 || state.is(Blocks.POPLAR_LOG);
     }
 
+    private static final ThreadLocal<BlockPos.MutableBlockPos> GROUND_POS = ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
+
     static int ground(LevelReader level, int x, int z) {
         int top = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
-        BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos(x, top - 1, z);
-        if (top <= level.getMinY() || !aboveGround(level.getBlockState(p))) return top;
+        if (top <= level.getMinY()) return top;
+        BlockPos.MutableBlockPos p = GROUND_POS.get().set(x, top - 1, z);
+        net.minecraft.world.level.chunk.ChunkAccess chunk = level instanceof Level l
+                ? l.getChunkSource().getChunk(x >> 4, z >> 4, ChunkStatus.FULL, false) : null;
+        BlockState topState = chunk != null ? chunk.getBlockState(p) : level.getBlockState(p);
+        if (!aboveGround(topState)) return top;
         for (int y = top - 2, low = Math.max(level.getMinY(), top - TRUNK_SCAN); y >= low; y--) {
             p.setY(y);
-            var state = level.getBlockState(p);
+            var state = chunk != null ? chunk.getBlockState(p) : level.getBlockState(p);
             if (aboveGround(state) || state.is(BlockTags.LEAVES)) continue;
             if (!state.getFluidState().isEmpty() || state.isSolid()) return y + 1;
         }
@@ -221,6 +259,10 @@ public final class SnowCover {
         Boolean cold = cold(field, level, pos);
         if (cold == null) return vanilla;
         if (!cold || !biome.hasPrecipitation()) return false;
+        return canHoldSnow(level, pos);
+    }
+
+    private static boolean canHoldSnow(LevelReader level, BlockPos pos) {
         if (!level.isInsideBuildHeight(pos.getY()) || level.getBrightness(LightLayer.BLOCK, pos) >= 10) return false;
         var state = level.getBlockState(pos);
         if ((!state.isAir() && !state.is(Blocks.SNOW)) || !Blocks.SNOW.defaultBlockState().canSurvive(level, pos)) return false;
@@ -257,7 +299,7 @@ public final class SnowCover {
         Boolean cold;
         if (pocket) {
             double t = field.temperature(pos.getX(), pos.getZ());
-            cold = Double.isNaN(t) ? null : SnowLine.effective(t, pos.getY()) < SnowLine.threshold(t, pos.getY());
+            cold = Double.isNaN(t) ? null : field.effective(t, pos.getY()) < field.threshold(t, pos.getY());
         } else cold = cold(field, level, pos);
         if (cold == null) return vanilla;
         if (!cold) return false;
@@ -323,13 +365,13 @@ public final class SnowCover {
                 if (topG <= level.getMinY() + 1 || topG >= level.getMaxY() - 2) continue;
 
                 double t = field.temperature(x, z);
-                if (Double.isNaN(t) || !SnowLine.cold(t, x, topG, z)) continue;
+                if (Double.isNaN(t) || !field.isCold(t, x, topG, z)) continue;
 
                 p.set(x, topG, z);
                 if (!level.getBiome(p).value().hasPrecipitation()) continue;
                 if (LandformHeat.hot(server, generator, p)) continue;
 
-                double frostMargin = SnowLine.threshold(t, topG) - SnowLine.effective(t, topG);
+                double frostMargin = field.threshold(t, topG) - field.effective(t, topG);
                 if (topM > topG + 1) {
                     coverFloor(level, p, belowPos, topM, frostMargin, false);
                 } else {
@@ -390,7 +432,7 @@ public final class SnowCover {
                     || !region.isInsideBuildHeight(y) || !region.ensureCanWrite(leaf)) continue;
             int floor = ground(region, x, z);
             double t = field.temperature(x, z);
-            if (floor <= region.getMinY() + 1 || y <= floor + 1 || !SnowLine.cold(t, x, floor, z)) continue;
+            if (floor <= region.getMinY() + 1 || y <= floor + 1 || !field.isCold(t, x, floor, z)) continue;
             var top = leaf.above();
             var generator = region.getLevel().getChunkSource().getGenerator();
             if (region.getBlockState(top).isAir()
@@ -399,7 +441,7 @@ public final class SnowCover {
                 region.setBlock(top, Blocks.SNOW.defaultBlockState(), SNOW_WRITE);
             var p = new BlockPos(x, floor, z);
             if (region.getBiome(p).value().hasPrecipitation() && !LandformHeat.hot(region.getLevel(), generator, p))
-                coverFloor(region, p, scan, y, SnowLine.threshold(t, floor) - SnowLine.effective(t, floor), true);
+                coverFloor(region, p, scan, y, field.threshold(t, floor) - field.effective(t, floor), true);
         }
     }
 
@@ -424,11 +466,16 @@ public final class SnowCover {
 
     private static void coverFloor(WorldGenLevel level, BlockPos p, BlockPos.MutableBlockPos scan,
                                    int top, double frostMargin, boolean late) {
+        coverFloor(level, p, scan, top, frostMargin, late, 8);
+    }
+
+    private static void coverFloor(WorldGenLevel level, BlockPos p, BlockPos.MutableBlockPos scan,
+                                   int top, double frostMargin, boolean late, int cap) {
         var at = level.getBlockState(p);
         if (!at.isAir() && !(late && at.is(Blocks.SNOW) && at.getValue(SnowLayerBlock.LAYERS) <= 3)) return;
         var below = level.getBlockState(scan.set(p.getX(), p.getY() - 1, p.getZ()));
         if (!isNaturalDriftBase(below) || !canReceiveCanopySnow(level, p, below)) return;
-        int layers = underCrown(level, p, scan, top, level.getSeed(), frostMargin);
+        int layers = Math.min(cap, underCrown(level, p, scan, top, level.getSeed(), frostMargin));
         if (layers < 0) return;
         if (level instanceof ServerLevel server)
             layers = Math.min(layers, server.getGameRules().get(GameRules.MAX_SNOW_ACCUMULATION_HEIGHT));
@@ -437,9 +484,10 @@ public final class SnowCover {
         placeSnowLayer(level, p, scan, below, layers);
     }
 
-    /** In-game snow uses the same foliage and ground checks as generation. */
+    /** In-game snow uses the same foliage and ground checks as generation under vanilla weather. */
     public static void tickCanopyThroughfall(ServerLevel level, BlockPos column) {
-        if (!level.isRaining() || level.getRandom().nextFloat() >= 0.35f) return;
+        if (!level.isRaining()) return;
+        if (level.getRandom().nextFloat() >= 0.35f) return;
         ServerField field = of(level);
         if (field == null) return;
         int x = column.getX(), z = column.getZ();
@@ -448,13 +496,13 @@ public final class SnowCover {
         if (topM <= topG + 1 || topG <= level.getMinY() + 1 || topG >= level.getMaxY() - 2) return;
 
         double t = field.temperature(x, z);
-        if (Double.isNaN(t) || !SnowLine.cold(t, x, topG, z)) return;
+        if (Double.isNaN(t) || !field.isCold(t, x, topG, z)) return;
         BlockPos groundPos = new BlockPos(x, topG, z);
         if (!level.getBiome(groundPos).value().hasPrecipitation()) return;
         if (LandformHeat.hotInGame(level, level.getChunkSource().getGenerator(), groundPos)) return;
 
         coverFloor(level, groundPos, new BlockPos.MutableBlockPos(), topM,
-                SnowLine.threshold(t, topG) - SnowLine.effective(t, topG), false);
+                field.threshold(t, topG) - field.effective(t, topG), false, 8);
     }
 
     private static boolean anyColdProbe(WorldGenLevel level, ServerField field, int x0, int z0) {
@@ -463,7 +511,7 @@ public final class SnowCover {
         for (int[] pt : pts) {
             int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, pt[0], pt[1]);
             double t = field.temperature(pt[0], pt[1]);
-            if (!Double.isNaN(t) && SnowLine.cold(t, pt[0], y + 24, pt[1])) return true;
+            if (!Double.isNaN(t) && field.isCold(t, pt[0], y + 24, pt[1])) return true;
         }
         return false;
     }

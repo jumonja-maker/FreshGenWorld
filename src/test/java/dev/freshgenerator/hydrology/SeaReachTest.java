@@ -28,6 +28,26 @@ class SeaReachTest {
         public double erosion(int x, int z) { return 0; }
     }
 
+    @Test void terrainIndexSharesLiveReachAndReplacesClearedReference() throws Exception {
+        BaseTerrain terrain = new BaseTerrain(new Ground());
+        SeaReach first = SeaReach.forTerrain(terrain);
+        assertSame(first, SeaReach.forTerrain(terrain));
+        var map = SeaReach.class.getDeclaredField("BY_TERRAIN");
+        var lock = SeaReach.class.getDeclaredField("WORLDS");
+        map.setAccessible(true);
+        lock.setAccessible(true);
+        synchronized (lock.get(null)) {
+            Object stored = ((java.util.Map<?, ?>)map.get(null)).get(terrain);
+            var ref = assertInstanceOf(java.lang.ref.WeakReference.class, stored);
+            assertSame(first, ref.get());
+            ref.clear(); // emulate collection deterministically
+        }
+        SeaReach second = SeaReach.forTerrain(terrain);
+        assertNotSame(first, second);
+        assertSame(second, SeaReach.forTerrain(terrain));
+        assertEquals(first.reach(600, 0), second.reach(600, 0));
+    }
+
     @Test void pondIsAPocketTheSeaAndItsBayAreOpen() {
         SeaReach r = SeaReach.forTerrain(new BaseTerrain(new Ground()));
         assertFalse(r.open(600, 0), "pond centre");

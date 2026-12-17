@@ -89,6 +89,18 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
     public static int radius(BlockState state) {
         return state.getValue(state.getBlock() instanceof DynamicSurfaceRootBlock ? DynamicSurfaceRootBlock.ROOT_RADIUS : RADIUS);
     }
+    /** The log tag also includes twigs and roots. Vanilla still checks the tag and axis. */
+    public static boolean supportsHeart(BlockState state, Direction towardHeart) {
+        return !(state.getBlock() instanceof DynamicBranchBlock branch)
+                || branch.family == WoodFamily.PALE_OAK && !branch.surfaceRoot() && radius(state) >= 6
+                && state.getValue(connection(towardHeart));
+    }
+
+    public static boolean supportsResin(BlockState state) {
+        return !(state.getBlock() instanceof DynamicBranchBlock branch)
+                || !branch.surfaceRoot() && radius(state) == 8;
+    }
+
     private boolean surfaceRoot() { return this instanceof DynamicSurfaceRootBlock; }
     public static void declareState(StateDefinition.Builder<Block,BlockState> builder, boolean root) {
         builder.add(root ? DynamicSurfaceRootBlock.ROOT_RADIUS : RADIUS, WATERLOGGED);
@@ -120,8 +132,9 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
         }
         if (neighbor.getBlock() instanceof DynamicRootySoilBlock)
             return direction==Direction.DOWN && ours.family==WoodFamily.of(DynamicRootySoilBlock.species(neighbor));
-        return ours.family==WoodFamily.PALE_OAK && direction.getAxis()==Direction.Axis.Y
-                && neighbor.is(Blocks.CREAKING_HEART);
+        return neighbor.is(Blocks.CREAKING_HEART)
+                && direction.getAxis()==neighbor.getValue(net.minecraft.world.level.block.CreakingHeartBlock.AXIS)
+                && supportsHeart(source,direction);
     }
     @Override protected BlockState updateShape(BlockState state, LevelReader level, ScheduledTickAccess ticks,
             BlockPos pos, Direction side, BlockPos neighborPos, BlockState neighbor, RandomSource random) {

@@ -72,7 +72,9 @@ public final class FreshGenerator implements ModInitializer {
         // The first structure start must see the same network as the road planner, including at spawn.
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents.LOAD.register((server, level) -> {
             var chunks = level.getChunkSource();
-            if (chunks.getGenerator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noise
+            var cfg = dev.freshgenerator.underground.FreshWorldSettings.of(level);
+            if (cfg.villageRoadsEnabled() && cfg.villageFrequencyPercent() > 0
+                    && chunks.getGenerator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noise
                     && dev.freshgenerator.underground.FreshWorld.is(noise) && level.structureManager().shouldGenerateStructures())
                 dev.freshgenerator.road.RoadNetwork.of(level, noise, chunks.randomState());
         });
@@ -83,6 +85,7 @@ public final class FreshGenerator implements ModInitializer {
 
     /** Clears all static per-world/MRU caches across FreshGenerator so closed worlds are never retained in memory. */
     public static void clearAllStaticCaches() {
+        dev.freshgenerator.core.hydro.HydroField.clearOnStop();
         dev.freshgenerator.hydrology.HydroBiomes.clearPointMemos();
         dev.freshgenerator.hydrology.HydroIce.clearOnStop();
         dev.freshgenerator.hydrology.FastChunkFill.clearCaches();
@@ -108,6 +111,7 @@ public final class FreshGenerator implements ModInitializer {
         dev.freshgenerator.tree.TreeFeller.clearCache();
         dev.freshgenerator.tree.TreeDynamicsScheduler.clearOnStop();
         dev.freshgenerator.underground.FreshWorld.clearLast();
+        dev.freshgenerator.underground.FreshWorldSettings.clearOnStop();
         dev.freshgenerator.underground.CaveDecor.clearLast();
         dev.freshgenerator.underground.CaveBiomes.clearLast();
         dev.freshgenerator.underground.GeologyOres.clearLast();

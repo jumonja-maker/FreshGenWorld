@@ -1,6 +1,8 @@
 package dev.freshgenerator.mixin;
 
 import dev.freshgenerator.road.RoadLanterns;
+import dev.freshgenerator.tree.TreeCrownDecor;
+import dev.freshgenerator.underground.FreshWorld;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -15,6 +17,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class RoadLanternMixin {
     @Inject(method = "applyBiomeDecoration", at = @At("RETURN"), require = 1)
     private void freshgenerator$lanterns(WorldGenLevel level, ChunkAccess chunk, StructureManager structures, CallbackInfo ci) {
-        RoadLanterns.decorate(level, chunk, (ChunkGenerator) (Object) this);
+        ChunkGenerator generator = (ChunkGenerator) (Object) this;
+        RoadLanterns.decorate(level, chunk, generator);
+        if (FreshWorld.is(generator)) TreeCrownDecor.finishPetals(level, chunk);
     }
 }

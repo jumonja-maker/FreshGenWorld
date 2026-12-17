@@ -158,4 +158,27 @@ class TreeVitalityModelTest {
         assertEquals(0x3fff_ffff, new State(15, 15, 15, 15, Stage.SNAG, 15, 255).pack());
         assertEquals(0, new State(0, 0, 0, 0, Stage.HEALTHY, 0, 256).lastEvalDay());
     }
+
+    @Test void nearPlayerBuildProtectsWaterAndUndercutWhileArtificialShadeDoesNotBlockStormFall() {
+        // Near a player build (house=true), decorative pond or basement undercut must not stress or kill the tree.
+        State waterProtected = State.HEALTHY;
+        State undercutProtected = State.HEALTHY;
+        for (int day = 0; day < 10; day++) {
+            waterProtected = step(ACACIA, waterProtected, site(15, true, false, false, true, false, day)).state();
+            undercutProtected = step(OAK, undercutProtected, site(15, false, true, false, true, false, day)).state();
+        }
+        assertTrue(waterProtected.empty(), "nearPlayerBuild must suppress waterStress");
+        assertTrue(undercutProtected.empty(), "nearPlayerBuild must suppress rootLoss");
+        // Conversely, roof shade alone (roof=true, house=false) only suppresses shadeStress, not fire snag storm fall.
+        State fireSnag = impulse(State.HEALTHY, 10, 0).state();
+        assertEquals(Stage.SNAG, fireSnag.stage());
+        boolean fellUnderRoof = false;
+        for (int day = 1; day < 1031; day++) {
+            if (shouldFall(BIRCH, fireSnag, site(3, false, false, true, false, true, day))) {
+                fellUnderRoof = true;
+                break;
+            }
+        }
+        assertTrue(fellUnderRoof, "shadedByArtificial alone must not block shouldFall when nearPlayerBuild is false");
+    }
 }

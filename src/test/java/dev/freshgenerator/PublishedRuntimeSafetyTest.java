@@ -22,6 +22,8 @@ class PublishedRuntimeSafetyTest {
     "dev/freshgenerator/surface/EcotoneSurfaceRule$1.class",
     "dev/freshgenerator/mixin/ForestPlacementMixin.class",
     "dev/freshgenerator/village/VillageTerrainModel.class",
+    // FG-05: include inline settings in the same water guard as village grading.
+    "dev/freshgenerator/village/VillageLakeGuard.class",
     // Audit 23.11: grading reads the water level of rivers and lakes, not only the sea.
     "dev/freshgenerator/village/VillageTerrainPlan.class",
     // MC 26.4: ChunkTerrainBuilder / NoiseChunk.prepareColumn pipeline adaptation.

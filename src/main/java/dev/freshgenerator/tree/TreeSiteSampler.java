@@ -56,12 +56,20 @@ public final class TreeSiteSampler {
     /** Live physiology and decomposition use the forest's own island-corrected climate.
      * Sample only two fields, without invoking the stand, road, or hydrology planners. */
     public static Climate climate(ServerLevel level, BlockPos soil) {
-        if (!FreshWorld.is(level.getChunkSource().getGenerator())) return new Climate(0, 0);
+        var gen = level.getChunkSource().getGenerator();
+        if (!dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level, gen)) return new Climate(0, 0);
+        if (!FreshWorld.is(gen)) {
+            var b = level.getBiome(soil).value();
+            double bt = Math.clamp((b.getBaseTemperature() - 0.55) * 1.1, -1.0, 1.0);
+            double bm = b.hasPrecipitation() ? 0.25 : -0.55;
+            return new Climate(SnowLine.effective(bt, soil.getY()), bm);
+        }
         var f = fields(level);
         var ctx = f.context();
         double t = f.temp.sampleValue(ctx, soil.getX(), 0, soil.getZ());
         double m = f.moisture.sampleValue(ctx, soil.getX(), 0, soil.getZ());
-        return new Climate(Double.isFinite(t) ? SnowLine.effective(t, soil.getY()) : 0,
+        var cfg = dev.freshgenerator.underground.FreshWorldSettings.of(level);
+        return new Climate(Double.isFinite(t) ? cfg.snowEffectiveTemperature(t, soil.getY()) : 0,
                 Double.isFinite(m) ? Math.clamp(m, -1, 1) : 0);
     }
 
@@ -180,6 +188,11 @@ public final class TreeSiteSampler {
     public static TreeSiteForces sample(WorldGenLevel world, BlockPos origin, TreeSpecies species, boolean giant,
                                         Set<BlockPos> ownWood, Set<BlockPos> ownLeaves) {
         var server = world.getLevel();
+        var gen = server.getChunkSource().getGenerator();
+        var cfg = dev.freshgenerator.underground.FreshWorldSettings.of(server);
+        if (!FreshWorld.is(gen)) {
+            return sampleForeignTerrain(world, origin, species, giant, ownWood, ownLeaves, cfg);
+        }
         var f = fields(server);
         var ctx = f.context();
         var p = new BlockPos.MutableBlockPos();
@@ -302,7 +315,9 @@ public final class TreeSiteSampler {
         double cratonW = f.craton.weight(x, z);
         double karstW = f.landforms == null ? 0.0 : Math.clamp((f.landforms.karst(x, z) - Landforms.KARST) / 0.45, 0.0, 1.0);
         double disturb = f.landforms == null ? 0.0 : f.landforms.ecologicalDisturbance(x, z);
-        double interior = f.memo.macroInteriority(f.state, f.generator, f.water, x, z);
+        double interior = species == TreeSpecies.CHERRY && biome.equals("minecraft:cherry_grove")
+                ? f.memo.cherryInteriority(f.state, f.generator, f.water, x, z)
+                : f.memo.macroInteriority(f.state, f.generator, f.water, x, z);
         double road = roadProximity(server, f, x, z);
 
         double shore = Math.max(0, 1 - Math.min(28, wd) / 28);
@@ -319,7 +334,74 @@ public final class TreeSiteSampler {
                 cratonW, karstW, disturb, interior, road));
 
         return TreeSiteForces.of(new TreeSiteForces.Site(seed, x, y, z, biome, gx, gz, convex, t, m, margin, wd, above,
-                aquifer, competition, prof.exposure(), skyX, skyZ, wx, wz, giant ? 1 : prof.cohort(), stand), giant);
+                aquifer, competition, prof.exposure(), skyX, skyZ, wx, wz, giant ? 1 : prof.cohort(), stand),
+                giant, cfg.treeHeightScale());
+    }
+
+    /** Safe fallback site sampler when running living trees on external terrain generators (Tectonic / Terralith / Vanilla). */
+    private static TreeSiteForces sampleForeignTerrain(WorldGenLevel world, BlockPos origin, TreeSpecies species,
+                                                       boolean giant, Set<BlockPos> ownWood, Set<BlockPos> ownLeaves,
+                                                       FreshWorldConfig cfg) {
+        var p = new BlockPos.MutableBlockPos();
+        int x = origin.getX(), y = origin.getY() - 1, z = origin.getZ();
+        long seed = world.getSeed();
+        var biomeHolder = world.getBiome(origin);
+        String biome = biomeHolder.unwrapKey().map(k -> k.identifier().toString()).orElse("minecraft:plains");
+        double t = Math.clamp((biomeHolder.value().getBaseTemperature() - 0.55) * 1.1, -1.0, 1.0);
+        double m = biomeHolder.value().hasPrecipitation() ? 0.25 : -0.55;
+        double wd = Double.POSITIVE_INFINITY, above = Double.POSITIVE_INFINITY, wx = 0, wz = 0;
+        int[] ground = new int[4];
+        double skyX = 0, skyZ = 0, covered = 0;
+        boolean worldgen = world instanceof net.minecraft.server.level.WorldGenRegion;
+        int originCx = x >> 4, originCz = z >> 4;
+        for (int i = 0; i < 4; i++) {
+            int dx = DIR[i][0], dz = DIR[i][1], sx = x + 4 * dx, sz = z + 4 * dz;
+            if (!DynamicTreeWorldgen.canReadTerrain(world, sx >> 4, sz >> 4)) { ground[i] = y; continue; }
+            int g = ground[i] = ground(world, p, sx, y, sz);
+            if (world.getBlockState(p.set(sx, g + 1, sz)).getFluidState().is(FluidTags.WATER) && g + 1 >= y - 6 && wd > 4) {
+                wd = 4;
+                above = Math.max(0, y - (g + 1));
+                wx = dx;
+                wz = dz;
+            }
+            if (worldgen && ((sx >> 4) != originCx || (sz >> 4) != originCz)) continue;
+            double shade = 0;
+            for (int h : LIGHT_HEIGHTS) {
+                p.set(sx, Math.min(world.getMaxY(), y + h), sz);
+                if (ownWood.contains(p) || ownLeaves.contains(p)) continue;
+                var canopy = world.getBlockState(p);
+                if (canopy.is(BlockTags.LEAVES) || canopy.is(BlockTags.LOGS) || (!canopy.canBeReplaced() && !canopy.isAir())) shade += .5;
+            }
+            covered += shade;
+            skyX -= shade * dx;
+            skyZ -= shade * dz;
+        }
+        double gx = (ground[0] - ground[1]) / 8.0, gz = (ground[2] - ground[3]) / 8.0;
+        double rawConvex = y - (ground[0] + ground[1] + ground[2] + ground[3]) * 0.25;
+        double convex = Math.clamp(rawConvex / 5.5, -2.0, 2.0);
+        double slopeMag = Math.hypot(gx, gz);
+        var habitat = ForestHabitat.forBiome(biome);
+        var fam = ForestHabitat.familyForBiome(biome);
+        if (habitat == null) habitat = ForestHabitat.WOODLAND;
+        if (fam == null) fam = switch (species) {
+            case SPRUCE, PINE -> ForestEcology.Family.CONIFER;
+            case JUNGLE, MANGROVE -> ForestEcology.Family.TROPICAL;
+            case ACACIA -> ForestEcology.Family.DRY_WOODLAND;
+            default -> ForestEcology.Family.TEMPERATE;
+        };
+        double interior = ForestStandModel.forestCoverWeight(biome) >= 0.75 ? 0.62 : 0.28;
+        double shore = Math.max(0.0, 1.0 - Math.min(28.0, wd) / 28.0);
+        double edge = Math.clamp(Math.max(0.85 * (1.0 - interior), Math.hypot(skyX, skyZ)), 0.0, 1.0);
+        var ecoSite = new ForestEcology.Site(y, world.getSeaLevel(), slopeMag, rawConvex, t, m, shore, edge);
+        var prof = ForestGrowth.sample(seed ^ 0x6F7265737445434FL, x, z, fam, ecoSite, habitat);
+        double competition = Math.clamp(prof.competition() * .72 + .28 * covered / 4.0, 0.0, 1.0);
+        double margin = biomeHolder.value().getBaseTemperature() < 0.15f ? 12.0 : 96.0;
+        ForestStandModel.State stand = ForestStandModel.evaluate(new ForestStandModel.Inputs(
+                seed, x, y, z, biome, slopeMag, convex, t, m, margin, wd, above, 0.0,
+                FreshWorld.models(seed).craton().weight(x, z), 0.0, 0.0, interior, 0.0));
+        return TreeSiteForces.of(new TreeSiteForces.Site(seed, x, y, z, biome, gx, gz, convex, t, m, margin, wd, above,
+                0.0, competition, prof.exposure(), skyX, skyZ, wx, wz, giant ? 1.0 : prof.cohort(), stand),
+                giant, cfg.treeHeightScale());
     }
 
     /** External sky light reaching just above a living tree's own growing shoot apex (ignoring own wood/leaves). */

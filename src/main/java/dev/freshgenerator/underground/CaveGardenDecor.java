@@ -256,10 +256,7 @@ final class CaveGardenDecor {
                     boolean wide = room >= SPRAWL_ROOM && spread(x, f, z);
                     Feature tree = room >= TALL_ROOM && pick < 0.28 ? TALL : wide && pick < 0.62 ? SPRAWL : room >= SMALL_ROOM ? nativeAzalea() : null;
                     BlockPos at = new BlockPos(x, f + 1, z);
-                    if (tree == null || !tree.place(level, generator, RandomSource.create(h ^ seed), at)) {
-                        // No tree fits: an azalea bush.
-                        if (get(x, f + 1, z).isAir()) set(x, f + 1, z, (pick < 0.4 ? Blocks.FLOWERING_AZALEA : Blocks.AZALEA).defaultBlockState());
-                    }
+                    if (tree != null) tree.place(level, generator, RandomSource.create(h ^ seed), at);
                     break;
                 }
             }
@@ -392,7 +389,6 @@ final class CaveGardenDecor {
                         else if (v < 0.42) set(x, y, z, Blocks.FERN.defaultBlockState());
                         else if (v < 0.52 && tall) DoublePlantBlock.placeAt(level, Blocks.TALL_GRASS.defaultBlockState(), p.set(x, y, z), 2);
                         else if (v < 0.72) set(x, y, z, Blocks.SHORT_GRASS.defaultBlockState());
-                        else if (v < 0.78) set(x, y, z, Blocks.FLOWERING_AZALEA.defaultBlockState());
                         continue;
                     }
                     double w = v / Math.max(0.2, dense);
@@ -400,8 +396,6 @@ final class CaveGardenDecor {
                     else if (w < 0.30) set(x, y, z, Blocks.SHORT_GRASS.defaultBlockState());
                     else if (w < 0.36 && tall) DoublePlantBlock.placeAt(level, Blocks.LARGE_FERN.defaultBlockState(), p.set(x, y, z), 2);
                     else if (w < 0.40 && tall) DoublePlantBlock.placeAt(level, Blocks.TALL_GRASS.defaultBlockState(), p.set(x, y, z), 2);
-                    else if (w < 0.46) set(x, y, z, Blocks.AZALEA.defaultBlockState());
-                    else if (w < 0.50) set(x, y, z, Blocks.FLOWERING_AZALEA.defaultBlockState());
                     else if (w < 0.64) set(x, y, z, Blocks.MOSS_CARPET.defaultBlockState());
                     else if (w < 0.67 && !canopy && dark(x, y, z)) set(x, y, z, (u(18, x, y, z) < 0.6 ? Blocks.BROWN_MUSHROOM : Blocks.RED_MUSHROOM).defaultBlockState());
                 }

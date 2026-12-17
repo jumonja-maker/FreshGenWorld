@@ -1,6 +1,7 @@
 package dev.freshgenerator.mixin;
 
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+import dev.freshgenerator.tree.CharredWood;
 import dev.freshgenerator.tree.DeadwoodDecay;
 import dev.freshgenerator.tree.DynamicBranchBlock;
 import net.minecraft.core.BlockPos;
@@ -15,8 +16,11 @@ abstract class ProtoDeadwoodReplacementMixin {
     @ModifyReturnValue(method = "setBlockState(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;I)Lnet/minecraft/world/level/block/state/BlockState;",
             at = @At("RETURN"), require = 1)
     private BlockState freshgenerator$forgetFallenWood(BlockState old, BlockPos pos, BlockState next, int flags) {
-        if (old != null && old.getBlock() instanceof DynamicBranchBlock)
-            DeadwoodDecay.replaced((ProtoChunk)(Object)this, pos, old, next);
+        if (old != null && old.getBlock() instanceof DynamicBranchBlock) {
+            ProtoChunk chunk = (ProtoChunk)(Object)this;
+            DeadwoodDecay.replaced(chunk, pos, old, next);
+            CharredWood.replaced(chunk, pos, old, next);
+        }
         return old;
     }
 }

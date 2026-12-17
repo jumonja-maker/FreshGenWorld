@@ -210,15 +210,10 @@ public final class HydroBiomes {
     public static Holder<Biome> landAbove(NoiseBiomeResolver original, int qx, int qy, int qz, double base, boolean seaFree,
                                           dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast) {
         Holder<Biome> b = original.getNoiseBiome(qx, qy, qz);
-        // Speckles of the source take the biome round them (IslandBiomes.speckle, user request 04.12).
-        if (islands != null) b = islands.speckle(b, original, qx, qz);
-        if (islands != null && (base >= HydroModel.SEA_LEVEL || seaFree)) b = islands.on(b, qx, qy, qz, base, seaFree);
-        boolean settled = false;
-        if (coast != null) { coast.rules(islands); b = coast.on(b, qx, qy, qz, base); settled = coast.settled(); }
-        // The land biomes of the mod (LandBiomeRules): pure, as the chunk stores them without the salt flats. The water of a
-        // pocket already has the biome its land stores (CoastBiomes.settled).
-        if (islands != null && !settled) b = islands.land(b, qx, qy, qz, base);
-        return b;
+        if (islands != null) return islands.resolve(b, qx, qy, qz, base, base, seaFree, coast);
+        if (coast == null) return b;
+        coast.rules(null);
+        return coast.on(b, qx, qy, qz, base);
     }
 
     /** {river, frozen_river (or river)} of a source, or null when it has no river (cached per BiomeSource). */
@@ -278,23 +273,12 @@ public final class HydroBiomes {
         int y = (qy << 2) + 2;
         Holder<Biome> base = cut >= INCISION && y >= c.terrain - 24 && y <= c.base
                 ? original.getNoiseBiome(qx, Math.min(qy + (int) Math.round(cut / 4), Math.max(qy, maxQy)), qz) : original.getNoiseBiome(qx, qy, qz);
-        // Speckles of the source take the biome round them (IslandBiomes.speckle, user request 04.12).
-        if (islands != null) base = islands.speckle(base, original, qx, qz);
-        // Island ground keeps no ocean biome (IslandBiomes), in the whole column: the cells under the island kept
-        // cold_ocean in its rock and /locate cold_ocean pointed into the island at Y48 (seed 7391827364 X-2781 Z-5304).
-        // So does the floor of a bowl closed above the sea (seaFree: a dry caldera at Y58 kept the ocean biome, audit 27.11
-        // Opus N-2).
-        if (islands != null && (c.base >= HydroModel.SEA_LEVEL || c.seaFree)) base = islands.on(base, qx, qy, qz, c.base, c.seaFree);
-        // Coast biomes that follow the real coast (CoastBiomes): no stone band on flat lowland, no sea biome far from the sea.
-        boolean settled = false;
-        if (coast != null) { coast.rules(islands); base = coast.on(base, qx, qy, qz, c.base); settled = coast.settled(); }
-        // The land biomes of the mod (LandBiomeRules, user request 03.12): volcanic fields, cold steppe, semi-desert, the belts
-        // of warm mountains - and the salt flat on the floor of a dry basin, which only the drainage model knows.
         if (islands != null) {
-            // The ground the cell stands over is the carved one: the floor of a valley cut 14-32 blocks kept its source biome
-            // when the depth was counted from the ground before the river (review of 03.12).
-            if (!settled) base = islands.land(base, qx, qy, qz, Math.min(c.base, c.terrain));
+            base = islands.resolve(base, qx, qy, qz, c.base, Math.min(c.base, c.terrain), c.seaFree, coast);
             base = islands.saltFlat(base, qy, c.base, c.playa);
+        } else if (coast != null) {
+            coast.rules(null);
+            base = coast.on(base, qx, qy, qz, c.base);
         }
         // Without rivers (null): the land without the river layer (the cave layer reads the land above so, landAbove).
         if (rivers == null || (c.kind != HydroField.RIVER && c.kind != HydroField.POOL) || !c.wet() || c.width < RIVER_WIDTH) return base;
@@ -454,9 +438,10 @@ public final class HydroBiomes {
                 // source's biome there reads the band too, and is not sent under an oak forest.
                 boolean banded = islands != null && dev.freshgenerator.landform.WarmForestBand.concerns(base.unwrapKey().map(k -> k.identifier().toString()).orElse(""));
                 boolean modLand = (wantsModLand || banded) && islands.mayReplace(base, bx, bz);
-                if (modLand && !near) {
-                    Holder<Biome> l = islands.land(base, qx, qy, qz, field.model().terrain().at(bx, bz));
-                    if (wanted.test(l)) return l;
+                if ((!near || !readable(field, bx, bz)) && (modLand || islands != null && wanted.test(base) && !wantsCave)) {
+                    // Use an existing tile for salt flats and river overrides, never build a far tile for a land search.
+                    base = land(qx, qy, qz);
+                    if (!wantsCave || wanted.test(base)) return base;
                 }
                 // A cave biome is an answer only with a place to stand in it (user 30.11: "locate put me into a wall"): the
                 // first probe of a column looks for one at any height (CaveSpot) and the result moves there (finish). A
@@ -469,7 +454,7 @@ public final class HydroBiomes {
                     if (wanted.test(base) && !caves.isCave(base) || island || shore || modLand) {
                         // Beyond the radius the source answers for the land, as before.
                         if (!near) return base;
-                        Holder<Biome> s = stored(original, field, c, qx, qy, qz, rivers, Integer.MAX_VALUE, islands, coast, caves);
+                        Holder<Biome> s = !readable(field, bx, bz) ? land(qx, qy, qz) : stored(original, field, c, qx, qy, qz, rivers, Integer.MAX_VALUE, islands, coast, caves);
                         if (wanted.test(s) && !caves.isCave(s)) return s;
                     }
                     int[] spot = spot(qx, qz);
@@ -477,7 +462,7 @@ public final class HydroBiomes {
                     hits.put(key(qx, qz), spot);
                     return spots.biomeAt(spot[0], spot[1], spot[2]);
                 }
-                if (near && (wanted.test(base) || island || shore || modLand)) return stored(original, field, c, qx, qy, qz, rivers, Integer.MAX_VALUE, islands, coast, caves);
+                if (near && (wanted.test(base) || island || shore || modLand)) return !readable(field, bx, bz) ? land(qx, qy, qz) : stored(original, field, c, qx, qy, qz, rivers, Integer.MAX_VALUE, islands, coast, caves);
                 // The cave biomes of the place (docs/underworld-ocean-1.0.md): a search for them reads the cave layer over
                 // the source, from the ground before the rivers (no drainage model needed).
                 // Beyond the radius a cave biome of the source is no answer: the chunks store the layer's cave biomes, and

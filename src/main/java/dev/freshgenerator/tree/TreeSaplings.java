@@ -1,10 +1,12 @@
 package dev.freshgenerator.tree;
 
+import dev.freshgenerator.core.tree.AzaleaNocturnalCycle;
 import dev.freshgenerator.core.tree.TreeSpecies;
 import dev.freshgenerator.underground.FreshWorld;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.MangrovePropaguleBlock;
@@ -62,11 +64,24 @@ public final class TreeSaplings {
     }
     /** Return true when handled in this world, including an obstructed sapling that should wait. */
     public static boolean advance(ServerLevel world,BlockPos p,BlockState state){
-        if(world.dimension()!=Level.OVERWORLD || !FreshWorld.is(world.getChunkSource().getGenerator()))return false;
+        return advance(world,p,state,false);
+    }
+    public static boolean advance(ServerLevel world,BlockPos p,BlockState state,boolean bonemeal){
+        if(!dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(world,world.getChunkSource().getGenerator()))return false;
+        if(!bonemeal && !dev.freshgenerator.underground.FreshWorldSettings.of(world).treeLiveGrowthEnabled())return true;
         // Scheduled ticks can outlive a sapling. A stale tick must not plant over a new occupant.
         if(!world.hasChunkAt(p) || !world.getWorldBorder().isWithinBounds(p) || world.getBlockState(p)!=state)return true;
         var species=species(world,p,state);if(species==null)return false;
-        if(world.getMaxLocalRawBrightness(p.above())<9)return true;
+        if(species==TreeSpecies.AZALEA){
+            if(!AzaleaNocturnalCycle.canSaplingAdvance(
+                    world.getOverworldClockTime(),
+                    world.dimensionType().hasFixedTime(),
+                    world.getBrightness(LightLayer.SKY,p.above()),
+                    world.getBrightness(LightLayer.BLOCK,p.above()),
+                    bonemeal))return true;
+        }else if(world.getMaxLocalRawBrightness(p.above())<9){
+            return true;
+        }
         BlockPos anchor=p;boolean group=false;
         if(groupSpecies(species)){
             // Stable NW corner, regardless of which of four saplings receives a tick.
@@ -83,7 +98,7 @@ public final class TreeSaplings {
                 if(anchoredSpecies!=null)species=anchoredSpecies;
             }
         }
-        if(LiveTreeGrowthRuntime.plant(world,anchor,species,group)&&group){
+        if(LiveTreeGrowthRuntime.plant(world,anchor,species,group,bonemeal)&&group){
             for(int dx=0;dx<2;dx++)for(int dz=0;dz<2;dz++)if(dx+dz>0){
                 var q=anchor.offset(dx,0,dz);
                 if(world.getBlockState(q).is(state.getBlock()))world.removeBlock(q,false);

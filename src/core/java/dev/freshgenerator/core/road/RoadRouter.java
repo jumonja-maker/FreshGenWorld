@@ -560,16 +560,36 @@ public final class RoadRouter {
             while (j + 1 < n && (kind[j + 1] == RoadTerrain.RIVER || (j + 2 < n && kind[j + 2] == RoadTerrain.RIVER)
                     || (j + 3 < n && kind[j + 3] == RoadTerrain.RIVER))) j++;
             int a = Math.max(0, i - 3), b = Math.min(n - 1, j + 3), mid = (i + j) / 2;
-            Bridge br = Bridge.plan(terrain, x[mid], z[mid], x[b] - x[a], z[b] - z[a], RoadHash.of(seed, id, 100 + bridges.size()), MAX_BRIDGE);
-            if (br != null && !onGraded(br) && bridges.stream().noneMatch(o -> overlap(o, br))) bridges.add(br);
+            Bridge br = crossing(x[mid], z[mid], x[b] - x[a], z[b] - z[a], RoadHash.of(seed, id, 100 + bridges.size()), bridges);
+            if (br != null) bridges.add(br);
             i = j + 1;
         }
         return bridges;
     }
-    private boolean onGraded(Bridge b) {
-        int[] box = b.box();
-        for (int x = box[0]; x <= box[2]; x++) for (int z = box[1]; z <= box[3]; z++) if (graded.test(x, z)) return true;
-        return false;
+    /** A clear road axis can still put a railing or a bank ramp inside a building or a shaft.
+     * Before rerouting, try the neighbouring crossings within the approach's easing distance.
+     * Re-plan both banks, never slide a deck with its original supports onto different terrain. */
+    private Bridge crossing(double x, double z, double dx, double dz, long seed, List<Bridge> bridges) {
+        Bridge first = Bridge.plan(terrain, x, z, dx, dz, seed, MAX_BRIDGE);
+        if (first == null || fits(first, bridges)) return first;
+        // Include the half-width and the extra column from rounding the centre to a block.
+        for (int distance = 1; distance <= first.width() / 2 + 1; distance++) {
+            for (int offset = -distance; offset <= distance; offset += 2 * distance) {
+                Bridge other = Bridge.plan(terrain, first.alongX ? x : x + offset, first.alongX ? z + offset : z,
+                        dx, dz, seed, MAX_BRIDGE);
+                if (other != null && other.alongX == first.alongX && fits(other, bridges)) return other;
+            }
+        }
+        return null;
+    }
+    private boolean fits(Bridge b, List<Bridge> bridges) {
+        for (Bridge other : bridges) if (overlap(other, b)) return false;
+        for (int x = b.minX(); x <= b.maxX(); x++) for (int z = b.minZ(); z <= b.maxZ(); z++) {
+            if (graded.test(x, z)) return false;
+            double[] sample = cache.get(key(x, z));
+            if (sample != null ? sample[FIXED] != 0 : blocked.test(x, z) || holes.test(x, z)) return false;
+        }
+        return true;
     }
     /** Whether a point of the line goes over a bridge: on its deck, or on dry ground within its length and a few
      * blocks of its axis (a road meets an axis-aligned bridge at an angle and comes onto the deck from the bank). A
@@ -599,7 +619,8 @@ public final class RoadRouter {
             int bx = (int) Math.floor(x[k]), bz = (int) Math.floor(z[k]);
             double[] s = at(bx, bz);
             kind[k] = (int) s[RAW]; h[k] = s[H]; g[k] = s[GROUND]; fixed[k] = (int) s[FIXED];
-            skip[k] = k < ENDS || k >= n - ENDS || onBridge(bridges, x[k], z[k], kind[k] == RoadTerrain.DRY) || village.test(bx, bz);
+            skip[k] = k < ENDS || k >= n - ENDS || village.test(bx, bz)
+                    || (fixed[k] == 0 && onBridge(bridges, x[k], z[k], kind[k] == RoadTerrain.DRY));
         }
         for (int k = 1; k < n; k++) {
             if (skip[k]) continue;

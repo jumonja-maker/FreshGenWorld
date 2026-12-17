@@ -7,6 +7,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
@@ -38,7 +39,8 @@ public final class VillageOak {
         BlockState ground = world.getBlockState(soil);
         if (ground.is(Blocks.DIRT_PATH)) ground = Blocks.DIRT.defaultBlockState();
         BlockState root = DynamicRootySoilBlock.stateFor(ground, TreeSpecies.OAK, 15);
-        if (root == null || !world.getBlockState(soil.above(8)).is(Blocks.OAK_LEAVES)) return false;
+        BlockState topCrown = world.getBlockState(soil.above(8));
+        if (root == null || (!topCrown.is(Blocks.OAK_LEAVES) && !(abandoned && topCrown.is(Blocks.COBWEB)))) return false;
         for (int y = 1; y <= 7; y++) {
             BlockState old = world.getBlockState(soil.above(y));
             // zombie_plains can swap individual oak logs for cobwebs. Reconnect only
@@ -85,6 +87,32 @@ public final class VillageOak {
             }
             undo.put(pos, old);
         }
+        unpersistCrown(world, origin, rotation, bounds);
         return true;
     }
+
+    /** Clears template {@code persistent=true} on crown oak leaves inside {@code bounds} (including
+     * cross-chunk slices) so felling the village oak removes its entire canopy cleanly. */
+    public static void unpersistCrown(WorldGenLevel world, BlockPos origin, Rotation rotation, BoundingBox bounds) {
+        BlockPos soil = origin.offset(FOOT.rotate(rotation));
+        int minX = Math.max(bounds.minX(), soil.getX() - 3), maxX = Math.min(bounds.maxX(), soil.getX() + 3);
+        int minZ = Math.max(bounds.minZ(), soil.getZ() - 3), maxZ = Math.min(bounds.maxZ(), soil.getZ() + 3);
+        int minY = Math.max(bounds.minY(), soil.getY() + 4), maxY = Math.min(bounds.maxY(), soil.getY() + 9);
+        if (minX > maxX || minZ > maxZ || minY > maxY) return;
+        var at = new BlockPos.MutableBlockPos();
+        for (int y = minY; y <= maxY; y++) {
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    at.set(x, y, z);
+                    BlockState s = world.getBlockState(at);
+                    if (!s.is(Blocks.OAK_LEAVES) || !s.getValue(LeavesBlock.PERSISTENT)) continue;
+                    int dx = Math.abs(x - soil.getX()), dz = Math.abs(z - soil.getZ());
+                    int dy = Math.max(0, y - (soil.getY() + 7));
+                    int dist = Math.clamp(dx + dz + dy, 1, 6);
+                    world.setBlock(at, s.setValue(LeavesBlock.PERSISTENT, false).setValue(LeavesBlock.DISTANCE, dist), FLAGS);
+                }
+            }
+        }
+    }
 }
+

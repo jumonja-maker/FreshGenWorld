@@ -155,6 +155,38 @@ class KarstWaterTest {
         assertNotSame(gs[0], gs[1], "two basins");
     }
 
+    @Test void lowlandSeepsConnectToTheHeadAndHaveNaturalBanks() {
+        HydroModel m = new HydroModel(HydroModelTest.island(0, 0.35), 11);
+        HydroField f = new HydroField(m);
+        var c = new HydroField.Column();
+        var n = new HydroField.Column();
+        int pools = 0;
+        for (HydroReach r : f.reachesIn(-2400, -2400, 2400, 2400)) {
+            var p = r.seep(m);
+            if (p == null) continue;
+            assertTrue(m.springHead(r.from));
+            assertNull(r.resurgence(m));
+            assertTrue(p.radiusSquared(r.px[0], r.pz[0]) < 1);
+            assertEquals(r.waterLevel(m, 0), p.water());
+            assertSame(p, r.seep(m));
+            int cells = 0;
+            for (int x = (int)p.x()-7; x <= (int)p.x()+7; x++)
+                for (int z = (int)p.z()-7; z <= (int)p.z()+7; z++) {
+                    if (p.radiusSquared(x,z) > 1) continue;
+                    cells++;
+                    f.column(x,z,c);
+                    assertTrue(c.wet(), "dry hole in the spring");
+                    for (int side = 0; side < 4; side++) {
+                        f.column(x + (side==0?1:side==1?-1:0), z + (side==2?1:side==3?-1:0), n);
+                        assertTrue(n.wetIncludingSea() || n.terrain > c.water, "open rim");
+                    }
+                }
+            assertTrue(cells >= 9 && cells <= 65, "unexpected footprint: " + cells);
+            pools++;
+        }
+        assertTrue(pools > 0);
+    }
+
     @Test void karstSpringsRiseFromContainedPools() {
         HydroModel m = new HydroModel(new Karst(HydroModelTest.island(0, 0.35), 0, 0, 0, 0), 11);
         HydroField field = new HydroField(m);

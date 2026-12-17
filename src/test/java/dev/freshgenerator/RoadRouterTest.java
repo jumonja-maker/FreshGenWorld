@@ -55,6 +55,51 @@ class RoadRouterTest {
         assertEquals(62, b.water);
     }
 
+    /** FG-10. A free centre line, but the deck, rails or ramps enter a protected neighbour. */
+    @Test void bridgeFootprintRespectsAllExclusionsInBothDirections() {
+        for (boolean alongX : new boolean[]{true, false}) {
+            int origin = alongX ? 0 : -128;
+            RoadTerrain river = (x, z, s) -> {
+                int a = (alongX ? x : z) - origin;
+                boolean wet = a >= 48 && a <= 55;
+                s.kind = wet ? RoadTerrain.RIVER : RoadTerrain.DRY;
+                s.ground = wet ? 60 : 64;
+                s.water = wet ? 62 : RoadTerrain.NO_WATER;
+                s.width = wet ? 8 : 0;
+                s.near = wet ? 0 : a < 48 ? 48 - a : a - 55;
+            };
+            var from = new RoadRouter.Exit(origin, origin, 0);
+            var to = new RoadRouter.Exit(origin + (alongX ? 112 : 0), origin + (alongX ? 0 : 112), 0);
+            for (boolean approachOnly : new boolean[]{false, true}) {
+                RoadRouter.Blocked protectedArea = (x, z) -> {
+                    int a = (alongX ? x : z) - origin, c = (alongX ? z : x) - origin;
+                    return a >= 44 && a <= (approachOnly ? 46 : 60) && c >= 1 && c <= 40;
+                };
+                for (long seed = 0; seed < 8; seed++) for (int mode = 0; mode <= 3; mode++) {
+                    RoadRouter router = new RoadRouter(river, mode == 1 ? protectedArea : NONE, NONE,
+                            mode == 2 ? protectedArea : NONE, mode == 3 ? protectedArea : NONE);
+                    RoadLine road = router.plan(RoadHash.of(seed, 1, 2), seed, List.of(from), List.of(to),
+                            from.x(), from.z(), to.x(), to.z(), 360);
+                    assertNotNull(road, router.outcome);
+                    assertEquals(1, road.bridges.size());
+                    Bridge bridge = road.bridges.getFirst();
+                    assertEquals(alongX, bridge.alongX);
+                    if (mode == 0) {
+                        if (alongX && seed == 0) {
+                            assertArrayEquals(new int[]{45, 0, 58, 2}, bridge.box());
+                            boolean[] deck = {false};
+                            bridge.column(47, 1, (y, role, v, d, l) -> { if (role == Bridge.DECK && y == 63) deck[0] = true; });
+                            assertTrue(deck[0]);
+                        }
+                        continue;
+                    }
+                    for (int x = bridge.minX(); x <= bridge.maxX(); x++) for (int z = bridge.minZ(); z <= bridge.maxZ(); z++)
+                        assertFalse(protectedArea.test(x, z), "protected footprint at " + x + "," + z + " " + bridge);
+                }
+            }
+        }
+    }
+
     /** Code audit 26.11 OpenAI R01: over a river the line runs on the deck, never on the water beside it. */
     @Test void aRoadAcrossARiverAtAnAngleRunsOnTheDeck() {
         RoadTerrain t = (x, z, s) -> {

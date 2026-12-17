@@ -90,6 +90,14 @@ public final class TechnicalWorldAudit implements ModInitializer {
         if(!actual.equals(expected))throw new AssertionError("World preset silently fell back: "+actual);
         report.addProperty("case",System.getenv("FG_AUDIT_CASE"));report.addProperty("seed",level.getSeed());
         report.addProperty("settings",actual);
+        boolean control=expected.equals("minecraft:overworld");
+        boolean loaded=net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("freshgenerator");
+        report.addProperty("freshgenerator_loaded",loaded);
+        if(loaded==control)throw new AssertionError("Unexpected generator mod presence in "+expected);
+        if(control && (server.registryAccess().lookupOrThrow(Registries.NOISE_SETTINGS).keySet().stream()
+                    .anyMatch(id->id.getNamespace().equals("freshgenerator"))
+                || g.getBiomeSource().possibleBiomes().stream().anyMatch(b->id(b).startsWith("freshgenerator:"))))
+            throw new AssertionError("FreshGenerator resources leaked into control");
         boolean enabled=structuresEnabled();report.addProperty("structure_generation_enabled",enabled);
         report.addProperty("structure_flag_source","server.properties; actual generation separately checked through valid starts and FULL footprints");
         if(!enabled)throw new AssertionError("Structures disabled in the test configuration");
@@ -98,20 +106,9 @@ public final class TechnicalWorldAudit implements ModInitializer {
         JsonArray regions=new JsonArray();report.add("regions",regions);BlockPos spawn=level.getRespawnData().pos();
         regions.add(scanRegion("spawn",Math.floorDiv(spawn.getX(),16),Math.floorDiv(spawn.getZ(),16),3));
         regions.add(scanRegion("positive-negative-chunk-seams",0,0,3));
-        var fgSettings=server.registryAccess().lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(
-            ResourceKey.create(Registries.NOISE_SETTINGS,Identifier.parse("freshgenerator:highlands_v2"))).value();
-        var fgState=RandomState.createForTesting(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),fgSettings);
-        var delta=server.registryAccess().lookupOrThrow(Registries.DENSITY_FUNCTION).getOrThrow(
-            ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse("freshgenerator:highlands_v2/height_delta"))).value();
-        record Peak(int x,int z,float uplift){}
-        List<Peak> candidates=new ArrayList<>();
-        for(int x=-32;x<=32;x++)for(int z=-32;z<=32;z++)
-            candidates.add(new Peak(x*512,z*512,fgState.sampleBlockValueUncached(delta,x*512,96,z*512)));
-        candidates.sort(Comparator.comparingDouble((Peak p)->p.uplift()).reversed());
-        Peak first=candidates.getFirst(),second=candidates.stream().filter(p->Math.abs(p.x()-first.x())+Math.abs(p.z()-first.z())>4096).findFirst().orElseThrow();
-        if(first.uplift()<4)throw new AssertionError("No mountain signal");
+        List<Peak> peaks=control ? pairedPeaks(Path.of("paired-fg.json"),level.getSeed()) : choosePeaks(server);
         int index=0;
-        for(Peak peak:List.of(first,second)){
+        for(Peak peak:peaks){
             JsonObject region=scanRegion("mountain-"+(++index),Math.floorDiv(peak.x(),16),Math.floorDiv(peak.z(),16),5);
             region.addProperty("fg_selection_uplift",peak.uplift());regions.add(region);
         }
@@ -128,6 +125,45 @@ public final class TechnicalWorldAudit implements ModInitializer {
         report.addProperty("structure_types_examined",structures.asList().stream().map(e->e.getAsJsonObject().get("id").getAsString()).distinct().count());
         System.out.println("AUDIT_STAGE done seed="+level.getSeed());
     }
+    record Peak(int x,int z,float uplift){}
+    private List<Peak> choosePeaks(MinecraftServer server){
+        var fgSettings=server.registryAccess().lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(
+            ResourceKey.create(Registries.NOISE_SETTINGS,Identifier.parse("freshgenerator:highlands_v2"))).value();
+        var fgState=RandomState.createForTesting(server.registryAccess().lookupOrThrow(Registries.NOISE),level.getSeed(),fgSettings);
+        var delta=server.registryAccess().lookupOrThrow(Registries.DENSITY_FUNCTION).getOrThrow(
+            ResourceKey.create(Registries.DENSITY_FUNCTION,Identifier.parse("freshgenerator:highlands_v2/height_delta"))).value();
+        List<Peak> candidates=new ArrayList<>();
+        for(int x=-32;x<=32;x++)for(int z=-32;z<=32;z++)
+            candidates.add(new Peak(x*512,z*512,fgState.sampleBlockValueUncached(delta,x*512,96,z*512)));
+        candidates.sort(Comparator.comparingDouble((Peak p)->p.uplift()).reversed());
+        Peak first=candidates.getFirst(),second=candidates.stream().filter(p->Math.abs(p.x()-first.x())+Math.abs(p.z()-first.z())>4096).findFirst().orElseThrow();
+        if(first.uplift()<4)throw new AssertionError("No mountain signal");
+        return List.of(first,second);
+    }
+
+    // The control has no FG density functions. Reuse the exact centres observed in
+    // the completed partner run, never a fresh selection from a different landscape.
+    static List<Peak> pairedPeaks(Path file,long seed) throws IOException {
+        var source=JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+        if(!source.get("completed").getAsBoolean() || !source.get("freshgenerator_loaded").getAsBoolean()
+                || !source.get("settings").getAsString().equals("freshgenerator:highlands_v2")
+                || source.get("seed").getAsLong()!=seed || !source.get("case").getAsString().equals("fg-"+seed))
+            throw new IllegalArgumentException("Invalid paired FG report");
+        List<Peak> peaks=new ArrayList<>();
+        for(var item:source.getAsJsonArray("regions")){
+            var region=item.getAsJsonObject();
+            String label=region.get("label").getAsString();
+            if(!label.startsWith("mountain-"))continue;
+            if(!label.equals("mountain-"+(peaks.size()+1)) || region.get("full_chunks_scanned").getAsInt()!=25)
+                throw new IllegalArgumentException("Unexpected partner region "+label);
+            int x=(region.get("min_chunk_x").getAsInt()+2)*16;
+            int z=(region.get("min_chunk_z").getAsInt()+2)*16;
+            peaks.add(new Peak(x,z,region.get("fg_selection_uplift").getAsFloat()));
+        }
+        if(peaks.size()!=2)throw new IllegalArgumentException("Missing paired mountain regions");
+        return peaks;
+    }
+
     private static String id(Holder<?> h){return h.unwrapKey().orElseThrow().identifier().toString();}
     private static JsonElement nativeJson(String registry,String id) throws IOException {
         String[] p=id.split(":",2);String path="/data/"+p[0]+"/worldgen/"+registry+"/"+p[1]+".json";

@@ -73,7 +73,7 @@ public record RootWater(double supply, int contacts, boolean complete) {
         return s.is(Blocks.ROOTED_DIRT) || s.is(Blocks.MUDDY_MANGROVE_ROOTS);
     }
 
-    private static boolean pool(BlockState s) {
+    static boolean pool(BlockState s) {
         return s.is(Blocks.WATER) || s.is(Blocks.BUBBLE_COLUMN) || s.is(Blocks.KELP)
                 || s.is(Blocks.KELP_PLANT) || s.is(Blocks.SEAGRASS) || s.is(Blocks.TALL_SEAGRASS);
     }

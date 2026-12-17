@@ -16,7 +16,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Terrain height with the rare large landforms of {@link Landforms} (volcanoes, impact craters, rifts) applied to the
- * input height. The site ground is the input height at the site centre. One model per compile context (world).
+ * input height. The site ground is the input height at the site centre. One model per input pair and compile context.
  * <p>Output {@code height} (default): the landform height over the input {@code height}; {@code arid} (optional) is the
  * aridity of the climate the model reads at a rift site (a fissure of a dry plateau). Output {@code fissure}: the carved
  * ground {@code terrain} of the drainage model with the cracks of the rifts cut in where its dry-bank mask
@@ -40,7 +40,8 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
 
     public LandformDensity(DensityFunction height) { this(height, Optional.empty(), HEIGHT, Optional.empty(), Optional.empty()); }
 
-    private static final Map<CompileContext, Map<DensityFunction, World>> WORLDS = new WeakHashMap<>();
+    private record Inputs(DensityFunction height, Optional<DensityFunction> arid) { }
+    private static final Map<CompileContext, Map<Inputs, World>> WORLDS = new WeakHashMap<>();
 
     @Override public DensitySampler compileSampler(CompileContext context) {
         if (FISSURE.equals(output)) {
@@ -51,12 +52,13 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
         }
         World world;
         synchronized (WORLDS) {
-            Map<DensityFunction, World> byInput = WORLDS.computeIfAbsent(context, c -> new java.util.HashMap<>());
-            world = byInput.get(height);
+            Map<Inputs, World> byInput = WORLDS.computeIfAbsent(context, c -> new java.util.HashMap<>());
+            Inputs key = new Inputs(height, arid);
+            world = byInput.get(key);
             if (world == null) {
                 world = new World(new Landforms(context.createRandom(ID).nextLong()), height.compileSampler(context),
                         arid.map(a -> a.compileSampler(context)).orElse(null));
-                byInput.put(height, world);
+                byInput.put(key, world);
             }
         }
         return new Sampler(world, height.compileSampler(context));

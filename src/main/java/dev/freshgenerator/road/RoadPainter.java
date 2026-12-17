@@ -189,7 +189,7 @@ final class RoadPainter {
         return s.getCollisionShape(level, at).isEmpty() || s.is(BlockTags.LEAVES) || s.is(BlockTags.LOGS) || s.is(Blocks.SNOW)
                 || s.is(Blocks.MOSS_CARPET) || s.is(Blocks.PALE_MOSS_CARPET) || s.is(Blocks.CACTUS) || s.is(Blocks.BAMBOO)
                 || s.is(Blocks.PUMPKIN) || s.is(Blocks.MELON) || s.is(Blocks.BROWN_MUSHROOM_BLOCK) || s.is(Blocks.RED_MUSHROOM_BLOCK)
-                || s.is(Blocks.MUSHROOM_STEM) || s.is(Blocks.MANGROVE_ROOTS) || s.is(Blocks.BEE_NEST) || s.is(Blocks.MOSSY_COBBLESTONE);
+                || s.is(Blocks.MUSHROOM_STEM) || s.is(Blocks.MANGROVE_ROOTS) || s.is(Blocks.BEE_NEST);
     }
 
     /** A path block on the ground of a column: the native blocks of a worn path by the column's role across it and the
