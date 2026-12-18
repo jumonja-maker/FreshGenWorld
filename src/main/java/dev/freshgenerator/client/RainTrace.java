@@ -13,6 +13,47 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 final class RainTrace {
     private RainTrace() {}
 
+    // One reusable grid walk per rain engine. Both the upwind visibility test and physical
+    // motion must visit thin slivers of cells crossed between two sample points.
+    static final class Cells {
+        int x, y, z;
+        double entry;
+        private int endX, endY, endZ, stepX, stepY, stepZ;
+        private double nextX, nextY, nextZ, dtX, dtY, dtZ;
+
+        void start(double x0, double y0, double z0, double x1, double y1, double z1) {
+            x = Mth.floor(x0); y = Mth.floor(y0); z = Mth.floor(z0);
+            endX = Mth.floor(x1); endY = Mth.floor(y1); endZ = Mth.floor(z1);
+            stepX = Integer.compare(endX, x);
+            stepY = Integer.compare(endY, y);
+            stepZ = Integer.compare(endZ, z);
+            dtX = stepX == 0 ? 0 : stepX / (x1 - x0);
+            dtY = stepY == 0 ? 0 : stepY / (y1 - y0);
+            dtZ = stepZ == 0 ? 0 : stepZ / (z1 - z0);
+            nextX = first(x0, x, stepX, dtX);
+            nextY = first(y0, y, stepY, dtY);
+            nextZ = first(z0, z, stepZ, dtZ);
+            entry = 0;
+        }
+
+        private static double first(double p, int cell, int step, double dt) {
+            if (step == 0) return Double.POSITIVE_INFINITY;
+            return (step > 0 ? cell + 1 - p : p - cell) * dt;
+        }
+
+        boolean advance() {
+            if (x == endX && y == endY && z == endZ) return false;
+            double t = Math.min(nextX, Math.min(nextY, nextZ));
+            entry = Math.min(1.0, t);
+            // Advance all tied axes at an exact corner. Stop each axis at its endpoint
+            // even if roundoff puts its next crossing just short of the end.
+            if (nextX == t) { x += stepX; nextX = x == endX ? Double.POSITIVE_INFINITY : nextX + dtX; }
+            if (nextY == t) { y += stepY; nextY = y == endY ? Double.POSITIVE_INFINITY : nextY + dtY; }
+            if (nextZ == t) { z += stepZ; nextZ = z == endZ ? Double.POSITIVE_INFINITY : nextZ + dtZ; }
+            return true;
+        }
+    }
+
     static BlockHitResult clip(BlockGetter blocks, Vec3 top, Vec3 bottom) {
         return blocks.clip(new ClipContext(top, bottom, ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY,
                 CollisionContext.empty()));

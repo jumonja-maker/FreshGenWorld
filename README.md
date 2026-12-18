@@ -1,10 +1,35 @@
-# FreshGenerator 1.0.5
+# FreshGenerator 1.0.5 · Minecraft Java 26.4
 
-**[English](#english) · [Русский](#русский) · [Download / Скачать](https://github.com/jumonja-maker/FreshGenWorld/releases/tag/v1.0.5)**
+[English](#english) · [Русский](#русский)
+
+[FreshGenerator-Fabric-26.4-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4/FreshGenerator-Fabric-26.4-1.0.5.jar)
 
 ## English
 
-### Changes since 1.0.0
+This build replaces the original **1.0.5** for **Minecraft Java 26.4**. The mod version stays the same.
+
+### Physical rain
+
+- Fixed drops appearing inside a solid roof and falling into enclosed rooms.
+- Wind-driven rain now checks every block it crosses, including walls at chunk borders. Drops passing through leaves still collide with the roof beneath them.
+- Rain checks the shape of slabs, stairs and trapdoors. It can still blow through open sides and fall through openings in a roof.
+- Spray no longer starts inside solid blocks.
+
+The rain fix is client-side. It requires no changes to existing chunks.
+
+<details>
+<summary>Installation and SHA-256</summary>
+
+Minecraft Java **26.4** · Java **25+** · Fabric Loader **0.20.1+** · Fabric API **0.169.0+** for 26.4.
+
+Back up your world. Stop the game and server. Replace the previous FreshGenerator JAR in `mods` on both sides with [FreshGenerator-Fabric-26.4-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4/FreshGenerator-Fabric-26.4-1.0.5.jar). Keep only the file for your Minecraft version.
+
+**SHA-256** `b147220c27adc6b6c717f3115b665cc2202a251c4baa6c9ef36c1e9a8fa8713b`
+
+</details>
+
+<details>
+<summary>Other changes since 1.0.0</summary>
 
 **Wind, leaves and rain**
 
@@ -37,22 +62,36 @@
 
 **Existing worlds** keep their generated chunks. New terrain, river and ice shapes appear in newly generated chunks, so borders may be visible where they meet older terrain.
 
-<details>
-<summary>Installation and SHA-256</summary>
-
-Minecraft Java **26.4** · Java **25+** · Fabric Loader **0.20.1+** · Fabric API **0.169.0+** for 26.4.
-
-Back up the world and stop the game and server. Replace the previous FreshGenerator JAR in `mods` with [FreshGenerator-Fabric-26.4-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5/FreshGenerator-Fabric-26.4-1.0.5.jar) on both client and server. Keep one copy per installation.
-
-**SHA-256** `b7ab0fcf4a9e69a2b5cae7f230b3694fb1805c5d11e60c7473cc2e5943ea73aa`
-
 </details>
 
 ---
 
 ## Русский
 
-### Изменения с 1.0.0
+Эта сборка заменяет первую **1.0.5** для **Minecraft Java 26.4**. Номер версии мода сохранился.
+
+### Физический дождь
+
+- Исправили появление капель внутри сплошной крыши. Из-за этого дождь попадал в закрытые помещения.
+- При боковом ветре капли теперь проверяют каждый блок на пути, включая стены на границах чанков. Если капля прошла через листву, крыша под ней всё равно её остановит.
+- Дождь учитывает форму полублоков, ступеней и люков. Через открытые проёмы и отверстия в крыше капли по-прежнему могут попасть внутрь.
+- Брызги больше не появляются внутри твёрдых блоков.
+
+Исправление дождя работает на клиенте. Пересоздавать чанки не требуется.
+
+<details>
+<summary>Установка и SHA-256</summary>
+
+Minecraft Java **26.4** · Java **25+** · Fabric Loader **0.20.1+** · Fabric API **0.169.0+** для 26.4.
+
+Сделайте резервную копию мира, закройте игру и остановите сервер. Замените старый JAR FreshGenerator в папке `mods` на клиенте и сервере файлом [FreshGenerator-Fabric-26.4-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4/FreshGenerator-Fabric-26.4-1.0.5.jar). Оставьте только одну сборку для своей версии Minecraft.
+
+**SHA-256** `b147220c27adc6b6c717f3115b665cc2202a251c4baa6c9ef36c1e9a8fa8713b`
+
+</details>
+
+<details>
+<summary>Остальные изменения с 1.0.0</summary>
 
 **Ветер, листопад и дождь**
 
@@ -84,14 +123,5 @@ Back up the world and stop the game and server. Replace the previous FreshGenera
 - Исправили соединения перил мостов на границах чанков. Рост саженцев и применение костной муки больше не запускают расчёт дорог на основном потоке сервера. Генератор деревьев повторно использует временную память. При отключённой гидрологии пропускается расчёт стока.
 
 **В существующих мирах** созданные чанки сохраняются. Новые формы рельефа, рек и льда появятся в новых чанках. На стыке со старой местностью могут быть видны переходы.
-
-<details>
-<summary>Установка и SHA-256</summary>
-
-Minecraft Java **26.4** · Java **25+** · Fabric Loader **0.20.1+** · Fabric API **0.169.0+** для 26.4.
-
-Сделайте резервную копию мира, закройте игру и остановите сервер. Замените старый JAR FreshGenerator в папке `mods` на [FreshGenerator-Fabric-26.4-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5/FreshGenerator-Fabric-26.4-1.0.5.jar) на клиенте и сервере. Оставьте по одной копии мода.
-
-**SHA-256** `b7ab0fcf4a9e69a2b5cae7f230b3694fb1805c5d11e60c7473cc2e5943ea73aa`
 
 </details>

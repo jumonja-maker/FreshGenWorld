@@ -276,7 +276,7 @@ LEAVES_WIND_ADDED = frozenset(
         'LeafVisualProfile', 'LeafVisualProfile$Shape',
         'LongRangeCanopyMemory', 'LongRangeCanopyMemory$1', 'LongRangeCanopyMemory$ChunkSummary',
         'LongRangeCanopyMemory$SourceKind', 'LongRangeCanopyMemory$TrajectoryKind',
-        'PhysicalRainEngine', 'PhysicalRainEngine$1', 'PhysicalRainRenderer', 'RainTrace')}
+        'PhysicalRainEngine', 'PhysicalRainEngine$1', 'PhysicalRainRenderer', 'RainTrace', 'RainTrace$Cells')}
 )
 CLIMATE_CHANGED = frozenset({DATA + 'landscape/climate/' + n + '.json' for n in ('regional_temperature', 'regional_vegetation', 'zone_temperature', 'biome_moisture',
                                                                                     'altitude_cooling', 'surface_continents')})

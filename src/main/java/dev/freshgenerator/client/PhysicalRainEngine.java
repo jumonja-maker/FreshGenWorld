@@ -26,7 +26,7 @@ import java.util.SplittableRandom;
 import static dev.freshgenerator.core.climate.LeafAerodynamics.TICK;
 
 /**
- * Zero-allocation Struct-of-Arrays (SoA) physical rain and storm-spray simulator.
+ * Struct-of-Arrays (SoA) physical rain and storm-spray simulator.
  *
  * <p>Simulates up to 9,216 discrete multi-spectrum droplets ({@code LARGE_DROP}, {@code MEDIUM_DROP},
  * {@code DRIZZLE_DROP}, and wind-whipped {@code STORM_SPRAY}) driven by the exact same 3D
@@ -44,6 +44,7 @@ public final class PhysicalRainEngine {
     private final ClientLevel level;
     private final SplittableRandom rng = new SplittableRandom();
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+    private final RainTrace.Cells cells = new RainTrace.Cells();
     private final double[] windBuf = new double[5];
 
     // Zero-alloc SoA droplet state (double positions for bit-clean precision at +-30,000,000)
@@ -208,7 +209,7 @@ public final class PhysicalRainEngine {
 
             // Fast open-sky bypass above MOTION_BLOCKING heightmap
             int topY = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, bx, bz);
-            if (cy > topY + 2.0 && ny > topY + 2.0) {
+            if (cy > topY + 2.0 && ny > topY + 2.0 && Mth.floor(nx) == bx && Mth.floor(nz) == bz) {
                 x[i] = nx;
                 y[i] = ny;
                 z[i] = nz;
@@ -219,7 +220,7 @@ public final class PhysicalRainEngine {
                 continue;
             }
 
-            // Slanted ray-step collision check (2..4 micro-steps along velocity segment, zero allocations)
+            // Check the whole segment, including any column entered from the side.
             int hitResult = stepCollide(cx, cy, cz, nx, ny, nz, k, regime, cam, splashesLeft > 0);
             if (hitResult < 0) {
                 if (hitResult == -2) splashesLeft--;
@@ -260,41 +261,34 @@ public final class PhysicalRainEngine {
     private int stepCollide(double x0, double y0, double z0, double x1, double y1, double z1,
                             byte k, Regime regime, Vec3 cam, boolean allowSplash) {
         double dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
-        double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        int steps = Math.clamp((int) Math.ceil(len * 1.4), 1, 5);
-        int prevBx = Integer.MIN_VALUE, prevBy = Integer.MIN_VALUE, prevBz = Integer.MIN_VALUE;
-
-        for (int s = 1; s <= steps; s++) {
-            double f = s / (double) steps;
-            double px = x0 + dx * f, py = y0 + dy * f, pz = z0 + dz * f;
-            int bx = Mth.floor(px), by = Mth.floor(py), bz = Mth.floor(pz);
-            if (bx == prevBx && by == prevBy && bz == prevBz) continue;
-            prevBx = bx;
-            prevBy = by;
-            prevBz = bz;
-
+        cells.start(x0, y0, z0, x1, y1, z1);
+        boolean percolated = false;
+        do {
+            int bx = cells.x, by = cells.y, bz = cells.z;
             LevelChunk ch = level.getChunkSource().getChunk(bx >> 4, bz >> 4, ChunkStatus.FULL, false);
             if (ch == null) return -1;
             BlockState st = ch.getBlockState(cursor.set(bx, by, bz));
             FluidState fl = st.getFluidState();
             if (st.isAir() && fl.isEmpty()) continue;
 
+            double px = x0 + dx * cells.entry, py = y0 + dy * cells.entry, pz = z0 + dz * cells.entry;
             if (st.is(BlockTags.LEAVES)) {
                 // Porous canopy: large/medium mostly caught on foliage; drizzle/spray percolate through
                 if (k == RainSpectrum.DRIZZLE_DROP || k == RainSpectrum.STORM_SPRAY) {
-                    return rng.nextDouble() < 0.22 ? -1 : 1;
-                }
-                if (rng.nextDouble() < 0.72) {
+                    if (rng.nextDouble() < 0.22) return -1;
+                } else if (rng.nextDouble() < 0.72) {
                     // During storm squalls, gusts strip fine spindrift spray off wet crowns!
                     if (regime.squall() > 0.35 && activeCount < MAX_DROPS - 1 && rng.nextDouble() < 0.20 * regime.squall()) {
                         spawnSprayAt(px, py + 0.15, pz, regime);
                     }
                     return -1;
                 }
-                return 1;
+                // A leaf and the solid roof immediately below it can both be crossed this tick.
+                percolated = true;
+                continue;
             }
 
-            if (!fl.isEmpty() || !st.getCollisionShape(level, cursor).isEmpty()) {
+            if (!fl.isEmpty() || hitsSolid(st, x0, y0, z0, x1, y1, z1)) {
                 boolean spawnedSplash = false;
                 if (allowSplash && (k == RainSpectrum.LARGE_DROP || k == RainSpectrum.MEDIUM_DROP)) {
                     double dSq = (px - cam.x) * (px - cam.x) + (py - cam.y) * (py - cam.y) + (pz - cam.z) * (pz - cam.z);
@@ -314,8 +308,17 @@ public final class PhysicalRainEngine {
                 }
                 return spawnedSplash ? -2 : -1;
             }
-        }
-        return 0;
+        } while (cells.advance());
+        return percolated ? 1 : 0;
+    }
+
+    private boolean hitsSolid(BlockState state, double x0, double y0, double z0,
+                              double x1, double y1, double z1) {
+        var shape = state.getCollisionShape(level, cursor);
+        if (shape.isEmpty()) return false;
+        if (state.isCollisionShapeFullBlock(level, cursor)) return true;
+        // Only partial shapes such as slabs, trapdoors and stairs need a precise intersection.
+        return shape.clip(new Vec3(x0, y0, z0), new Vec3(x1, y1, z1), cursor) != null;
     }
 
     private void spawnDrop(Vec3 cam, double camVx, double camVz,
@@ -352,11 +355,9 @@ public final class PhysicalRainEngine {
         if (chunk == null) return;
 
         int topY = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, bx, bz);
-        if (sy <= topY + 0.15) {
-            // Only allow below-heightmap spawning if the slanted upwind arrival ray is unobstructed (porches / overhangs!)
-            if (by < topY - 12 || !chunk.getBlockState(cursor.set(bx, by, bz)).isAir()) return;
-            if (!slantedSkyOpen(sx, sy, sz, camWx, camWy - wt, camWz)) return;
-        }
+        // ChunkAccess.getHeight returns the occupied block Y, not the top face.
+        // A drop at Y + 0.99 is still inside a full roof at Y.
+        if (by <= topY && (by < topY - 12 || !chunk.getBlockState(cursor.set(bx, by, bz)).isAir())) return;
 
         // Respect SnowCover snow line & dry biomes (no rain in deserts or above mountain snow line!)
         if (level.getPrecipitationAt(cursor.set(bx, Math.max(by, topY + 1), bz)) != Biome.Precipitation.RAIN) {
@@ -376,6 +377,8 @@ public final class PhysicalRainEngine {
             uy = windBuf[1];
             uz = windBuf[2];
         }
+
+        if (by <= topY && !slantedSkyOpen(sx, sy, sz, ux, uy - wt, uz)) return;
 
         int idx = activeCount++;
         x[idx] = xo[idx] = sx;
@@ -404,6 +407,10 @@ public final class PhysicalRainEngine {
     /** Spawns a wind-whipped storm spray wisp from a wet roof, crown, or ground impact. */
     private void spawnSprayAt(double sx, double sy, double sz, Regime regime) {
         if (activeCount >= MAX_DROPS) return;
+        // A grazing impact can put the proposed spray origin inside a wall.
+        cursor.set(Mth.floor(sx), Mth.floor(sy), Mth.floor(sz));
+        LevelChunk ch = level.getChunkSource().getChunk(cursor.getX() >> 4, cursor.getZ() >> 4, ChunkStatus.FULL, false);
+        if (ch == null || !ch.getBlockState(cursor).isAir()) return;
         if (!ClientWindState.sampleInto(level, sx, sy, sz, windBuf)) return;
         if (windBuf[3] < 2.0) return;
 
@@ -433,19 +440,17 @@ public final class PhysicalRainEngine {
     private boolean slantedSkyOpen(double sx, double sy, double sz, double vx, double vy, double vz) {
         double mag = Math.sqrt(vx * vx + vy * vy + vz * vz);
         if (mag < 1e-4) return false;
-        double ux = -vx / mag, uy = -vy / mag, uz = -vz / mag;
-        if (uy < 0.12) uy = 0.12; // ensure ray climbs toward sky
-        for (int step = 1; step <= 14; step++) {
-            double px = sx + ux * step, py = sy + uy * step, pz = sz + uz * step;
-            int bx = Mth.floor(px), by = Mth.floor(py), bz = Mth.floor(pz);
+        if (vy >= 0.0) return false;
+        double scale = 14.0 / mag;
+        double ex = sx - vx * scale, ey = sy - vy * scale, ez = sz - vz * scale;
+        cells.start(sx, sy, sz, ex, ey, ez);
+        while (cells.advance()) {
+            int bx = cells.x, by = cells.y, bz = cells.z;
             LevelChunk ch = level.getChunkSource().getChunk(bx >> 4, bz >> 4, ChunkStatus.FULL, false);
             if (ch == null) return false;
-            int top = ch.getHeight(Heightmap.Types.MOTION_BLOCKING, bx, bz);
-            if (by > top) return true;
+            if (by > ch.getHeight(Heightmap.Types.MOTION_BLOCKING, bx, bz)) return true;
             BlockState st = ch.getBlockState(cursor.set(bx, by, bz));
-            if (!st.isAir() && !st.is(BlockTags.LEAVES) && st.isCollisionShapeFullBlock(level, cursor)) {
-                return false;
-            }
+            if (!st.isAir() && !st.is(BlockTags.LEAVES) && hitsSolid(st, sx, sy, sz, ex, ey, ez)) return false;
         }
         return false;
     }
