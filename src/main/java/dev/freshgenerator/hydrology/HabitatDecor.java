@@ -174,15 +174,8 @@ final class HabitatDecor {
         return true;
     }
 
-    private boolean pool(Block bed, boolean frost) {
-        if (!ctx.decorEnabled(currentBiome, DecorCategory.HYDRO_DECOR)) return false;
-        if (!safe() || !isEnclosedSolidDepression()) return false;
-        boolean ice = ctx.freezes(x,g+1,z);
-        if (ice && !frost) return false;
-        BlockState surface = (ice ? ICE : WATER).defaultBlockState();
-        if (!surface.canSurvive(ctx.level,ctx.at.set(x,g,z)) || !set(g-1,bed.defaultBlockState())) return false;
-        ctx.set(x,g,z,surface);
-        return true;
+    private boolean pool() {
+        return poolInterior(x - ctx.x0, z - ctx.z0) && SmallPool.place(ctx, currentBiome, x, g, z);
     }
 
     private boolean nextToWater() {
@@ -229,7 +222,7 @@ final class HabitatDecor {
         if (!BiomeSoil.evaporiteHost(top)) return false;
         boolean reinforced = reinforcePan();
         if (!ctx.get(x, g + 1, z).isAir()) return reinforced;
-        if (roll < .115 && slopeAtPanEdge() && ctx.patch(x,z,16,-719,419) > .07 && pool(CALCITE,false)) return true;
+        if (roll < .025 && slopeAtPanEdge() && ctx.patch(x,z,16,-719,419) > .07 && pool()) return true;
         return replace(BiomeSoil.saltSeam(ctx.seed,x,z,distance)) || reinforced;
     }
 
@@ -353,8 +346,8 @@ final class HabitatDecor {
         if (top == PALE_MOSS_BLOCK && (g >= 85 || wet <= 2 || roll >= .16))
             return roll < .26 && plant(PALE_MOSS_CARPET);
         relief();
-        if (g < 85 && slope <= .06 && hollow >= -.02 && wet > 2 && roll < .16
-                && ctx.patch(x,z,11,-550,219) > .14 && pool(MUD,true)) return true;
+        if (g < 85 && slope <= .06 && hollow >= -.02 && wet > 2 && roll < .035
+                && ctx.patch(x,z,11,-550,219) > .14 && pool()) return true;
         if (top == PALE_MOSS_BLOCK) return roll < .26 && plant(PALE_MOSS_CARPET);
         if (roll >= .134 * clump(12,.12*hollow)) return false;
         double sp = species();
@@ -366,8 +359,8 @@ final class HabitatDecor {
     private boolean paramo() {
         if (!DecorClearance.isSoil(ctx.get(x,g,z))) return false;
         relief();
-        if (slope <= .16 && hollow > .14 && roll < .19 && wet > 2
-                && ctx.patch(x,z,13,-391,851) > .13 && pool(MUD,false)) return true;
+        if (slope <= .16 && hollow > .14 && roll < .040 && wet > 2
+                && ctx.patch(x,z,13,-391,851) > .13 && pool()) return true;
         boolean high = SnowLine.cold(ctx.zoneTemperature(x,z),x,g+20,z);
         if (top == MOSS_BLOCK || top == PALE_MOSS_BLOCK || wet < 4) {
             if (roll > (high ? .15 : .30)*clump(15,.035)) return false;
@@ -392,9 +385,9 @@ final class HabitatDecor {
 
     private boolean fen() {
         if (!DecorClearance.isSoil(ctx.get(x,g,z))) return false;
-        if (roll < .20 && wet > 2) {
+        if (roll < .045 && wet > 2) {
             relief();
-            if (slope <= .085 && hollow >= -.025 && ctx.patch(x,z,12,1700,-3400) > .115 && pool(MUD,false)) return true;
+            if (slope <= .085 && hollow >= -.025 && ctx.patch(x,z,12,1700,-3400) > .115 && pool()) return true;
         }
         boolean edge = nextToWater();
         boolean silt = edge && top == GRASS_BLOCK && species() > .68 && replace(MUD);

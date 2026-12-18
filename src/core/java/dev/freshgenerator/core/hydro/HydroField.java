@@ -741,6 +741,9 @@ public final class HydroField {
         // Owner of the column: the channel whose water (or dry bed) it shows. A wet channel always wins over a dry
         // one crossing it (a dry wash cannot remove a river's water); among equals the deeper bed wins.
         boolean owned = false, ownerWet = false;
+        double tidalClearance = Double.POSITIVE_INFINITY;
+        double plainClearance = Double.POSITIVE_INFINITY;
+        double rockDistance = Double.POSITIVE_INFINITY;
         int ownerRank = -1;
         for (int q = 0; q < count; q++) {
             HydroReach r = found[q];
@@ -749,7 +752,14 @@ public final class HydroField {
             double ew = edgeWeight(r, d), zr = edgeFade(ev[0], hn, ew);
             tmp[EW + q] = ew;
             if (r.wet) {
+                if (form > 0) rockDistance = Math.min(rockDistance, d);
                 double wd = Math.max(0, d - r.width(arc) / 2);
+                // The tidal plain can also meet a bend or a tributary outside its own stem.
+                // Keep the banks that contain that channel and the runout of its last riffle.
+                if (t.mouths.length > 0 && ev[4] > HydroModel.SEA_WATER)
+                    tidalClearance = Math.min(tidalClearance, wd);
+                if (t.mouths.length > 0 && ev[4] > HydroModel.SEA_WATER + 1)
+                    plainClearance = Math.min(plainClearance, wd);
                 if (wd < out.wetDistance) { out.wetDistance = wd; out.nearWater = r.waterLevel(model, arc); }
                 // Only a lake-held reach with a low bank. Never prop up sea mouths, rift falls or ordinary steps.
                 if (wd <= SHOULDER + MAX_BANK_RISE / BANK_FALL && h0 < ev[4] + 0.4 && !sunk && !out.seaFree) {
@@ -759,7 +769,10 @@ public final class HydroField {
                         alluvium = Math.max(alluvium, backwaterBank(h0, level, wd));
                 }
             }
-            boolean inChannel = ev[2] > 0;
+            // A wide scour pool can still touch a tower even if the stream
+            // passes between the rocks. Keep the rock as a bank where its
+            // foot stands above the bed. The continuous throat always wins.
+            boolean inChannel = ev[2] > 0 && (!r.wet || !towerBank(form, d, zr, ev[1]));
             if (inChannel) out.channelDistance = Math.min(out.channelDistance, d);
             // The carve never stands above the natural ground: far out, a V-valley profile lies hundreds of blocks above
             // it, and the ridge toward a separate valley (combine) rose by that height over 12 blocks - a dry wall of 18
@@ -806,8 +819,11 @@ public final class HydroField {
             if (zo < hn) zo = hn - (hn - zo) * HydroClimate.smooth(HydroOutlet.INFLUENCE, HydroOutlet.INFLUENCE - OUTLET_FADE, xb);
             carve = Math.min(carve, zo);
             double wd = Math.max(0, ev[3] - o.half);
+            if (form > 0) rockDistance = Math.min(rockDistance, ev[3]);
+            if (ev[4] > HydroModel.SEA_WATER) tidalClearance = Math.min(tidalClearance, wd);
+            if (ev[4] > HydroModel.SEA_WATER + 1) plainClearance = Math.min(plainClearance, wd);
             if (wd < out.wetDistance) { out.wetDistance = wd; out.nearWater = (int) ev[4]; }
-            if (ev[2] > 0) {
+            if (ev[2] > 0 && !towerBank(form, ev[3], zo, ev[1])) {
                 out.channelDistance = Math.min(out.channelDistance, ev[3]);
                 int rank = ev[0] <= ev[1] ? 2 : 1;
                 if (!owned || rank > ownerRank || (rank == ownerRank && ev[0] < ownerCarve)) {
@@ -819,8 +835,11 @@ public final class HydroField {
         // A wet channel keeps its own bed: the ridge kept between separate valleys (or a dry wash) never raises the
         // ground inside it above the water (audit 22.11 N-02/H03).
         if (owned && ownerWet) carve = Math.min(carve, ownerCarve);
-        // The tower on the carved natural ground (never in a wet channel: the channel keeps its bed).
-        double terrain = owned && ownerWet ? Math.min(h0, carve) : carve >= hn ? h0 : Math.min(h0, carve + form);
+        // If even the narrow throat crosses rock, open a short gorge up
+        // from the stream. Preserve the rest of the natural tower profile.
+        double rise = form > 0 ? Math.min(form, 5 * Math.max(0, rockDistance - 1)) : 0;
+        double terrain = owned && ownerWet ? Math.min(h0, carve)
+                : carve >= hn && rise == form ? h0 : Math.min(h0, Math.min(hn, carve) + rise);
         // Inside a sink the valleys of its own reaches cut into the rift wall right at its edge, where the column outside
         // saw none of them: a step of 78 blocks between two dry columns (audit 28.11: seed -869037079925913110 X4822/4823
         // Z1752, ground 147 beside 69; the base wall there falls 11 blocks). The cut grows with the distance from the edge
@@ -895,24 +914,34 @@ public final class HydroField {
         }
         // Deltas and estuaries (HydroMouth): the channels of a delta at the river's level, the widening funnel of an estuary
         // and its gentle banks. Never over a lake or a pool; a river's own channel keeps its water.
-        if (t.mouths.length > 0 && (water == HydroModel.NO_WATER || owned && ownerWet && kind == RIVER)) {
+        if (t.mouths.length > 0 && !sunk && !out.seaFree && plainClearance > 2
+                && (water == HydroModel.NO_WATER || owned && ownerWet && kind == RIVER)) {
             double[] mev = scratch.ev, tmp3 = scratch.pr;
             for (HydroMouth mo : t.mouths) {
                 if (!mo.inBox(x, z)) continue;
                 mo.evaluate(x + 0.5, z + 0.5, mev, tmp3);
+                int mouthWater = (int) mev[4];
+                if (owned && ownerWet && water != mouthWater) continue;
+                double room = mouthWater == HydroModel.SEA_WATER ? tidalClearance : plainClearance;
+                if (room <= 2) continue;
+                double cut = mev[3] * HydroClimate.smooth(2, 8, room);
                 if (!Double.isNaN(mev[0])) {
-                    terrain = Math.min(terrain, mev[0]);
+                    // Grow the tidal scour out of the existing bed. New shoals start just
+                    // below the waterline and deepen as the river opens into the sea.
+                    double rim = Math.min(terrain, mouthWater);
+                    terrain = rim - Math.max(0, rim - mev[0]) * cut;
                     // On land the channel holds the river's water; out at sea the native sea does.
                     if (h0 >= HydroModel.SEA_LEVEL && !(owned && ownerWet)) {
-                        water = mo.level; hold = water; kind = RIVER; owned = true; ownerWet = true;
+                        water = mouthWater; hold = water; kind = RIVER; owned = true; ownerWet = true;
                         out.width = Math.max(out.width, 4);
                     }
-                    out.wetDistance = 0; out.nearWater = mo.level;
+                    out.wetDistance = 0; out.nearWater = mouthWater;
                 } else {
                     // The gentle banks lower the natural ground; a karst tower stands on them (a sea tower beside an
                     // estuary lost 15 of its 56 blocks to the bank slope, seed 42 X6593 Z5751).
-                    if (mev[2] + form < terrain && mev[2] >= mo.level + 1) terrain = mev[2] + form;
-                    if (mev[1] < out.wetDistance) { out.wetDistance = mev[1]; out.nearWater = mo.level; }
+                    if (mev[2] + form < terrain && mev[2] >= mo.level + 1)
+                        terrain -= (terrain - (mev[2] + form)) * cut;
+                    if (mev[1] < out.wetDistance) { out.wetDistance = mev[1]; out.nearWater = mouthWater; }
                 }
             }
         }
@@ -986,6 +1015,9 @@ public final class HydroField {
         out.water = water;
         out.kind = kind;
         out.hold = hold;
+        // At a bend or confluence several reaches may tie at zero distance. The
+        // winning wet bed sets the local waterline, even on the first step down.
+        if (kind == RIVER && out.wet() && out.wetDistance == 0) out.nearWater = water;
         // The salt flat of a dry basin: its floor up to the flood level, where no river, pool or sea holds water (iter53 R3-4).
         if (water == HydroModel.NO_WATER && (terrain >= HydroModel.SEA_LEVEL || out.seaFree)) for (HydroModel.Group g : t.pans) {
             HydroLakes.Mask p = g.playa;
@@ -995,6 +1027,10 @@ public final class HydroField {
         for (int q = 0; q < count; q++) found[q] = null;
     }
 
+
+    static boolean towerBank(double rise, double distance, double bed, double water) {
+        return rise > 0 && distance > 1.25 && rise > Math.max(1, water - bed + .5);
+    }
 
     /** Scratch layout of evaluate: distance and arc per candidate at 2q, 2q + 1; carve, in-channel flag, side arc
      * (HydroReach.project) and edge weight at these offsets + q. */

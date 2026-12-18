@@ -95,7 +95,8 @@ public record SurfaceDebris() implements Feature {
         Context c = new Context(level, state, settings, field, origin);
         c.noise = noise; c.random = state;
         boolean any = c.hotSprings();
-        any |= c.bogPools();
+        if (cfg.isDecorEnabled("freshgenerator:mire", dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.SURFACE_DEBRIS))
+            any |= c.bogPools();
         any |= c.oxbows();
         any |= c.riverDeposits();
         any |= c.tidalFlats();
@@ -1007,37 +1008,79 @@ public record SurfaceDebris() implements Feature {
         }
 
         // ---- bog pools ------------------------------------------------------------------------------------------------------
-        /** Small open pools of a mire (freshgenerator:mire): a block of dark water in the moss where the ground is level, in
-         * patches of a noise (about a fifth of the bog). Each pool block keeps solid ground or another pool on its four sides at
-         * its level, so a column on the border of the chunk only becomes a pool when the neighbour inside this chunk holds it:
-         * the outer ring of the chunk stays dry (no reading of the neighbour chunk). */
+        /** Keep the irregular outlines of broad mires, but do not excavate isolated
+         * pixels or one-wide lines left by a slope, a structure or a chunk edge. */
         boolean bogPools() {
             boolean any = flooded();
-            boolean[] pool = new boolean[256];
+            boolean[] pool = null;
             for (int dz = 1; dz < 15; dz++) for (int dx = 1; dx < 15; dx++) {
                 int x = x0 + dx, z = z0 + dz, g = ground[dz * 16 + dx];
                 if (g == Integer.MIN_VALUE || g < 63) continue;
                 if (patches.fractal(x + 2000, z, 7, 2) < 0.28) continue;
-                if (!biome(x, g + 1, z).unwrapKey().map(k -> k.identifier().toString()).orElse("").equals("freshgenerator:mire")) continue;
-                if (clearance(x, z) < 1) continue;
+                if (!isMire(biome(x, g + 1, z)) || clearance(x, z) < 1) continue;
+                if (!bogBank(get(x, g, z)) || !bogBank(get(x, g - 1, z)) || !bogBank(get(x, g - 2, z))
+                        || !get(x, g + 1, z).isAir() || !get(x, g + 2, z).isAir()) continue;
+                field.column(x, z, scanCol);
+                if (!outsideDrainage(scanCol)) continue;
                 boolean level = true;
                 for (int[] d : DIRS) {
                     if (Math.abs(d[0]) + Math.abs(d[1]) != 1) continue;
                     int n = ground[(dz + d[1]) * 16 + dx + d[0]];
-                    if (n == Integer.MIN_VALUE || n < g) { level = false; break; }
+                    if (n < g || !bogBank(get(x + d[0], g, z + d[1]))) { level = false; break; }
                 }
-                if (level) pool[dz * 16 + dx] = true;
+                if (level) {
+                    if (pool == null) pool = new boolean[256];
+                    pool[dz * 16 + dx] = true;
+                }
             }
+            if (pool == null) return any;
+            pool = connectedPools(pool, ground);
             for (int dz = 1; dz < 15; dz++) for (int dx = 1; dx < 15; dx++) {
                 if (!pool[dz * 16 + dx]) continue;
                 int x = x0 + dx, z = z0 + dz, g = ground[dz * 16 + dx];
-                clearAbove(x, g, z);
                 set(x, g - 1, z, Blocks.MUD.defaultBlockState());
                 set(x, g, z, Blocks.WATER.defaultBlockState());
                 ground[dz * 16 + dx] = Integer.MIN_VALUE;
                 any = true;
             }
             return any;
+        }
+
+        static boolean bogBank(BlockState s) {
+            return (natural(s) || s.is(Blocks.PALE_MOSS_BLOCK)) && !s.is(Blocks.ROOTED_DIRT)
+                    && !s.is(Blocks.GRAVEL) && !s.is(Blocks.SNOW_BLOCK) && s.getFluidState().isEmpty();
+        }
+
+        static boolean outsideDrainage(HydroField.Column c) {
+            return !c.wet() && c.wetDistance > 2;
+        }
+
+        /** Flood from all level 2x2 cores before writing any water. The candidate
+         * mask has a dry one-cell border, so the four neighbours are always local. */
+        static boolean[] connectedPools(boolean[] mask, int[] height) {
+            boolean[] keep = new boolean[256];
+            int[] queue = new int[256];
+            int end = 0;
+            for (int z = 1; z < 14; z++) for (int x = 1; x < 14; x++) {
+                int i = z * 16 + x;
+                if (mask[i] && mask[i + 1] && mask[i + 16] && mask[i + 17]
+                        && height[i] == height[i + 1] && height[i] == height[i + 16] && height[i] == height[i + 17]) {
+                    keep[i] = true;
+                    queue[end++] = i;
+                }
+            }
+            for (int head = 0; head < end; head++) {
+                int i = queue[head];
+                for (int[] d : DIRS) {
+                    if (Math.abs(d[0]) + Math.abs(d[1]) != 1) continue;
+                    int j = i + d[0] + d[1] * 16;
+                    if (!keep[j] && mask[j] && height[j] == height[i]) {
+                        keep[j] = true;
+                        queue[end++] = j;
+                    }
+                }
+            }
+            return keep;
         }
 
         /** A mire is peat under moss with pools, not a lake (audit of c3dd6c0b: water on 82-95% of the columns of a mire, a
@@ -1059,18 +1102,47 @@ public record SurfaceDebris() implements Feature {
                 if (!get(x, 62, z).is(Blocks.WATER) || !get(x, 62, z).getFluidState().isSource()) continue;
                 if (!isMire(biome(x, 63, z))) continue;
                 field.column(x, z, col);
-                if (col.wet() || col.seaFree) continue;
-                if (patches.fractal(x + 2000, z - 700, 9, 2) > FLOODED_POOL) continue;
-                if (clearance(x, z) < 1) continue;
+                if (!outsideDrainage(col) || col.seaFree || sea.fineSea(x, z)
+                        || field.deltaAt(x, z) != null || keepFloodedWater(patches, x, z)) continue;
+                if (clearance(x, z) < 1 || !plainShallowWater(x, top, z)) continue;
                 for (int y = top; y <= 62; y++) set(x, y, z, Blocks.MUD.defaultBlockState());
-                clearAbove(x, 62, z);
                 set(x, 63, z, (unit(x * 11L + 7, z * 5L + 3) < 0.8 ? Blocks.MOSS_BLOCK : Blocks.MUD).defaultBlockState());
-                clearAbove(x, 63, z);
                 ground[dz * 16 + dx] = 63;
                 any = true;
             }
             return any;
         }
+
+        private boolean plainShallowWater(int x, int top, int z) {
+            if (!get(x, 63, z).isAir() || !get(x, 64, z).isAir()) return false;
+            for (int y = top; y < 62; y++) {
+                BlockState s = get(x, y, z);
+                if (!s.is(Blocks.WATER) || !s.getFluidState().isSource()) return false;
+            }
+            // Sand and gravel can support the peat only on a stable base.
+            int y = top - 1;
+            BlockState s = get(x, y, z);
+            while (y >= top - 12 && (s.is(Blocks.SAND) || s.is(Blocks.GRAVEL))) s = get(x, --y, z);
+            return bogBank(s) || s.is(Blocks.SANDSTONE);
+        }
+
+        /** Erode isolated noise peaks from the open-water mask. Evaluate the halo
+         * in world coordinates, even at chunk borders. No neighbouring terrain reads. */
+        static boolean keepFloodedWater(GradientNoise patches, int x, int z) {
+            if (!openWater(patches, x, z)) return false;
+            for (int dx = -1; dx <= 1; dx += 2) {
+                if (!openWater(patches, x + dx, z)) continue;
+                for (int dz = -1; dz <= 1; dz += 2) {
+                    if (openWater(patches, x, z + dz) && openWater(patches, x + dx, z + dz)) return true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean openWater(GradientNoise patches, int x, int z) {
+            return patches.fractal(x + 2000, z - 700, 9, 2) > FLOODED_POOL;
+        }
+
         private Boolean mireNear;
         /** Whether a corner or the centre of the chunk is mire at the sea level (skips the rest of the world cheaply). */
         boolean mireNear() {
