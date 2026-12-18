@@ -130,7 +130,10 @@ public final class HydroOutlet {
      * water body nearby, change the lake level or trench across the divide. */
     static HydroOutlet inlet(HydroModel m, HydroModel.Group g, HydroReach reach) {
         HydroLakes.Mask mask = g.mask;
-        int x = m.x(reach.to), z = m.z(reach.to);
+        boolean pit = reach.end == HydroReach.INTO_CHANNEL;
+        int last = reach.px.length - 1;
+        int x = pit ? (int) Math.round(reach.px[last]) : m.x(reach.to);
+        int z = pit ? (int) Math.round(reach.pz[last]) : m.z(reach.to);
         if (mask.contains(x, z) || reach.intoSink(m)) return null;
         if (mask.distance(x, z) <= 1) return null; // already shares a face with lake water
         // An inflow can cross a cove before its final node. It already drains into the lake.
@@ -141,9 +144,22 @@ public final class HydroOutlet {
         double dx = reach.px[j] - x, dz = reach.pz[j] - z, l = Math.max(1e-6, Math.hypot(dx, dz));
         double[][] path = corridor(m, g, mask, mask.level, x, z, dx / l, dz / l, entry, true);
         if (path == null || path[0].length < 2) return null;
-        // The final reach already descends to this lake level. A horizontal backwater can be
-        // sampled from either end, so reuse the shore-to-channel geometry without reversing it.
         double half = Math.max(1.1, reach.w1 / 2);
+        if (pit) {
+            // A shallow local pit can stand well above the deep pool in the same basin.
+            // Follow the banks downhill from the shared node, not uphill from the lake.
+            int top = reach.waterLevel(m, reach.length);
+            if (top > mask.level) {
+                for (double[] axis : path) {
+                    for (int i = 0, k = axis.length - 1; i < k; i++, k--) {
+                        double v = axis[i]; axis[i] = axis[k]; axis[k] = v;
+                    }
+                }
+                int[] water = profile(m, path[0], path[1], half, top, mask.level, true);
+                return new HydroOutlet(path[0], path[1], half, water, Math.max(1, reach.d1));
+            }
+        }
+        // A horizontal backwater may be sampled from either end.
         return new HydroOutlet(path[0], path[1], half, new int[]{mask.level}, Math.max(1, reach.d1));
     }
 
@@ -240,6 +256,10 @@ public final class HydroOutlet {
 
     /** Water profile along a line: from the lake level down to the river's first water, never above the banks. */
     private static int[] profile(HydroModel m, double[] px, double[] pz, double half, int level, int start) {
+        return profile(m, px, pz, half, level, start, false);
+    }
+
+    private static int[] profile(HydroModel m, double[] px, double[] pz, double half, int level, int start, boolean inlet) {
         int n = px.length;
         int end = start;
         double[] arc = new double[n];
@@ -259,7 +279,9 @@ public final class HydroOutlet {
                 double o = half + off;
                 ceil = Math.min(ceil, Math.min(m.terrain.at(x + nx * o, z + nz * o), m.terrain.at(x - nx * o, z - nz * o)) - 1 - 1e-6);
             }
-            double ramp = level + (end - level) * (a / total);
+            // From a pit, follow natural steps and shelves instead of cutting a uniform
+            // gradient through the upper valley. Meet the lake exactly at the shore.
+            double ramp = inlet ? Math.min(level, end + total - a) : level + (end - level) * (a / total);
             int w = (int) Math.min(Math.floor(ramp + 1e-9), Math.floor(ceil));
             if (b > 0) w = Math.min(w, water[b - 1]);
             water[b] = Math.max(w, end);

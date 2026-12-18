@@ -2014,15 +2014,35 @@ public final class HydroModel {
         if (water(g) == NO_WATER || g.mask == null) return new HydroOutlet[0];
         ArrayList<HydroOutlet> list = new ArrayList<>();
         for (long u : g.interior) {
-            if (donorMask(u) == 0 || channel(u) != 2 || down(u) != BASIN_FLAG) continue;
-            HydroReach r = reach(u);
-            if (r == null || r.end != HydroReach.INTO_LAKE || basinOf(u) != g) continue;
+            if (donorMask(u) == 0 || channel(u) != 2 || down(u) != BASIN_FLAG || basinOf(u) != g) continue;
+            // A lattice pit has no outgoing edge. Its last wet reach ends at the pit as
+            // INTO_CHANNEL even when the lake's actual shoreline is still a valley away.
+            boolean pit = receiver(u) == PIT;
+            HydroReach r = pit ? wetPitDonor(u) : reach(u);
+            if (r == null || !pit && r.end != HydroReach.INTO_LAKE) continue;
             HydroOutlet inlet = HydroOutlet.inlet(this, g, r);
             if (inlet != null) list.add(inlet);
         }
         // Pure, immutable plans. Concurrent first readers may duplicate the calculation rather
         // than wait on a basin lock while resolving another basin upstream.
         return g.inlets = list.toArray(HydroOutlet[]::new);
+    }
+
+    /** All tributaries share the pit's path point. Continue once, on the largest wet
+     * tributary's tangent (the overall main donor can be a dry wash). */
+    private HydroReach wetPitDonor(long pit) {
+        short mask = donorMask(pit);
+        long best = NONE;
+        double largest = -1;
+        for (int d = 0; d < 8; d++) {
+            if ((mask & (1 << d)) == 0) continue;
+            long key = nb(pit, d);
+            if (channel(key) != 2) continue;
+            double a = area(key);
+            if (a > largest || a == largest && key < best) { best = key; largest = a; }
+        }
+        HydroReach r = best == NONE ? null : reach(best);
+        return r != null && r.end == HydroReach.INTO_CHANNEL && r.to == pit ? r : null;
     }
 
     /** Outlet channel of a lake whose block-scale shore lies away from the start of its outlet river, or null. */

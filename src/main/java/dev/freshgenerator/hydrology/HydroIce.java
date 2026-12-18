@@ -10,6 +10,7 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -23,6 +24,11 @@ import net.minecraft.world.level.material.Fluids;
  * and the sea keep the native rule. */
 public final class HydroIce {
     static final int SAMPLES = 256;
+    // Both falling and horizontal flow use the vanilla water block. Do not
+    // freeze a source in the plunge pool, a waterlogged block, or a gap.
+    static boolean flowingWater(BlockState state) {
+        return state.is(Blocks.WATER) && state.getValue(LiquidBlock.LEVEL) != 0;
+    }
     private static final ThreadLocal<HydroField.Column> COLUMN = ThreadLocal.withInitial(HydroField.Column::new);
     private HydroIce() { }
 
@@ -67,17 +73,22 @@ public final class HydroIce {
             int x = ox + i, z = oz + j, top = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z) - 1;
             freezeUnderCanopy(level, generator, field, snow, c, p, x, top, z);
             p.set(x, top, z);
-            if (level.getBlockState(p).is(Blocks.ICE)) { iceStep(level, field, c, n, p, x, top, z); continue; }
+            boolean cap = level.getBlockState(p).is(Blocks.ICE);
             int open = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
-            if (open < top) {
+            if (!cap && open < top) {
                 p.set(x, open, z);
-                if (level.getBlockState(p).is(Blocks.ICE)) { iceStep(level, field, c, n, p, x, open, z); continue; }
-                p.set(x, top, z);
+                if (level.getBlockState(p).is(Blocks.ICE)) { top = open; cap = true; }
+                else p.set(x, top, z);
             }
-            // Flowing water is a fluid of its own (FLOWING_WATER): isSame, not is(WATER).
-            if (!(level.getBlockState(p).getBlock() instanceof LiquidBlock) || !level.getFluidState(p).is(Fluids.WATER) || level.getFluidState(p).isSource()) continue;
+            // The surface pass can freeze the top of the curtain itself. Treating
+            // this as an ordinary riffle left the entire fall below it to drain.
+            if (!cap && !flowingWater(level.getBlockState(p))) continue;
             field.column(x, z, c);
             int self = c.effectiveWater();
+            if (cap && c.wet() && c.water == top) {
+                iceStep(level, field, n, p, x, top, z);
+                continue;
+            }
             if (self == HydroModel.NO_WATER) {
                 // The waterfall a river pours down the wall of a rift (HydroAquifer): its column is dry in the model.
                 if (landforms == null || !landforms.nearRift(x, z, 8)) continue;
@@ -92,14 +103,14 @@ public final class HydroIce {
             }
             if (curtain != top) continue;
             BlockPos lip = new BlockPos(lx, curtain, lz);
-            boolean frozen = level.getBlockState(lip).is(Blocks.ICE);
+            boolean frozen = cap || level.getBlockState(lip).is(Blocks.ICE);
             if (!frozen && level.getFluidState(lip).is(Fluids.WATER) && level.getFluidState(lip).isSource())
                 frozen = shouldFreeze(level, generator, lip, dev.freshgenerator.climate.SnowCover.shouldFreeze(
                         snow, level, lip, false, level.getBiome(lip.above()).value().shouldFreeze(level, lip, false)));
             if (!frozen) continue;
-            for (int y = top; y > self; y--) {
+            for (int y = top - (cap ? 1 : 0); y > self; y--) {
                 p.setY(y);
-                if (!(level.getBlockState(p).getBlock() instanceof LiquidBlock) || !level.getFluidState(p).is(Fluids.WATER) || level.getFluidState(p).isSource()) break;
+                if (!flowingWater(level.getBlockState(p))) break;
                 // Packed ice: plain ice melts beside a light and left a column of water sources (code audit 26.11 KO-06).
                 level.setBlock(p, Blocks.PACKED_ICE.defaultBlockState(), 2);
             }
@@ -132,10 +143,8 @@ public final class HydroIce {
      * at a time; frozen, its steps are separate sheets of ice. Water running over a step that freezes coats the step
      * face (overflow ice, aufeis): the earth of the riser under the ice of a frozen step whose face neighbour's water
      * lies one block lower turns to ice, so the frozen creek stays one continuous body of ice. */
-    private static void iceStep(WorldGenLevel level, HydroField field, HydroField.Column c, HydroField.Column n,
+    private static void iceStep(WorldGenLevel level, HydroField field, HydroField.Column n,
                                 BlockPos.MutableBlockPos p, int x, int top, int z) {
-        field.column(x, z, c);
-        if (!c.wet() || c.water != top) return;
         for (int d = 0; d < 4; d++) {
             field.column(x + DX[d], z + DZ[d], n);
             if (!n.wet() || n.water != top - 1) continue;

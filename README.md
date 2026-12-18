@@ -4,8 +4,8 @@
 
 | Minecraft Java | Fabric API | Download / Скачать |
 | --- | --- | --- |
-| 26.4.1 | 0.170.0+ | [FreshGenerator-Fabric-26.4.1-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4.1/FreshGenerator-Fabric-26.4.1-1.0.5.jar) |
-| 26.4 | 0.169.0+ | [FreshGenerator-Fabric-26.4-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4/FreshGenerator-Fabric-26.4-1.0.5.jar) |
+| 26.4.1 | 0.170.0+ | [FreshGenerator-Fabric-26.4.1-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4.1-r2/FreshGenerator-Fabric-26.4.1-1.0.5.jar) |
+| 26.4 | 0.169.0+ | [FreshGenerator-Fabric-26.4-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4-r2/FreshGenerator-Fabric-26.4-1.0.5.jar) |
 
 ## English
 
@@ -15,24 +15,27 @@ Added support for **Minecraft Java 26.4.1** with **Fabric API 0.170.0+**. The 26
 
 ### Wind and falling leaves
 
-- Gusts travel across the landscape. A gust can reach the edge of a forest first, then shake leaves loose deeper among the trees. Wind follows valleys, rises on exposed slopes and forms eddies behind ridges.
-- Warm, dry ground can produce rising air during the day. Above the canopy, stronger winds can carry leaves farther from their trees.
-- Leaves, needles and petals now have **12 flight profiles**. Birch leaves flutter and glide, cherry petals turn in the air, and spruce needles tend to point along their path. Flowering azaleas shed leaves and petals separately.
+- Broad gusts alternate with shorter, narrower bursts. Wind changes direction more gradually in valleys and around obstacles.
+- Coastal breezes, storm winds and winds above the canopy are stronger.
+- Crowns dry over the time skipped by sleeping. Covering a wet tree lets its leaves dry gradually.
+- The number of flight profiles for leaves, needles and petals increased from **5 to 12**. Birch leaves flutter and glide, cherry petals turn in the air, and spruce needles tend to point along their path. Flowering azaleas shed leaves and petals separately.
 - Leaves get wet in rain and dry in the wind. Dry leaves can slide along the ground before a gust lifts them again. They slide more easily on ice than on mud or exposed roots.
 - River currents carry leaves downstream and over waterfalls. Leaves drift with the wind on still water, spin in eddies and gradually soak up water.
 - Upper crowns and understory trees shed independently. Exposed trees lose more leaves than sheltered ones. After a strong gust, the same tree sheds fewer leaves until it recovers. Joining a world during rain no longer triggers another burst.
-- Leaf fall continues beneath you when flying above the canopy. After a teleport, nearby trees take priority. While you move, the game also checks trees ahead and upwind.
+- Leaf fall continues directly below you when flying above the canopy. Nearby leaves return sooner after teleporting. The client samples trees across four distance bands instead of three.
 - The client remembers recently visited forests and updates its records after felling. It can distinguish touching crowns rooted in different trees, including trees that cross chunk borders.
 - Leaves from other mods can use a matching flight profile based on the block name. Unrecognized leaf types use the oak profile.
 
 ### Particle settings
 
-- Raised the maximum leaf density from **200% to 300%**. The distance slider now covers **32–1,024 blocks**, up from **32–256**. The default changed from **256 to 512 blocks**. Minecraft’s render distance still limits the active area.
+- Raised the maximum leaf density from **200% to 300%**. The distance slider now covers **32–1,024 blocks**, up from **32–256**. The default changed from **256 to 512 blocks**. The slider moves in steps of **32 blocks** instead of **16**. Minecraft’s render distance still limits the active area.
 - Turning off leaf fall, setting its density to **0%** or using Minecraft’s **Minimal** particle setting stops canopy tracking for leaf fall.
+- Disabling leaf fall, rain particles and fireflies together stops wind calculations for these effects. Minecraft’s Minimal setting does the same.
 - Lowering a particle limit clears excess particles. Turning off physical rain or fireflies clears that effect. Particles rejected by the game no longer count against the limit.
 
 ### Physical rain
 
+- Minecraft’s rain stays visible when physical rain density is zero or no custom drops are ready to render.
 - Fixed drops spawning inside solid roofs and falling into enclosed rooms. Drops that pass through foliage now stop at the roof below.
 - Wind-driven rain checks every block along its path, including thin walls and walls on chunk borders.
 - Rain follows the collision shapes of slabs, stairs and trapdoors. Drops can still enter through open windows and gaps in a roof. Splashes no longer originate inside solid blocks.
@@ -40,16 +43,26 @@ Added support for **Minecraft Java 26.4.1** with **Fabric API 0.170.0+**. The 26
 ### Tree growth and roots
 
 - Trunk thickness now follows the height each tree actually reaches. Roots thicken gradually with the trunk and extend farther downhill on steep slopes.
-- Mature oaks, spruces and pines form low supports at the trunk base. Tall jungle trees grow broad buttress roots. Wetland trees spread roots close to the ground, while mangroves form open arches.
-- Understory trees and azaleas no longer develop oversized surface roots. Mossy boulders no longer replace the base of a living tree at chunk borders.
+- Young trees have finer roots. Large buttresses form later as trees gain height. Small trees on hillsides no longer form bulky steps of roots.
+- Mossy boulders no longer replace the base of a living tree at chunk borders.
 - Standing trunks left after a fire stay attached to their roots and resist repeated burning.
 - Turning off natural tree growth also stops saplings from growing on their own. Bone meal still works. On terrain generated by other mods, lightning now respects the living tree setting.
+- Setting a tree species to **0%** now also excludes it from oases and atoll islands. Turning off living trees leaves village oaks unchanged and disables burnt and fallen trees near volcanoes and craters.
+- When living trees are enabled on terrain from another mod, trees respond to damage, fire and moisture around their roots. Fallen wood decays there too.
 
 ### Rivers, lakes and gorges
 
-- Long, straight stretches of lowland rivers now curve gently, including where they enter lakes. In deltas, channels split and bend around sandbars.
+- Long, straight stretches of lowland rivers now curve gently, including where they enter lakes. Delta branches curve around sandbars and reach the coast at separate points.
 - Fewer short channels start on flat coasts with no upstream flow. Gorge walls now curve and form rocky spurs.
 - Rivers keep their beds below sea level at the bottom of deep rifts. Water at the top of a drop no longer sets the level of the river below. Waterfall pools connect more smoothly to the downstream channel.
+- Estuaries widen along the part of the channel that has reached sea level. Higher stretches now keep their banks, so the river no longer spills sideways into a lower inlet along both sides of its bed.
+- The last bend follows the local shoreline to open water. Short mouths have a narrower opening, with shallow shelves along the banks and a deeper channel between them.
+- Delta branches descend to sea level across the channel. A branch meeting a lower channel steps down before the junction.
+- Tributaries that reach a depression short of a lake now follow low ground to its shore. When the lake sits lower, the channel descends gradually from the tributary.
+- In karst valleys, rivers can pass between rock towers. This reduces deep straight cuts through the rock.
+- When the top of a waterfall freezes, the falling water below it freezes down to the pool. This closes gaps that used to open under the ice as the water drained.
+- Rock pools form in sheltered patches of solid coastal rock. Gravel beaches no longer develop isolated one-block holes filled with water or seagrass.
+- Small pools in fens, tundra, páramo and salt flats form connected patches of **5, 7 or 9 blocks** with a continuous bed and rim. Mire pools need room for at least a **2 × 2** patch of water.
 
 ### Oceans, ice and caves
 
@@ -60,15 +73,16 @@ Added support for **Minecraft Java 26.4.1** with **Fabric API 0.170.0+**. The 26
 
 ### World settings, villages and compatibility
 
-- Re-creating a world carries over its generator settings. Dedicated servers can use `config/freshgenerator_world_default.json` for new worlds without overwriting existing world settings.
+- Re-creating a world carries over its generator settings. Dedicated servers now apply `config/freshgenerator_world_default.json` for new worlds without overwriting existing world settings.
 - If a world or particle settings file is unreadable or larger than **2 MiB**, the game falls back to default settings.
+- When possible, the game keeps a copy of a damaged world settings file up to **2 MiB** in size with the suffix `.corrupt`.
 - Global decoration switches and per-biome overrides now retain separate values. The world preview identifies terrain generated by another mod and shows which FreshGenerator features are active.
 - New worlds follow the village density setting more closely. Worlds saved with the 1.0.0 placement formula keep it. Fixed bridge railings failing to connect at chunk borders.
 - Growing a sapling or using bone meal no longer starts road planning on the server’s main thread. Tree generation reuses temporary storage. Disabling hydrology now skips drainage calculations.
 
 ### Existing worlds
 
-Wind, leaf fall and rain changes work in existing chunks. Previously generated terrain stays in place. New river, gorge and iceberg shapes appear in newly generated chunks, so transitions may be visible along older terrain.
+Wind, leaf fall and rain changes work in existing chunks. Previously generated terrain stays in place. New river, shoreline, pool, gorge and iceberg shapes appear in newly generated chunks, so transitions may be visible along older terrain.
 
 ### Installation
 
@@ -76,8 +90,8 @@ Use **Java 25+**, **Fabric Loader 0.20.1+** and the Fabric API build for your Mi
 
 **SHA-256**
 
-- 26.4.1 · `8014ef67e39deb5994918a035b66a6b0dd6ae40a68cfc808cc1fdce817146acc`
-- 26.4 · `b147220c27adc6b6c717f3115b665cc2202a251c4baa6c9ef36c1e9a8fa8713b`
+- 26.4.1 · `d1d8847e77a4208b11613cce8bfef4c140a7ac47ea1ec909d94b5bf1af5ca507`
+- 26.4 · `fd1cf9e3992e28388e1ae312e9451480380117afdf71f9b45e8a45d99b9a0022`
 
 ---
 
@@ -89,24 +103,27 @@ Use **Java 25+**, **Fabric Loader 0.20.1+** and the Fabric API build for your Mi
 
 ### Ветер и листопад
 
-- Порывы ветра движутся по местности. Сначала листья могут посыпаться на опушке, а затем в глубине леса. Ветер следует изгибам долин, поднимается по наветренным склонам и образует завихрения за хребтами.
-- Днём над прогретой сухой землёй могут возникать восходящие потоки. Выше крон ветер сильнее и может унести листья дальше от дерева.
-- У листьев, хвои и лепестков теперь **12 вариантов поведения в полёте**. Берёзовые листья покачиваются и планируют, лепестки вишни кружатся, а еловые иголки разворачиваются вдоль траектории полёта. Цветущая азалия отдельно сбрасывает листья и лепестки.
+- Широкие волны ветра чередуются с короткими узкими порывами. В долинах и возле препятствий поток меняет направление плавнее.
+- Усилились дневной и ночной бриз у берегов, ветер над кронами и порывы во время бури.
+- При расчёте влажности кроны учитывается время, пропущенное во сне. Укрытая от дождя листва постепенно высыхает.
+- Число вариантов поведения листьев, хвои и лепестков в полёте выросло **с 5 до 12**. Берёзовые листья покачиваются и планируют, лепестки вишни кружатся, а еловые иголки разворачиваются вдоль траектории полёта. Цветущая азалия отдельно сбрасывает листья и лепестки.
 - Листья намокают под дождём и высыхают на ветру. Сухой лист может проскользить по земле, прежде чем порыв снова поднимет его в воздух. По льду листья скользят легче, чем по грязи или выступающим корням.
 - В реках течение уносит листья вниз по руслу и через водопады. На спокойной воде листья дрейфуют по ветру. Они кружатся в водоворотах и постепенно пропитываются водой.
 - Верхний ярус леса и подлесок сбрасывают листья независимо. Открытые ветру деревья теряют больше листвы, чем укрытые. После сильного порыва листопад с того же дерева ослабевает и постепенно восстанавливается. Вход в мир во время дождя больше не вызывает повторного всплеска листопада.
-- При полёте над лесом листопад продолжается и прямо под игроком. После телепортации игра сначала проверяет ближайшие деревья, а в движении учитывает деревья впереди и с наветренной стороны.
+- При полёте над лесом листопад продолжается прямо под игроком. После телепортации быстрее появляются листья с ближних деревьев. При выборе деревьев игра учитывает четыре зоны дальности вместо трёх.
 - Игра запоминает недавно посещённые леса и обновляет данные после вырубки. Соприкасающиеся кроны разных деревьев учитываются раздельно, в том числе на границах чанков.
 - Для листвы из других модов игра подбирает поведение по названию блока. Если распознать породу не удалось, используется поведение дубового листа.
 
 ### Настройки частиц
 
-- Максимальную плотность листопада подняли с **200% до 300%**. Диапазон дальности расширили с **32–256 до 32–1024 блоков**. Значение по умолчанию увеличили с **256 до 512 блоков**. Дальность прорисовки Minecraft по-прежнему ограничивает активную область.
+- Максимальную плотность листопада подняли с **200% до 300%**. Диапазон дальности расширили с **32–256 до 32–1024 блоков**. Значение по умолчанию увеличили с **256 до 512 блоков**. Шаг ползунка вырос с **16 до 32 блоков**. Дальность прорисовки Minecraft по-прежнему ограничивает активную область.
 - При отключении листопада, плотности **0%** или минимальном количестве частиц в Minecraft игра прекращает отслеживать кроны для листопада.
+- Если отключить одновременно листопад, физический дождь и светлячков или выбрать минимум частиц в Minecraft, клиент перестаёт рассчитывать ветер для этих эффектов.
 - При снижении лимита лишние частицы исчезают. Отключение физического дождя или светлячков убирает частицы соответствующего эффекта. Частицы, которые игра отклонила, больше не занимают место в лимите.
 
 ### Физический дождь
 
+- При нулевой плотности физического дождя или отсутствии готовых к отрисовке капель игра показывает обычный дождь Minecraft.
 - Исправили появление капель внутри сплошной крыши, из-за которого дождь попадал в закрытые помещения. Капли, прошедшие сквозь листву, теперь останавливаются на крыше под ней.
 - При боковом ветре капли проверяют каждый блок на пути, включая тонкие стены и стены на границах чанков.
 - Дождь учитывает форму полублоков, ступеней и люков. Через открытые окна и щели в крыше капли по-прежнему могут попасть внутрь. Брызги больше не появляются внутри твёрдых блоков.
@@ -114,16 +131,26 @@ Use **Java 25+**, **Fabric Loader 0.20.1+** and the Fabric API build for your Mi
 ### Рост деревьев и корни
 
 - Толщина ствола теперь зависит от высоты, которой достигло дерево. Корни постепенно утолщаются вместе со стволом, а на крутых склонах тянутся дальше вниз.
-- У взрослых дубов, елей и сосен у основания ствола появляются невысокие корни-подпорки. Высокие тропические деревья формируют широкие досковидные корни. У болотных деревьев корни стелются по земле, у мангровых образуют открытые арки.
-- У деревьев подлеска и азалий больше не вырастают непропорционально крупные надземные корни. Замшелые валуны на границах чанков больше не замещают основание живого дерева.
+- У молодых деревьев корни тоньше. Крупные корни-подпорки формируются позже, по мере роста дерева. Под небольшими деревьями на склонах больше не образуются массивные ступени из корней.
+- На границах чанков замшелые валуны больше не заменяют основание живого дерева.
 - Обгоревшие стволы, которые остались стоять после пожара, сохраняют связь с корнями и защищены от повторного выгорания.
 - Отключение естественного роста деревьев теперь останавливает и самостоятельный рост саженцев. Костная мука продолжает действовать. На рельефе других модов удары молний учитывают настройку живых деревьев.
+- При численности **0%** деревья выбранной породы больше не появляются в оазисах и на островках атоллов. С отключёнными живыми деревьями мод оставляет деревенские дубы без изменений и не создаёт обгоревшие и поваленные деревья возле вулканов и кратеров.
+- Если живые деревья включены на рельефе другого мода, они реагируют на повреждения, огонь и доступную корням влагу. Там же разлагается валежник.
 
 ### Реки, озёра и ущелья
 
-- Длинные прямые участки равнинных рек получили плавные изгибы, в том числе при впадении в озёра. В дельтах русло разделяется на рукава, которые огибают песчаные отмели.
+- Длинные прямые участки равнинных рек получили плавные изгибы, в том числе при впадении в озёра. Рукава дельты огибают песчаные отмели и выходят к берегу в разных местах.
 - На плоских морских берегах реже появляются короткие канавы без притока. У стен ущелий появились изгибы и скальные выступы.
 - На дне глубоких разломов реки сохраняют русло ниже уровня моря. Уровень воды над обрывом больше не задаёт высоту реки внизу. Водоёмы под водопадами плавнее соединяются с руслом ниже по течению.
+- Устье расширяется на участке, где река уже достигла уровня моря. Выше по течению русло сохраняет берега. Исправили длинные боковые водопады, которые возникали при наложении реки на более низкий залив.
+- Последний изгиб русла учитывает форму берега и выводит реку к открытой воде. Короткие устья расширяются слабее. Вдоль берегов остаются отмели, между ними проходит более глубокое русло.
+- Рукава дельты спускаются к морю поперечными перекатами. Если рукав встречается с более низким руслом, вода опускается до слияния.
+- Если приток попадает во впадину перед озером, русло продолжается по низине до берега. Если озеро лежит ниже, русло постепенно опускается к нему.
+- В карстовых долинах реки огибают скальные башни и проходят через просветы между ними. На склонах стало меньше глубоких прямых срезов.
+- Когда замерзает верх водопада, поток под ним промерзает до нижней чаши. Раньше вода могла стечь и оставить подо льдом разрыв.
+- Приливные ванночки образуются на защищённых участках каменистого берега. На гравийных пляжах больше не появляются одиночные ямки с водой или морской травой.
+- В низинных болотах, тундре, парамо и на солончаках небольшие водоёмы занимают **5, 7 или 9** соседних блоков. Генератор проверяет дно и берега по всему контуру. Для болотных окон в трясине нужно место как минимум под **2 × 2** блока воды.
 
 ### Океаны, лёд и пещеры
 
@@ -134,15 +161,16 @@ Use **Java 25+**, **Fabric Loader 0.20.1+** and the Fabric API build for your Mi
 
 ### Настройки мира, деревни и совместимость
 
-- При пересоздании мира переносятся настройки генератора. Для новых миров выделенного сервера можно задать шаблон `config/freshgenerator_world_default.json`. На существующие миры шаблон не влияет.
+- При пересоздании мира переносятся настройки генератора. Для новых миров выделенный сервер теперь применяет шаблон `config/freshgenerator_world_default.json`. На существующие миры шаблон не влияет.
 - Если файл настроек мира или частиц не читается либо превышает **2 МиБ**, игра использует настройки по умолчанию.
+- Если повреждённый файл настроек мира занимает до **2 МиБ**, игра по возможности сохраняет рядом копию с суффиксом `.corrupt`.
 - Общие переключатели декораций и настройки отдельных биомов сохраняются раздельно. Предпросмотр мира показывает, когда рельефом управляет другой мод и какие функции FreshGenerator активны.
 - В новых мирах плотность деревень точнее следует настройке. Миры, сохранённые с формулой размещения из 1.0.0, продолжают её использовать. Исправили разрывы перил мостов на границах чанков.
 - Рост саженцев и применение костной муки больше не запускают расчёт дорог на основном потоке сервера. Генератор деревьев повторно использует временную память. При отключённой гидрологии игра пропускает расчёт стока.
 
 ### Существующие миры
 
-Изменения ветра, листопада и дождя работают в уже созданных чанках. Старый рельеф сохраняется. Новые формы рек, ущелий и айсбергов появятся в новых чанках. На стыке со старой местностью могут быть видны переходы.
+Изменения ветра, листопада и дождя работают в уже созданных чанках. Старый рельеф сохраняется. Изменения рек, берегов, водоёмов, ущелий и айсбергов появятся в новых чанках. На стыке со старой местностью могут быть видны переходы.
 
 ### Установка
 
@@ -150,5 +178,5 @@ Use **Java 25+**, **Fabric Loader 0.20.1+** and the Fabric API build for your Mi
 
 **SHA-256**
 
-- 26.4.1 · `8014ef67e39deb5994918a035b66a6b0dd6ae40a68cfc808cc1fdce817146acc`
-- 26.4 · `b147220c27adc6b6c717f3115b665cc2202a251c4baa6c9ef36c1e9a8fa8713b`
+- 26.4.1 · `d1d8847e77a4208b11613cce8bfef4c140a7ac47ea1ec909d94b5bf1af5ca507`
+- 26.4 · `fd1cf9e3992e28388e1ae312e9451480380117afdf71f9b45e8a45d99b9a0022`

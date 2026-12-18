@@ -16,6 +16,7 @@ public final class HydroReach {
 
     public final long from, to;
     public final boolean wet;
+    private final boolean coastal;
     /** This reach is the main donor of its downstream node (the river continues through it). */
     final boolean mainstem;
     public final int end;
@@ -38,6 +39,7 @@ public final class HydroReach {
     private volatile Pockets pockets;
 
     private HydroReach() {
+        coastal = false;
         from = to = HydroModel.NONE; wet = false; mainstem = false; end = TERMINAL; px = pz = s = bankCeil = center = bend = new double[0];
         length = w0 = w1 = fp = influence = minX = minZ = maxX = maxZ = bankCeilMin = 0; d0 = d1 = 0; valley = null;
         fpA = fpB = bankA = bankB = s1A = s1B = s2A = s2B = 0;
@@ -45,7 +47,9 @@ public final class HydroReach {
     }
 
     private HydroReach(long from, long to, boolean wet, boolean mainstem, int end, double[] px, double[] pz, double w0, double w1, int d0, int d1,
-                       HydroClimate.Valley valley, HydroClimate.Valley valleyB, BaseTerrain terrain, long seed, boolean spring, int big) {
+                       HydroClimate.Valley valley, HydroClimate.Valley valleyB, BaseTerrain terrain, long seed, boolean spring, int big,
+                       boolean coastal) {
+        this.coastal = coastal;
         this.from = from; this.to = to; this.wet = wet; this.mainstem = mainstem; this.end = end; this.px = px; this.pz = pz;
         this.w0 = w0; this.w1 = w1; this.d0 = d0; this.d1 = d1; this.valley = valley;
         fpA = valley.floodplain(w0); fpB = valleyB.floodplain(w1); bankA = valley.bank; bankB = valleyB.bank;
@@ -170,6 +174,7 @@ public final class HydroReach {
         meander(px, pz, mw0, mw1, flatness(slope0), nextNode ? flatness(slope1) : 0, m.seed,
                 torrentWeight(slope0, m.h(key)), nextNode ? torrentWeight(slope1, m.h(to)) : 0);
         if (wet) {
+            if (end == INTO_SEA) landfall(m, px, pz);
             long bendHash = HydroModel.hash(m.seed ^ 0x42315caL, HydroModel.ni(key), HydroModel.nj(key));
             if (end == INTO_CHANNEL && Math.max(w0, w1) < 7) {
                 double relief = Math.max(HydroClimate.smooth(.075, .16, Math.max(slope0, slope1)),
@@ -196,7 +201,85 @@ public final class HydroReach {
             if (big > 0 || m.gorgeDepth(to) >= GORGE_MIN) valleyB = HydroClimate.Valley.GORGE;
         }
         return new HydroReach(key, to, wet, mainstem, end, px, pz, w0, w1, d0, d1, valley, valleyB, m.terrain, m.seed,
-                wet && m.springHead(key), big);
+                wet && m.springHead(key), big, wet && big == 0 && m.h(key) < 80 && coastal(m, key));
+    }
+
+    private static boolean coastal(HydroModel m, long node) {
+        for (int i = 0; i < 4; i++) {
+            node = m.down(node);
+            if (node == HydroModel.NONE || node == HydroModel.BASIN_FLAG) return false;
+            if (node == HydroModel.OCEAN_ID || m.ocean(node)) return true;
+        }
+        return false;
+    }
+
+    /** A drainage node is the average of five ground samples. The actual river endpoint,
+     * after meandering, may still be on a sand bar. Steer the lower course into a submerged
+     * patch before the cross sections, banks, water profile or delta are computed. */
+    static void landfall(HydroModel m, double[] x, double[] z) {
+        int n = x.length - 1;
+        int ex = (int) Math.round(x[n]), ez = (int) Math.round(z[n]);
+        if (m.terrain.at(ex, ez) <= HydroModel.SEA_WATER - .5 && openWater(m, ex, ez)) return;
+        double dx = x[n] - x[0], dz = z[n] - z[0], len = Math.max(1, Math.hypot(dx, dz));
+        double best = Double.POSITIVE_INFINITY, ox = 0, oz = 0;
+        for (int r = 2; r <= 28 && r <= best + 1; r += 2) {
+            for (int a = 0; a < 24; a++) {
+                double angle = a * (Math.PI / 12);
+                int bx = ex + (int) Math.round(r * Math.cos(angle)), bz = ez + (int) Math.round(r * Math.sin(angle));
+                double vx = bx - x[n], vz = bz - z[n];
+                double forward = (vx * dx + vz * dz) / len;
+                if (forward < -.45 * len || m.terrain.at(bx, bz) > HydroModel.SEA_WATER - 1
+                        || m.inputs.seaFree(bx, bz) || m.inputs.sink(bx, bz)) continue;
+                // A margin around the target rejects isolated spots at the edge of a bank.
+                double rim = Math.max(Math.max(m.terrain.at(bx + 2, bz), m.terrain.at(bx - 2, bz)),
+                        Math.max(m.terrain.at(bx, bz + 2), m.terrain.at(bx, bz - 2)));
+                if (rim > HydroModel.SEA_WATER) continue;
+                double ridge = 0;
+                for (int j = 1; j < r; j += 2) {
+                    double t = (double) j / r;
+                    double h = m.terrain.at(x[n] + vx * t, z[n] + vz * t);
+                    ridge = Math.max(ridge, h - HydroModel.SEA_LEVEL);
+                }
+                double score = r + .62 * (r - forward) + 2 * ridge;
+                if (score < best && openWater(m, bx, bz)) { best = score; ox = vx; oz = vz; }
+            }
+        }
+        if (!Double.isFinite(best)) return;
+        int start = Math.max(0, n - (int) Math.ceil((12 + Math.hypot(ox, oz)) / SAMPLE));
+        for (int i = start + 1; i <= n; i++) {
+            double k = HydroClimate.smooth(start, n, i);
+            x[i] += ox * k;
+            z[i] += oz * k;
+        }
+    }
+
+    /** A low spot can be a closed pocket between two beach ridges. Follow the actual
+     * submerged terrain to deep water or out of the local shore band. Four-neighbour
+     * connectivity is deliberate: fluid cannot cross a block corner. Uses no HydroField
+     * queries because the reach is still under construction. */
+    static boolean openWater(HydroModel m, int x, int z) {
+        final int radius = 16, side = 2 * radius + 1;
+        double centre = m.terrain.at(x, z);
+        if (centre > HydroModel.SEA_WATER || m.inputs.seaFree(x, z)) return false;
+        if (centre < HydroModel.SEA_WATER - 5) return true;
+        boolean[] seen = new boolean[side * side];
+        int[] queue = new int[seen.length];
+        queue[0] = radius * side + radius;
+        seen[queue[0]] = true;
+        int tail = 1;
+        for (int head = 0; head < tail; head++) {
+            for (int d = 0; d < 4; d++) {
+                int j = queue[head] + (d == 0 ? 1 : d == 1 ? -1 : d == 2 ? side : -side);
+                if (seen[j]) continue;
+                seen[j] = true;
+                int dx = j % side - radius, dz = j / side - radius;
+                double h = m.terrain.at(x + dx, z + dz);
+                if (h > HydroModel.SEA_WATER || m.inputs.seaFree(x + dx, z + dz)) continue;
+                if (Math.abs(dx) == radius || Math.abs(dz) == radius || h < HydroModel.SEA_WATER - 5) return true;
+                queue[tail++] = j;
+            }
+        }
+        return false;
     }
     /** Depth below the natural node level from which a reach runs in the gorge of a big waterfall (blocks). */
     static final double GORGE_MIN = 3;
@@ -242,6 +325,58 @@ public final class HydroReach {
                 px[i] += wx * s; pz[i] += wz * s;
             }
         }
+        // Between several towers a local push can move the bend back into the
+        // previous obstacle. Compare complete passes before cutting through rock.
+        routeBetweenTowers(m.inputs, px, pz, half);
+    }
+
+    static void routeBetweenTowers(HydroInputs inputs, double[] x, double[] z, double clearance) {
+        int n = x.length - 1;
+        double dx = x[n] - x[0], dz = z[n] - z[0], span = Math.hypot(dx, dz);
+        if (span < 4) return;
+        double half = Math.max(1, (clearance - 3) * .85);
+        double best = obstruction(inputs, x, z, half);
+        if (best <= 1) return;
+        double nx = -dz / span, nz = dx / span;
+        double[] ax = x.clone(), az = z.clone();
+        // A single-valued offset along the chord cannot fold the stream back
+        // on itself. Try both sides, including passes nearer either endpoint.
+        for (int step = 0; step <= Math.min(AVOID_MAX, span * .55); step++) {
+            for (int sign = -1; sign <= 1; sign += 2) {
+                for (int skew = -1; skew <= 1; skew++) {
+                    if (step == 0 && (sign > 0 || skew != 0)) continue;
+                    for (int i = 1; i < n; i++) {
+                        double t = (double) i / n, bell = 4 * t * (1 - t);
+                        double offset = sign * step * bell * (1 + skew * (t - .5));
+                        ax[i] = x[0] + dx * t + nx * offset;
+                        az[i] = z[0] + dz * t + nz * offset;
+                    }
+                    double score = obstruction(inputs, ax, az, half) + .015 * step * step;
+                    if (score >= best) continue;
+                    best = score;
+                    System.arraycopy(ax, 1, x, 1, n - 1);
+                    System.arraycopy(az, 1, z, 1, n - 1);
+                }
+            }
+            if (best <= .015 * (step + 1) * (step + 1)) break;
+        }
+    }
+
+    /** Sample the bed as well as both banks. A route that only clears the
+     * centre line can still undercut a whole face when the plunge pool widens. */
+    private static double obstruction(HydroInputs inputs, double[] x, double[] z, double half) {
+        double sum = 0, peak = 0;
+        for (int i = 1; i < x.length - 1; i++) {
+            double dx = x[i+1] - x[i-1], dz = z[i+1] - z[i-1], len = Math.max(1e-6, Math.hypot(dx, dz));
+            for (int k = -2; k <= 2; k++) {
+                double f = k * half / len;
+                double h = inputs.formRise((int) Math.floor(x[i] - f * dz), (int) Math.floor(z[i] + f * dx));
+                if (Math.abs(k) == 2) h *= .15;
+                peak = Math.max(peak, h);
+                sum += h * h;
+            }
+        }
+        return peak * peak + sum / x.length;
     }
     /** The smallest sideways offset (blocks, 1..AVOID_MAX) toward side sg at which the channel keeps off every form;
      * 0 when none within AVOID_MAX does (the channel stays: a bend that large would leave the valley). */
@@ -419,7 +554,15 @@ public final class HydroReach {
         double t = Math.min(1, Math.max(0, arc / length)), base = w0 + (w1 - w0) * t;
         double amp = variation(base) * HydroClimate.clamp((14 - base) / 8, 0.3, 1) * Math.sin(Math.PI * t);
         double bank = noise1(arc / 18.0);
-        if (wet && base < 7 && end == INTO_CHANNEL &&
+        if (coastal && base < 8) {
+            // Alternating constrictions and short scour pockets at the foot of the valley.
+            // The envelope stays inside maxWidth and is zero at both reach joins.
+            double pocket = noise1(arc / 5.4 + 29);
+            double weight = 1 - HydroClimate.smooth(5, 8, base);
+            bank += weight * (Math.clamp(.43 + .60 * bank + 1.12 * pocket, -.45, 1.) - bank);
+            amp += weight * (variation(base) * Math.sin(Math.PI * t) - amp);
+        }
+        if (!coastal && wet && base < 7 && end == INTO_CHANNEL &&
                 (valley == HydroClimate.Valley.V || valley == HydroClimate.Valley.U || valley == HydroClimate.Valley.GORGE)) {
             // Alternate constrictions and short scour pockets. Keep the old width bound
             // used by the spatial index and taper to the exact node width at both ends.
@@ -1452,6 +1595,14 @@ public final class HydroReach {
             out[4] = p.holdAt(at);
             double ref = p.floorAt(at);
             double bed = p.bedAt(at);
+            if (coastal && w <= HydroModel.SEA_WATER + 8 && !p.fall() && half > 1.5) {
+                // The inside bend builds a shelf, the outside scours deeper. A shallow riffle
+                // remains between pools. Never raise the bed or move the hydraulic steps.
+                double run = Math.sin(Math.PI * Math.min(1, arc / length));
+                double pocket = HydroClimate.smooth(-.8, .7, noise1(arc / 5.4 + 29));
+                double cut = run * (.42 + 1.10 * pocket) * HydroClimate.smooth(1.5, 2.25, half);
+                bed -= Math.min(cut, Math.max(0, bed - w + 3.5)) * (1 - .75 * innerBend(x, z, arc));
+            }
             // A closed terminal end has no channel left (half = 0): its column is valley floor, never 0/0.
             if (half > MIN_HALF && d <= half) {
                 double u = d / half;

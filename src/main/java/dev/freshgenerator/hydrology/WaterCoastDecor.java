@@ -28,7 +28,7 @@ import java.util.List;
  * <li><b>C1</b>: ephemeral dry washes (wadis) along {@code HydroField.DRY} in arid lands;</li>
  * <li><b>C2</b>: narrow capillary mud/halophyte transition ring around salt-flat playas;</li>
  * <li><b>D1</b>: upper-beach foredune marram grass (dry grass anchoring sandy crests);</li>
- * <li><b>D3</b>: watertight rock tidepools on stony shores at Y63 with moss, seagrass and rare warm sea pickles.</li>
+ * <li><b>D3</b>: watertight rock tidepools on stony shores at Y63–64 with moss, seagrass and rare warm sea pickles.</li>
  * </ul>
  * Every placement obeys a triple rarity gate (niche x large patch x local fill), writes only own columns,
  * keeps clear of villages and roads, and checks survival/stability invariants. */
@@ -439,12 +439,12 @@ final class WaterCoastDecor {
     private static boolean coastalBeachAndTidepool(DecorClearance ctx, int x, int z, int dx, int dz) {
         // Fast patch/unit pre-filter BEFORE any surfaceGround or biome lookup.
         String bid = ctx.ownBiomeId(x, 65, z);
-        if (bid.equals("minecraft:stony_shore")) {
-            if (dx < 1 || dx > 14 || dz < 1 || dz > 14) return false;
-            if (ctx.unit(0x71DE_9001L, x, z) >= 0.065 || ctx.patch(x, z, 120, 7700, -3300) < 0.12) return false;
+        if (bid.equals(SmallPool.SHORE)) {
+            if (!SmallPool.interior(true, dx, dz)) return false;
+            // Exposed, flat rock shelves are much rarer than single gravel blocks.
+            if (ctx.unit(0x71DE_9001L, x, z) >= 0.065 || ctx.patch(x, z, 120, 7700, -3300) < -0.20) return false;
             int g = ctx.surfaceGround(x, z);
-            if ((g == 63 || g == 64) && !ctx.freezes(x, g + 1, z)) return rockTidepool(ctx, x, z, g);
-            return false;
+            return (g == 63 || g == 64) && rockTidepool(ctx, x, z, g);
         }
         if (bid.equals("minecraft:beach")) {
             double u = ctx.unit(0xD04E_62A5L, x, z);
@@ -462,37 +462,29 @@ final class WaterCoastDecor {
     }
 
     private static boolean rockTidepool(DecorClearance ctx, int x, int z, int y) {
-        if (ctx.patch(x, z, 120, 7700, -3300) < 0.12) return false;
-        if (ctx.unit(0x71DE_9001L, x, z) >= 0.065) return false;
-        BlockState top = ctx.get(x, y, z);
-        if (!(top.is(Blocks.STONE) || top.is(Blocks.ANDESITE) || top.is(Blocks.GRANITE) || top.is(Blocks.DIORITE) || top.is(Blocks.GRAVEL))) return false;
-        if (!ctx.get(x, y + 1, z).isAir()) return false;
-        BlockState floor = ctx.get(x, y - 1, z);
-        if (floor.isAir() || !floor.getFluidState().isEmpty() || !floor.isSolid()) return false;
-        // Strict watertight enclosure: all 4 horizontal neighbours at y must be solid rock (zero possible leak).
-        for (Direction d : Direction.Plane.HORIZONTAL) {
-            BlockState nb = ctx.get(x + d.getStepX(), y, z + d.getStepZ());
-            if (nb.isAir() || !nb.getFluidState().isEmpty() || !nb.isSolid() || DecorClearance.isArtificial(nb)) return false;
-        }
-        if (!ctx.clear(x, z, 4, 3)) return false;
+        if (!SmallPool.place(ctx, SmallPool.SHORE, x, y, z)) return false;
+        // At most one submerged plant per pool, with all other cells open water.
         double v = ctx.unit(0x71DE_11FEL, x, z);
+        BlockState plant = null;
         if (v < 0.40) {
-            ctx.set(x, y, z, Blocks.SEAGRASS.defaultBlockState());
+            plant = Blocks.SEAGRASS.defaultBlockState();
         } else if (v < 0.55 && ctx.zoneTemperature(x, z) > 0.20) {
             int pickles = 1 + (int) (ctx.unit(0x71DE_91C5L, x, z) * 2);
-            ctx.set(x, y, z, Blocks.SEA_PICKLE.defaultBlockState()
+            plant = Blocks.SEA_PICKLE.defaultBlockState()
                     .setValue(SeaPickleBlock.PICKLES, pickles)
-                    .setValue(SeaPickleBlock.WATERLOGGED, true));
-        } else {
-            ctx.set(x, y, z, Blocks.WATER.defaultBlockState());
+                    .setValue(SeaPickleBlock.WATERLOGGED, true);
         }
-        // Subtle wet mossy lip on 1-2 rim stones.
+        if (plant != null && plant.canSurvive(ctx.level, ctx.at.set(x, y, z))) ctx.set(x, y, z, plant);
+        // A single exposed rim stone, leaving existing plants and slope supports intact.
         for (Direction d : Direction.Plane.HORIZONTAL) {
             int nx = x + d.getStepX(), nz = z + d.getStepZ();
             BlockState nb = ctx.get(nx, y, nz);
-            if ((nb.is(Blocks.STONE) || nb.is(Blocks.ANDESITE)) && ctx.unit(0x71DE_A055L, nx, nz) < 0.42) {
-                ctx.clearSoftAbove(nx, y, nz);
+            if ((nb.is(Blocks.STONE) || nb.is(Blocks.ANDESITE)) && ctx.unit(0x71DE_A055L, nx, nz) < 0.42
+                    && SmallPool.interior(true, nx - ctx.x0, nz - ctx.z0) && ctx.get(nx, y + 1, nz).isAir()
+                    && SmallPool.SHORE.equals(DecorClearance.biomeId(ctx.biome(nx, y + 1, nz)))
+                    && ctx.clear(nx, nz, 4, 3) && !ctx.nearArtificial(nx, y, nz)) {
                 ctx.set(nx, y, nz, Blocks.MOSSY_COBBLESTONE.defaultBlockState());
+                break;
             }
         }
         return true;
