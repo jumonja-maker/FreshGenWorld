@@ -137,7 +137,7 @@ public final class WorldSmoke implements ModInitializer {
         var structReg = server.registryAccess().lookupOrThrow(Registries.STRUCTURE);
         BlockPos origin = level.getRespawnData().pos();
         JsonObject out = new JsonObject();
-        out.addProperty("minecraft", "26.4");
+        out.addProperty("minecraft", net.minecraft.SharedConstants.getCurrentVersion().id());
         out.addProperty("settings", actual);
         out.addProperty("seed", level.getSeed());
         out.addProperty("spawn", origin.toShortString());

@@ -29,7 +29,7 @@ public final class GeneratePack {
             Files.writeString(path, ResourceJson.encode(asset.getValue()), StandardCharsets.UTF_8);
         }
         JsonObject manifest = new JsonObject();
-        manifest.addProperty("minecraft", "26.4");
+        manifest.addProperty("minecraft", WorldgenCompiler.MINECRAFT_VERSION);
         manifest.addProperty("format", 2);
         manifest.addProperty("generated_entries", files.size());
         manifest.add("selectable_world_presets", gson.toJsonTree(List.of("minecraft:normal")));

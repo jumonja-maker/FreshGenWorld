@@ -1,7 +1,7 @@
 name: Build and test FreshGenerator
 # One gate for the repository: compile the mod, generate the worldgen pack and run
 # every Java test (cave, climate, relief, forest, terrain, village contracts).
-# The dedicated 26.4 smoke test runs when the repository owner enables it.
+# The dedicated 26.4.1 smoke test runs when the repository owner enables it.
 on:
   push:
     branches: [main]
@@ -45,7 +45,7 @@ jobs:
         run: bash research/checks/run_forest_supplemental.sh
       - name: Check cave access model
         run: bash research/checks/run_cave_supplemental.sh
-      - name: Smoke test the 26.4 dedicated server
+      - name: Smoke test the 26.4.1 dedicated server
         if: vars.FG_SERVER_EULA_ACCEPTED == 'true'
         run: bash scripts/world_smoke.sh
       - name: Upload the mod JAR (sources and dev outputs excluded)

@@ -1,12 +1,15 @@
-# FreshGenerator 1.0.5 · Minecraft Java 26.4
+# FreshGenerator 1.0.5 · Minecraft Java 26.4.1
 
 [English](#english) · [Русский](#русский)
 
-[FreshGenerator-Fabric-26.4-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4/FreshGenerator-Fabric-26.4-1.0.5.jar)
+| Minecraft Java | Fabric API | Download / Скачать |
+| --- | --- | --- |
+| 26.4.1 | 0.170.0+ | [FreshGenerator-Fabric-26.4.1-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4.1/FreshGenerator-Fabric-26.4.1-1.0.5.jar) |
+| 26.4 | 0.169.0+ | [FreshGenerator-Fabric-26.4-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4/FreshGenerator-Fabric-26.4-1.0.5.jar) |
 
 ## English
 
-This build replaces the original **1.0.5** for **Minecraft Java 26.4**. The mod version stays the same.
+Added support for **Minecraft Java 26.4.1** with **Fabric API 0.170.0+**.
 
 ### Physical rain
 
@@ -20,11 +23,11 @@ The rain fix is client-side. It requires no changes to existing chunks.
 <details>
 <summary>Installation and SHA-256</summary>
 
-Minecraft Java **26.4** · Java **25+** · Fabric Loader **0.20.1+** · Fabric API **0.169.0+** for 26.4.
+Minecraft Java **26.4.1** · Java **25+** · Fabric Loader **0.20.1+** · Fabric API **0.170.0+** for 26.4.1.
 
-Back up your world. Stop the game and server. Replace the previous FreshGenerator JAR in `mods` on both sides with [FreshGenerator-Fabric-26.4-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4/FreshGenerator-Fabric-26.4-1.0.5.jar). Keep only the file for your Minecraft version.
+Back up your world. Stop the game and server. Replace the previous FreshGenerator JAR in `mods` on both sides with [FreshGenerator-Fabric-26.4.1-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4.1/FreshGenerator-Fabric-26.4.1-1.0.5.jar). Keep only the file for your Minecraft version.
 
-**SHA-256** `b147220c27adc6b6c717f3115b665cc2202a251c4baa6c9ef36c1e9a8fa8713b`
+**SHA-256** `8014ef67e39deb5994918a035b66a6b0dd6ae40a68cfc808cc1fdce817146acc`
 
 </details>
 
@@ -68,7 +71,7 @@ Back up your world. Stop the game and server. Replace the previous FreshGenerato
 
 ## Русский
 
-Эта сборка заменяет первую **1.0.5** для **Minecraft Java 26.4**. Номер версии мода сохранился.
+Добавлена поддержка **Minecraft Java 26.4.1** с **Fabric API 0.170.0+**.
 
 ### Физический дождь
 
@@ -82,11 +85,11 @@ Back up your world. Stop the game and server. Replace the previous FreshGenerato
 <details>
 <summary>Установка и SHA-256</summary>
 
-Minecraft Java **26.4** · Java **25+** · Fabric Loader **0.20.1+** · Fabric API **0.169.0+** для 26.4.
+Minecraft Java **26.4.1** · Java **25+** · Fabric Loader **0.20.1+** · Fabric API **0.170.0+** для 26.4.1.
 
-Сделайте резервную копию мира, закройте игру и остановите сервер. Замените старый JAR FreshGenerator в папке `mods` на клиенте и сервере файлом [FreshGenerator-Fabric-26.4-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4/FreshGenerator-Fabric-26.4-1.0.5.jar). Оставьте только одну сборку для своей версии Minecraft.
+Сделайте резервную копию мира, закройте игру и остановите сервер. Замените старый JAR FreshGenerator в папке `mods` на клиенте и сервере файлом [FreshGenerator-Fabric-26.4.1-1.0.5.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.5-mc26.4.1/FreshGenerator-Fabric-26.4.1-1.0.5.jar). Оставьте только одну сборку для своей версии Minecraft.
 
-**SHA-256** `b147220c27adc6b6c717f3115b665cc2202a251c4baa6c9ef36c1e9a8fa8713b`
+**SHA-256** `8014ef67e39deb5994918a035b66a6b0dd6ae40a68cfc808cc1fdce817146acc`
 
 </details>
 

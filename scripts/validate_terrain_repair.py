@@ -1,4 +1,4 @@
-"""Check the current Minecraft 26.4 package against the published 0.9.0 release JAR.
+"""Check the current Minecraft 26.4.1 package against the published 0.9.0 release JAR.
 
 Package and emitted-graph contract only; native measurements are separate
 (FreshGenerator-Workspace/caves-0.9.0-2026-11-18, labels v091-*).
@@ -13,7 +13,8 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = '1.0.5'
-CANDIDATE = ROOT / f'build/libs/FreshGenerator-Fabric-26.4-{VERSION}.jar'
+MINECRAFT_VERSION = '26.4.1'
+CANDIDATE = ROOT / f'build/libs/FreshGenerator-Fabric-{MINECRAFT_VERSION}-{VERSION}.jar'
 BASELINE = ROOT.parent / 'FreshGenerator-Workspace/release-0.9.1/baseline-0.9.0-alpha.1.jar'
 DIST_BASELINE = ROOT / 'dist/FreshGenerator-Fabric-26.3-0.9.0-alpha.1.jar'
 BASELINE_MANIFEST = ROOT / 'scripts/fixtures/baseline-0.9.0-manifest.json'
@@ -570,12 +571,11 @@ def validate(candidate=CANDIDATE, baseline=None):
             require(all(P + 'landscape/climate/warp_field_' + a in text for a in 'xz') and P + 'landscape/climate/warp_x' in text, f'{name} warp layers')
         meta = decode('fabric.mod.json'); old_meta['version'] = VERSION
         # 0.9.1 release: only the player-facing description changes besides the version.
-        require(meta.get('description', '').startswith('Natural world generation for Minecraft 26.4: great snow massifs'), 'Release description')
+        require(meta.get('description', '').startswith(f'Natural world generation for Minecraft {MINECRAFT_VERSION}: great snow massifs'), 'Release description')
         old_meta['description'] = meta.get('description')
         # The snow line (user request 05.12): a client entry point receives the server's snow line for the weather.
         old_meta['entrypoints'] = dict(old_meta['entrypoints'], client=['dev.freshgenerator.client.FreshGeneratorClient'])
-        # MC 26.4 requires Fabric API 0.169+.
-        old_meta['depends'] = dict(old_meta['depends'], **{'minecraft': '26.4', 'fabric-api': '>=0.169.0'})
+        old_meta['depends'] = dict(old_meta['depends'], **{'minecraft': MINECRAFT_VERSION, 'fabric-api': '>=0.170.0'})
         require(meta == old_meta, 'Unexpected mod metadata changes')
         require(MANIFEST not in new, 'Build-only manifest inside game JAR')
         manifest = json.loads((ROOT / 'build/generated/worldgen' / MANIFEST).read_text(encoding='utf8'))

@@ -7,6 +7,7 @@ import java.util.*;
 
 /** Compiles a per-world immutable graph; never replaces the normal Overworld or placement registries. */
 public final class WorldgenCompiler {
+    static final String MINECRAFT_VERSION = "26.4.1";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     private static final List<String> LOCAL_REGISTRIES = List.of("density_function", "material_rule", "material_condition");
     private final VanillaAssets vanilla;
@@ -39,7 +40,8 @@ public final class WorldgenCompiler {
     }
     private void verifyNativeContract() throws IOException {
         JsonObject version = vanilla.read("version.json").getAsJsonObject();
-        if (!"26.4".equals(version.get("id").getAsString())) throw new IllegalStateException("This adapter is for 26.4 only");
+        if (!MINECRAFT_VERSION.equals(version.get("id").getAsString()))
+            throw new IllegalStateException("Expected Minecraft " + MINECRAFT_VERSION + ", got " + version.get("id"));
         JsonObject depth = vanilla.read("data/minecraft/worldgen/density_function/overworld/depth.json").getAsJsonObject();
         JsonObject gradient = depth.getAsJsonObject("left");
         if (!"minecraft:gradient".equals(gradient.get("type").getAsString())

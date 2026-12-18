@@ -143,7 +143,7 @@ final class IceWorldCheck {
         if (stacked == 0) throw new AssertionError("No column shows upper ice over deep ice at -40..-64 over magma at -95");
         for (var counts : java.util.List.of(upper, lower)) {
             if (!counts.containsKey("icicle") && !counts.containsKey("brittle_ice") && !counts.containsKey("ice_crystal"))
-                throw new AssertionError("No 26.4 ice block within this tier: " + counts);
+                throw new AssertionError("No vanilla ice block within this tier: " + counts);
         }
         JsonObject result = new JsonObject();
         result.add("upper_blocks", new Gson().toJsonTree(upper));
