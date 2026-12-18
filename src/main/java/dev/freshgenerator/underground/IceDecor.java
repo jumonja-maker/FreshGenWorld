@@ -34,15 +34,34 @@ final class IceDecor {
     private final ChunkAccess[] neighbours = new ChunkAccess[9];
     private final byte[][] hotSections;
     private final boolean[] mayAir;
+    private final dev.freshgenerator.core.tree.FreshWorldConfig filterCfg;
 
     IceDecor(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, List<BoundingBox> boxes,
              List<IceLavaCraters.Crater> craters, long seed, int[] sections) {
+        this(level, chunk, x0, z0, boxes, craters, seed, sections, null);
+    }
+
+    IceDecor(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, List<BoundingBox> boxes,
+             List<IceLavaCraters.Crater> craters, long seed, int[] sections,
+             dev.freshgenerator.core.tree.FreshWorldConfig filterCfg) {
         this.level = level; this.chunk = chunk; this.x0 = x0; this.z0 = z0; this.minY = chunk.getMinY();
         this.sections = sections; this.boxes = boxes; this.craters = craters; this.seed = seed;
+        this.filterCfg = (filterCfg != null && !filterCfg.disabledDecorByBiome().isEmpty()) ? filterCfg : null;
         neighbours[4] = chunk;
         hotSections = new byte[9][chunk.getSectionsCount()];
         mayAir = new boolean[chunk.getSectionsCount()];
         Arrays.fill(split, Integer.MIN_VALUE);
+    }
+
+    /** True when per-biome CAVE_DECOR filtering allows decorating the exact block biome at (x, y, z). */
+    boolean decorAllowed(int x, int y, int z) {
+        if (filterCfg == null) return true;
+        if (y < minY || y >= minY + chunk.getHeight()) return false;
+        var holder = inside(x, z)
+                ? chunk.getSection(chunk.getSectionIndex(y)).getBiome(x & 15, y & 15, z & 15)
+                : level.getBiome(p.set(x, y, z));
+        String bid = holder.unwrapKey().map(k -> k.identifier().toString()).orElse("");
+        return filterCfg.isDecorEnabled(bid, dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.CAVE_DECOR);
     }
 
     /** First height above deep ice in this block column. A thin edge can sit between all sixteen quart samples. */
@@ -139,7 +158,7 @@ final class IceDecor {
     }
 
     private boolean safe(int x, int y, int z) {
-        return inside(x, z) && CaveDecor.isIce(kind(x, y, z)) && !thermal(x, y, z)
+        return inside(x, z) && CaveDecor.isIce(kind(x, y, z)) && decorAllowed(x, y, z) && !thermal(x, y, z)
                 && !artificialNear(level, x, y, z, p);
     }
     boolean clearAir(int x, int bottom, int top, int z) {
@@ -235,7 +254,7 @@ final class IceDecor {
                 if (!CaveDecor.isIce(kind(x, y, z))) continue;
                 var section = chunk.getSection(sectionIndex);
                 var s = section.getBlockState(dx, y & 15, dz);
-                if (s.is(Blocks.GLOW_LICHEN) && inHall(deepHalls, x, y, z) && !artificialNear(level, x, y, z, p)
+                if (s.is(Blocks.GLOW_LICHEN) && decorAllowed(x, y, z) && inHall(deepHalls, x, y, z) && !artificialNear(level, x, y, z, p)
                         && !CaveWater.nearPiece(boxes, x, y, y, z)) {
                     set(x, y, z, Blocks.CAVE_AIR.defaultBlockState());
                     continue;

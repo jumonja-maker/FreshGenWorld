@@ -123,6 +123,9 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
         return surfaceRoot() || stripped ? current : TreeBlocks.branch(family,true).withPropertiesOf(current);
     }
     public static boolean canConnect(BlockState source, Direction direction, BlockState neighbor) {
+        return canConnect(null, null, source, direction, neighbor);
+    }
+    public static boolean canConnect(BlockGetter level, BlockPos pos, BlockState source, Direction direction, BlockState neighbor) {
         if (!(source.getBlock() instanceof DynamicBranchBlock ours)) return false;
         if (neighbor.getBlock() instanceof DynamicBranchBlock theirs) {
             // Keep a reciprocal lightning scar through stripping, without grafting touching trees.
@@ -131,7 +134,10 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
             return (ours.family == theirs.family || charred) && neighbor.getValue(connection(direction.getOpposite()));
         }
         if (neighbor.getBlock() instanceof DynamicRootySoilBlock)
-            return direction==Direction.DOWN && ours.family==WoodFamily.of(DynamicRootySoilBlock.species(neighbor));
+            return direction==Direction.DOWN
+                    && (level != null && pos != null
+                        ? CharredWood.matchesRoot(level, pos, ours.family, neighbor)
+                        : ours.family==WoodFamily.of(DynamicRootySoilBlock.species(neighbor)));
         return neighbor.is(Blocks.CREAKING_HEART)
                 && direction.getAxis()==neighbor.getValue(net.minecraft.world.level.block.CreakingHeartBlock.AXIS)
                 && supportsHeart(source,direction);
@@ -164,7 +170,7 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
                 && !(neighbor.getBlock() instanceof DynamicBranchBlock)
                 && !(neighbor.getBlock() instanceof DynamicRootySoilBlock)
                 && neighbor.isFaceSturdy(level,neighborPos,side.getOpposite());
-        boolean link=grounded || ceiling || wall || old && canConnect(state,side,neighbor);
+        boolean link=grounded || ceiling || wall || old && canConnect(level,pos,state,side,neighbor);
         // Ceiling-hanging underground cave roots: if upper support disappears and there is no horizontal anchor
         // and the block does not rest directly on solid ground (a grounded snag foot stays standing),
         // drop cleanly (cascading down the hanging shaft) instead of leaving floating chandeliers in cave air.

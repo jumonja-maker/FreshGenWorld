@@ -122,7 +122,7 @@ public record HydroDecor() implements Feature {
             int x = x0 + dx, z = z0 + dz;
             HydroField.Column c = cols[idx];
             field.column(x, z, c);
-            HydroClimate.Setting s = field.model().setting(HydroModel.nodeAt(x, z));
+            HydroClimate.Setting s = field.settingAt(x, z);
             settingsArr[idx] = s;
             if (!allowHydroChunk) continue;
             if (c.wetDistance <= 1 && c.base >= 65

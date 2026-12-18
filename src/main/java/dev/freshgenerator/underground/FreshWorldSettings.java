@@ -23,10 +23,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Locale;
 
 /**
@@ -42,6 +45,7 @@ public final class FreshWorldSettings {
     private static final Logger LOG = LoggerFactory.getLogger("FreshGenerator");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     public static final String SERVER_DEFAULT_TEMPLATE = "freshgenerator_world_default.json";
+    public static final long MAX_CONFIG_BYTES = 2L * 1024L * 1024L;
 
     /** Implemented by {@code RandomStateFrostMixin} for lock-free O(1) per-world config lookup. */
     public interface StateHolder {
@@ -155,47 +159,172 @@ public final class FreshWorldSettings {
         return worldRoot.resolve(FreshWorldConfig.FILE_NAME);
     }
 
-    /** Loads a world's config from {@code <worldRoot>/freshgenerator_world.json}, or fallback/INTENDED. */
+    /**
+     * Resolves the world root directory from the path passed into
+     * {@code CreateWorldScreen.createTempDataPackDirFromExistingWorld} (normally {@code <worldRoot>/datapacks}).
+     * Null-safe for filesystem roots and distinguishes a world literally named {@code "datapacks"}.
+     */
+    public static Path resolveWorldRootFromRecreatePath(Path inputPath) {
+        if (inputPath == null) return null;
+        Path fileName = inputPath.getFileName();
+        if (fileName != null && "datapacks".equals(fileName.toString())) {
+            Path parent = inputPath.getParent();
+            if (parent != null && hasWorldMarkers(parent)) {
+                return parent;
+            }
+            if (hasWorldMarkers(inputPath)) {
+                return inputPath;
+            }
+            return parent != null ? parent : inputPath;
+        }
+        return inputPath;
+    }
+
+    private static boolean hasWorldMarkers(Path dir) {
+        return Files.isRegularFile(worldConfigFile(dir))
+                || Files.isRegularFile(dir.resolve("level.dat"))
+                || Files.isRegularFile(dir.resolve("level.dat_old"));
+    }
+
+    /** Outcome of attempting to materialize {@code config/freshgenerator_world_default.json} into a new world. */
+    public enum AdoptResult {
+        ADOPTED,
+        ALREADY_EXISTS,
+        NO_TEMPLATE,
+        INVALID_TEMPLATE,
+        FAILED
+    }
+
+    /** Loads a world's config strictly from {@code <worldRoot>/freshgenerator_world.json}, or returns INTENDED. */
     public static FreshWorldConfig loadForWorld(Path worldRoot, boolean dedicatedServer) {
         if (worldRoot == null) return FreshWorldConfig.INTENDED;
         Path file = worldConfigFile(worldRoot);
         if (Files.isRegularFile(file)) {
             try {
-                String raw = Files.readString(file, StandardCharsets.UTF_8);
-                return fromJson(raw);
-            } catch (Exception e) {
-                LOG.warn("FreshGenerator: failed to read {}, falling back to 'Задумано': {}", file, e.toString());
-                return FreshWorldConfig.INTENDED;
-            }
-        }
-        // If this is a brand-new dedicated server world (no level.dat yet) and an operator placed a template
-        // in config/freshgenerator_world_default.json, adopt and persist it into the new world directory once.
-        if (dedicatedServer && !Files.isRegularFile(worldRoot.resolve("level.dat"))) {
-            try {
-                Path tpl = FabricLoader.getInstance().getConfigDir().resolve(SERVER_DEFAULT_TEMPLATE);
-                if (Files.isRegularFile(tpl)) {
-                    FreshWorldConfig adopted = fromJson(Files.readString(tpl, StandardCharsets.UTF_8));
-                    saveToWorld(worldRoot, adopted);
-                    return adopted;
+                long size = Files.size(file);
+                if (size > MAX_CONFIG_BYTES) {
+                    throw new IOException("Config file exceeds " + MAX_CONFIG_BYTES + " bytes (" + size + ")");
                 }
+                String raw = Files.readString(file, StandardCharsets.UTF_8);
+                return fromJson(raw, FreshWorldConfig.VILLAGE_FORMULA_LEGACY);
             } catch (Exception e) {
-                LOG.warn("FreshGenerator: failed to apply dedicated-server template: {}", e.toString());
+                backupCorruptConfig(file);
+                LOG.error("FreshGenerator: failed to read {}, backed up if possible and falling back to default: {}", file, e.toString());
+                return FreshWorldConfig.INTENDED;
             }
         }
         return FreshWorldConfig.INTENDED;
     }
 
+    /**
+     * Adopts {@code config/freshgenerator_world_default.json} into {@code <worldRoot>/freshgenerator_world.json}
+     * for a brand-new dedicated server world (called from {@code DedicatedServerTemplateMixin} when
+     * {@code hasWorldData()} returns {@code false}). Never overwrites an existing personal world config.
+     */
+    public static AdoptResult adoptDedicatedTemplateIfNew(Path worldRoot) {
+        if (worldRoot == null) return AdoptResult.FAILED;
+        Path tpl;
+        try {
+            tpl = FabricLoader.getInstance().getConfigDir().resolve(SERVER_DEFAULT_TEMPLATE);
+        } catch (Throwable t) {
+            return AdoptResult.NO_TEMPLATE;
+        }
+        return adoptDedicatedTemplateIfNew(worldRoot, tpl);
+    }
+
+    /**
+     * NTFS/POSIX-safe atomic adoption of a dedicated server template without ever overwriting an existing
+     * {@code <worldRoot>/freshgenerator_world.json} (even corrupt or racing files).
+     */
+    public static AdoptResult adoptDedicatedTemplateIfNew(Path worldRoot, Path templatePath) {
+        if (worldRoot == null) return AdoptResult.FAILED;
+        if (templatePath == null || !Files.isRegularFile(templatePath)) return AdoptResult.NO_TEMPLATE;
+        Path target = worldConfigFile(worldRoot);
+        if (Files.exists(target)) return AdoptResult.ALREADY_EXISTS;
+
+        FreshWorldConfig adopted;
+        try {
+            long size = Files.size(templatePath);
+            if (size <= 0L || size > MAX_CONFIG_BYTES) {
+                LOG.warn("FreshGenerator: ignoring dedicated-server template {} with invalid size ({} bytes)", templatePath, size);
+                return AdoptResult.INVALID_TEMPLATE;
+            }
+            String raw = Files.readString(templatePath, StandardCharsets.UTF_8);
+            if (raw.isBlank()) {
+                LOG.warn("FreshGenerator: ignoring blank dedicated-server template {}", templatePath);
+                return AdoptResult.INVALID_TEMPLATE;
+            }
+            JsonElement parsed = JsonParser.parseString(raw);
+            if (parsed == null || !parsed.isJsonObject()) {
+                LOG.warn("FreshGenerator: ignoring non-object dedicated-server template {}", templatePath);
+                return AdoptResult.INVALID_TEMPLATE;
+            }
+            adopted = fromJson(raw, FreshWorldConfig.VILLAGE_FORMULA_EXACT);
+        } catch (Exception e) {
+            LOG.warn("FreshGenerator: failed to parse dedicated-server template {}: {}", templatePath, e.toString());
+            return AdoptResult.INVALID_TEMPLATE;
+        }
+
+        String serialized = toJson(adopted);
+        Path tmp = null;
+        try {
+            Files.createDirectories(worldRoot);
+            tmp = Files.createTempFile(worldRoot, FreshWorldConfig.FILE_NAME + ".", ".tmp");
+            Files.writeString(tmp, serialized, StandardCharsets.UTF_8);
+            try {
+                // Atomic hardlink fails with FileAlreadyExistsException on both NTFS and POSIX if target exists!
+                Files.createLink(target, tmp);
+                LOG.info("FreshGenerator: adopted dedicated-server template {} into {}", templatePath.getFileName(), target.toAbsolutePath().normalize());
+                return AdoptResult.ADOPTED;
+            } catch (FileAlreadyExistsException exists) {
+                return AdoptResult.ALREADY_EXISTS;
+            } catch (UnsupportedOperationException | SecurityException unsupported) {
+                try {
+                    Files.writeString(target, serialized, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+                    LOG.info("FreshGenerator: adopted dedicated-server template {} into {}", templatePath.getFileName(), target.toAbsolutePath().normalize());
+                    return AdoptResult.ADOPTED;
+                } catch (FileAlreadyExistsException exists) {
+                    return AdoptResult.ALREADY_EXISTS;
+                }
+            }
+        } catch (IOException e) {
+            LOG.warn("FreshGenerator: failed to publish dedicated-server template into {}: {}", worldRoot, e.toString());
+            return AdoptResult.FAILED;
+        } finally {
+            if (tmp != null) {
+                try { Files.deleteIfExists(tmp); } catch (IOException ignored) { }
+            }
+        }
+    }
+
+    private static void backupCorruptConfig(Path file) {
+        try {
+            if (Files.size(file) > MAX_CONFIG_BYTES) return;
+            Path backup = file.resolveSibling(file.getFileName().toString() + ".corrupt");
+            if (!Files.exists(backup)) {
+                Files.copy(file, backup);
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
     /** Atomically writes {@code config} into {@code <worldRoot>/freshgenerator_world.json}. */
     public static void saveToWorld(Path worldRoot, FreshWorldConfig config) {
         if (worldRoot == null || config == null) return;
+        Path tmp = null;
         try {
             Files.createDirectories(worldRoot);
             Path target = worldConfigFile(worldRoot);
-            Path tmp = worldRoot.resolve(FreshWorldConfig.FILE_NAME + ".tmp");
+            tmp = worldRoot.resolve(FreshWorldConfig.FILE_NAME + ".tmp");
             Files.writeString(tmp, toJson(config), StandardCharsets.UTF_8);
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            tmp = null;
         } catch (IOException e) {
             LOG.warn("FreshGenerator: failed to save world config in {}: {}", worldRoot, e.toString());
+        } finally {
+            if (tmp != null) {
+                try { Files.deleteIfExists(tmp); } catch (IOException ignored) { }
+            }
         }
     }
 
@@ -241,6 +370,7 @@ public final class FreshWorldSettings {
         JsonObject villages = new JsonObject();
         villages.addProperty("villageSizeMode", cfg.villageSizeMode().id());
         villages.addProperty("villageFrequencyPercent", cfg.villageFrequencyPercent());
+        villages.addProperty("villageSpreadFormulaVersion", cfg.villageSpreadFormulaVersion());
         villages.addProperty("villageRoadsEnabled", cfg.villageRoadsEnabled());
         villages.addProperty("villageDetailsEnabled", cfg.villageDetailsEnabled());
         root.add("villages", villages);
@@ -274,11 +404,19 @@ public final class FreshWorldSettings {
     }
 
     public static FreshWorldConfig fromJson(String jsonText) {
+        return fromJson(jsonText, FreshWorldConfig.VILLAGE_FORMULA_LEGACY);
+    }
+
+    public static FreshWorldConfig fromJson(String jsonText, int defaultVillageFormulaVersion) {
+        int fallbackFormula = defaultVillageFormulaVersion == FreshWorldConfig.VILLAGE_FORMULA_LEGACY
+                ? FreshWorldConfig.VILLAGE_FORMULA_LEGACY
+                : FreshWorldConfig.VILLAGE_FORMULA_EXACT;
         if (jsonText == null || jsonText.isBlank()) return FreshWorldConfig.INTENDED;
         JsonElement parsed = JsonParser.parseString(jsonText);
         if (!parsed.isJsonObject()) return FreshWorldConfig.INTENDED;
         JsonObject root = parsed.getAsJsonObject();
         FreshWorldConfig.Builder b = new FreshWorldConfig.Builder();
+        b.villageSpreadFormulaVersion = fallbackFormula;
 
         if (root.has("terrain") && root.get("terrain").isJsonObject()) {
             JsonObject t = root.getAsJsonObject("terrain");
@@ -326,6 +464,7 @@ public final class FreshWorldSettings {
                 b.villageSizeMode = VillageSizeMode.byId(v.get("villageSizeMode").getAsString());
             }
             b.villageFrequencyPercent = integer(v, "villageFrequencyPercent", b.villageFrequencyPercent);
+            b.villageSpreadFormulaVersion = strictFormulaVersion(v, "villageSpreadFormulaVersion", fallbackFormula);
             b.villageRoadsEnabled = bool(v, "villageRoadsEnabled", b.villageRoadsEnabled);
             b.villageDetailsEnabled = bool(v, "villageDetailsEnabled", b.villageDetailsEnabled);
         }
@@ -370,6 +509,20 @@ public final class FreshWorldSettings {
     private static boolean bool(JsonObject o, String key, boolean def) {
         JsonElement e = o.get(key);
         return e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isBoolean() ? e.getAsBoolean() : def;
+    }
+
+    private static int strictFormulaVersion(JsonObject o, String key, int def) {
+        JsonElement e = o.get(key);
+        if (e == null || !e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) return def;
+        try {
+            BigDecimal bd = e.getAsJsonPrimitive().getAsBigDecimal();
+            if (bd.stripTrailingZeros().scale() > 0) return def;
+            int val = bd.intValueExact();
+            return (val == FreshWorldConfig.VILLAGE_FORMULA_LEGACY || val == FreshWorldConfig.VILLAGE_FORMULA_EXACT)
+                    ? val : def;
+        } catch (RuntimeException ex) {
+            return def;
+        }
     }
 
     private static int integer(JsonObject o, String key, int def) {

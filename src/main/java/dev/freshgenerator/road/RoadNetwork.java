@@ -408,6 +408,16 @@ public final class RoadNetwork {
         return roadsNear(state, field, chunkX, chunkZ, 0);
     }
 
+    /** Non-blocking lookup of already-planned roads for a chunk (returns empty on cache miss instead of
+     * launching synchronous village/road planning on the live server tick thread). */
+    public List<Road> cachedRoadsAt(RandomState state, int chunkX, int chunkZ) {
+        if (stopped || !dev.freshgenerator.underground.FreshWorldSettings.of(state).villageRoadsEnabled()) return List.of();
+        var cached = chunkRoads.map.get(new ChunkQuery(chunkX, chunkZ, 0));
+        if (cached == null || !cached.isDone() || cached.isCompletedExceptionally()) return List.of();
+        List<Road> result = cached.getNow(null);
+        return result == null ? List.of() : result;
+    }
+
     /** The roads that may cover a chunk expanded by blockMargin blocks on each side. */
     public List<Road> roadsNear(RandomState state, HydroField field, int chunkX, int chunkZ, int blockMargin) {
         if (stopped || !dev.freshgenerator.underground.FreshWorldSettings.of(state).villageRoadsEnabled()) return List.of();
@@ -475,12 +485,19 @@ public final class RoadNetwork {
      * built one after another by the first thread that asked, they held the other generation threads waiting on the
      * road; the generation around a new village took up to twice as long). Pure values: the same in any order. */
     private void prefetch(RandomState state, java.util.Collection<RoadGraph.Site> sites) {
+        if (stopped) return;
         List<RoadGraph.Site> todo = new ArrayList<>();
         for (RoadGraph.Site s : sites) if (!plans.map.containsKey(new Cell(s.cell()))) todo.add(s);
         if (todo.size() <= 1) return;
         List<CompletableFuture<?>> running = new ArrayList<>(todo.size());
-        for (RoadGraph.Site s : todo) running.add(CompletableFuture.runAsync(() -> { if (!stopped) plan(state, s); }, PLANNER));
-        for (CompletableFuture<?> f : running) Memo.await(f);
+        for (RoadGraph.Site s : todo) {
+            if (stopped) break;
+            running.add(CompletableFuture.runAsync(() -> { if (!stopped) plan(state, s); }, PLANNER));
+        }
+        for (CompletableFuture<?> f : running) {
+            if (stopped) break;
+            Memo.await(f);
+        }
     }
     private final java.util.concurrent.atomic.AtomicLongArray recentAhead = new java.util.concurrent.atomic.AtomicLongArray(256);
 

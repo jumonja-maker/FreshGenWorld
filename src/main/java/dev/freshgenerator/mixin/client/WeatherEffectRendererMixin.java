@@ -61,9 +61,14 @@ public abstract class WeatherEffectRendererMixin {
             FreshWeatherState.setRainQuads(state, 0);
             return;
         }
+        int quads = PhysicalRainEngine.renderableCount(level);
+        if (quads <= 0) {
+            FreshWeatherState.setRainQuads(state, 0);
+            return;
+        }
         // Replace vanilla vertical rain curtains while preserving snowColumns above SnowCover's snow line
         state.rainColumns.clear();
-        FreshWeatherState.setRainQuads(state, PhysicalRainEngine.renderableCount(level));
+        FreshWeatherState.setRainQuads(state, quads);
         FreshWeatherState.setPartialTick(state, partialTick);
     }
 

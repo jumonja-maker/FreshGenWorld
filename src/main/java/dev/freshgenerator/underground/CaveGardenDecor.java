@@ -80,11 +80,11 @@ final class CaveGardenDecor {
 
     /** boxes: the structure pieces round the chunk (CaveWater.structures, 20 blocks out). */
     static void dress(WorldGenLevel level, ChunkGenerator generator, ChunkAccess chunk, int x0, int z0, int minY, long seed,
-                      int[] kind, int cells, int[] ground, CaveHallDensity.Model model,
+                      int[] kind, boolean[] decorAllowed, int cells, int[] ground, CaveHallDensity.Model model,
                       java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes, BlockPos.MutableBlockPos p) {
         if (model == null) return;
         for (CaveHalls.Hall g : here(model, x0, z0, CaveHalls.Kind.GARDEN))
-            new Hall(level, generator, chunk, x0, z0, minY, seed, kind, cells, ground, g, model.skyOpen(g), boxes, p).dress();
+            new Hall(level, generator, chunk, x0, z0, minY, seed, kind, decorAllowed, cells, ground, g, model.skyOpen(g), boxes, p).dress();
     }
     /** The halls of a kind whose box reaches into the chunk at x0, z0. */
     static List<CaveHalls.Hall> here(CaveHallDensity.Model model, int x0, int z0, CaveHalls.Kind kind) {
@@ -97,7 +97,7 @@ final class CaveGardenDecor {
     /** One hall in one chunk. */
     private static final class Hall {
         final WorldGenLevel level; final ChunkGenerator generator; final ChunkAccess chunk; final int x0, z0, minY, cells; final long seed;
-        final int[] kind, ground; final CaveHalls.Hall g; final BlockPos.MutableBlockPos p;
+        final int[] kind, ground; final boolean[] decorAllowed; final CaveHalls.Hall g; final BlockPos.MutableBlockPos p;
         final int yLo, yHi;
         /** Whether the hall's skylight opened (its daylight on the floor), and the boxes of the structure pieces round the
          * chunk (nothing is set by them: a neighbour's corridor cut the rock under a plant later, audit 01.12). */
@@ -107,11 +107,11 @@ final class CaveGardenDecor {
         /** Per column: the floors and roofs of the air runs of the hall (pairs: floor block y, roof block y). */
         final int[][] runs = new int[256][];
 
-        Hall(WorldGenLevel level, ChunkGenerator generator, ChunkAccess chunk, int x0, int z0, int minY, long seed, int[] kind, int cells,
-             int[] ground, CaveHalls.Hall g, boolean sky, java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes,
-             BlockPos.MutableBlockPos p) {
+        Hall(WorldGenLevel level, ChunkGenerator generator, ChunkAccess chunk, int x0, int z0, int minY, long seed, int[] kind,
+             boolean[] decorAllowed, int cells, int[] ground, CaveHalls.Hall g, boolean sky,
+             java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes, BlockPos.MutableBlockPos p) {
             this.level = level; this.generator = generator; this.chunk = chunk; this.x0 = x0; this.z0 = z0; this.minY = minY; this.seed = seed;
-            this.kind = kind; this.cells = cells; this.ground = ground; this.g = g; this.p = p; this.sky = sky; this.boxes = boxes;
+            this.kind = kind; this.decorAllowed = decorAllowed; this.cells = cells; this.ground = ground; this.g = g; this.p = p; this.sky = sky; this.boxes = boxes;
             yLo = Math.max(minY + 1, (int) Math.floor(g.floor0) - 12);
             yHi = Math.min(minY + chunk.getHeight() - 2, (int) Math.ceil(g.top) + 4);
         }
@@ -141,7 +141,10 @@ final class CaveGardenDecor {
             return level.getBlockState(p.set(x, y, z));
         }
         void set(int x, int y, int z, BlockState s) { if (inside(x, z)) level.setBlock(p.set(x, y, z), s, 2); }
-        boolean lush(int x, int y, int z) { return CaveDecor.kindAt(kind, cells, x0, z0, minY, x, y, z) == CaveDecor.LUSH; }
+        boolean lush(int x, int y, int z) {
+            return CaveDecor.kindAt(kind, cells, x0, z0, minY, x, y, z) == CaveDecor.LUSH
+                    && CaveDecor.allowedAt(decorAllowed, cells, x0, z0, minY, x, y, z);
+        }
         /** Rock and earth the dressing may replace (not the blocks of a structure, not the hall's own soil, not the ores:
          * a seam of coal or a vein in the wall of a hall stays in sight - moss and soil laid over it hid the geology,
          * code review 01.12). */

@@ -277,14 +277,18 @@ public final class DecorClearance {
         return false;
     }
 
-    /** Clears fragile ground cover (short grass, tall grass/fern halves, snow layers) before placing a solid ground block. */
+    /** Clears fragile ground cover (short/tall grass, ferns, wildflowers, snow layers) before placing a solid ground block. */
     void clearSoftAbove(int x, int y, int z) {
         for (int k = 1; k <= 2; k++) {
             BlockState s = get(x, y + k, z);
             if (s.isAir() || !s.getFluidState().isEmpty()) return;
+            if (s.getBlock() instanceof dev.freshgenerator.tree.DynamicBranchBlock || s.is(BlockTags.LOGS)) return;
             if (s.canBeReplaced() || s.getBlock() instanceof net.minecraft.world.level.block.DoublePlantBlock
-                    || s.is(Blocks.SNOW) || s.is(Blocks.MOSS_CARPET) || s.is(Blocks.LEAF_LITTER)
-                    || s.is(Blocks.FERN) || s.is(Blocks.SHORT_GRASS) || s.is(Blocks.BUSH)) {
+                    || s.is(Blocks.SNOW) || s.is(Blocks.MOSS_CARPET) || s.is(Blocks.PALE_MOSS_CARPET)
+                    || s.is(Blocks.LEAF_LITTER) || s.is(Blocks.WILDFLOWERS) || s.is(BlockTags.FLOWERS)
+                    || s.is(Blocks.FERN) || s.is(Blocks.SHORT_GRASS) || s.is(Blocks.BUSH)
+                    || s.is(Blocks.SHORT_DRY_GRASS) || s.is(Blocks.TALL_DRY_GRASS) || s.is(Blocks.DEAD_BUSH)
+                    || s.is(Blocks.RED_SHRUB) || s.is(Blocks.SWEET_BERRY_BUSH) || s.is(Blocks.FIREFLY_BUSH)) {
                 set(x, y + k, z, Blocks.AIR.defaultBlockState());
             } else {
                 return;

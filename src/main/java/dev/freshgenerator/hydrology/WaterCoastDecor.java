@@ -137,9 +137,11 @@ final class WaterCoastDecor {
                 BlockState top = ctx.get(x, g, z);
                 if (u < 0.52 * fade) {
                     if (top.is(Blocks.STONE) || top.is(Blocks.ANDESITE) || top.is(Blocks.COBBLESTONE) || top.is(Blocks.GRAVEL)) {
+                        ctx.clearSoftAbove(x, g, z);
                         ctx.set(x, g, z, Blocks.MOSSY_COBBLESTONE.defaultBlockState());
                         any = true;
                     } else if (top.is(Blocks.GRASS_BLOCK) || top.is(Blocks.DIRT) || top.is(Blocks.COARSE_DIRT)) {
+                        ctx.clearSoftAbove(x, g, z);
                         ctx.set(x, g, z, Blocks.MOSS_BLOCK.defaultBlockState());
                         any = true;
                     }
@@ -489,6 +491,7 @@ final class WaterCoastDecor {
             int nx = x + d.getStepX(), nz = z + d.getStepZ();
             BlockState nb = ctx.get(nx, y, nz);
             if ((nb.is(Blocks.STONE) || nb.is(Blocks.ANDESITE)) && ctx.unit(0x71DE_A055L, nx, nz) < 0.42) {
+                ctx.clearSoftAbove(nx, y, nz);
                 ctx.set(nx, y, nz, Blocks.MOSSY_COBBLESTONE.defaultBlockState());
             }
         }

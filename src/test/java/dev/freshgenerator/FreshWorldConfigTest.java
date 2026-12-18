@@ -1,20 +1,42 @@
 package dev.freshgenerator;
 
+import com.google.gson.JsonElement;
+import com.mojang.serialization.JsonOps;
+import dev.freshgenerator.client.FreshParticleSettings;
 import dev.freshgenerator.core.SnowLine;
+import dev.freshgenerator.core.hydro.HydroField;
+import dev.freshgenerator.core.hydro.HydroInputs;
+import dev.freshgenerator.core.hydro.HydroModel;
 import dev.freshgenerator.core.tree.FreshWorldConfig;
 import dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory;
 import dev.freshgenerator.core.tree.FreshWorldConfig.VillageSizeMode;
 import dev.freshgenerator.core.tree.TreeSpecies;
+import dev.freshgenerator.hydrology.StructureSets;
 import dev.freshgenerator.underground.FreshWorldSettings;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.Vec3i;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.levelgen.structure.placement.AbstractSpreadingStructurePlacement;
+import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
+import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadType;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class FreshWorldConfigTest {
+    @BeforeAll
+    static void bootstrapMinecraftRegistries() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
     @Test
     void intendedPresetHasZeroOverridesAndNoDensityGraphRewrites() {
         FreshWorldConfig c = FreshWorldConfig.INTENDED;
@@ -177,5 +199,150 @@ class FreshWorldConfigTest {
         assertTrue(SnowLine.coldConfigured(zoneT, x, 215, z, 1.0, 0));
         assertFalse(SnowLine.coldConfigured(zoneT, x, 215, z, 1.0, 80));
         assertTrue(SnowLine.coldConfigured(zoneT, x, 145, z, 1.0, -80));
+    }
+
+    @Test
+    void ownDisabledDecorMaskSeparatesBiomeOverrideFromGlobalStar() {
+        FreshWorldConfig cfg = FreshWorldConfig.builder()
+                .setDecorEnabled("*", DecorCategory.CAVE_DECOR, false)
+                .setDecorEnabled("minecraft:plains", DecorCategory.GROUND_FLORA, false)
+                .build();
+
+        // Effective mask includes global '*' bit, own mask strictly holds only the biome's own bit.
+        assertEquals(DecorCategory.CAVE_DECOR.bit() | DecorCategory.GROUND_FLORA.bit(),
+                cfg.disabledDecorMask("minecraft:plains"));
+        assertEquals(DecorCategory.GROUND_FLORA.bit(),
+                cfg.ownDisabledDecorMask("minecraft:plains"));
+        assertEquals(DecorCategory.CAVE_DECOR.bit(),
+                cfg.disabledDecorMask("minecraft:forest"));
+        assertEquals(0,
+                cfg.ownDisabledDecorMask("minecraft:forest"));
+        assertEquals(DecorCategory.CAVE_DECOR.bit(),
+                cfg.ownDisabledDecorMask("*"));
+    }
+
+    @Test
+    void corruptAndOversizedWorldConfigsFailSafely(@TempDir Path tempRoot) throws Exception {
+        Path corruptWorld = tempRoot.resolve("CorruptWorld");
+        Files.createDirectories(corruptWorld);
+        Path cfgFile = FreshWorldSettings.worldConfigFile(corruptWorld);
+        Files.writeString(cfgFile, "{ broken json !!!", StandardCharsets.UTF_8);
+
+        FreshWorldConfig loaded = FreshWorldSettings.loadForWorld(corruptWorld, false);
+        assertEquals(FreshWorldConfig.INTENDED, loaded);
+        Path backup = corruptWorld.resolve(FreshWorldConfig.FILE_NAME + ".corrupt");
+        assertTrue(Files.isRegularFile(backup), "Corrupt config should be backed up to .corrupt");
+
+        // Oversized config (> 2 MiB) must be rejected before reading into memory and must not duplicate a huge file.
+        Path hugeWorld = tempRoot.resolve("HugeWorld");
+        Files.createDirectories(hugeWorld);
+        Path hugeFile = FreshWorldSettings.worldConfigFile(hugeWorld);
+        byte[] filler = new byte[64 * 1024];
+        java.util.Arrays.fill(filler, (byte) ' ');
+        try (var out = Files.newOutputStream(hugeFile)) {
+            for (int i = 0; i < 34; i++) out.write(filler); // > 2 MiB
+        }
+        assertEquals(FreshWorldConfig.INTENDED, FreshWorldSettings.loadForWorld(hugeWorld, false));
+        assertFalse(Files.exists(hugeWorld.resolve(FreshWorldConfig.FILE_NAME + ".corrupt")),
+                "Oversized config should not be copied to .corrupt");
+    }
+
+    @Test
+    void particleSettingsRejectOversizedAndCorruptFilesSafely(@TempDir Path tempRoot) throws Exception {
+        Path file = tempRoot.resolve("freshgenerator_particles.json");
+        FreshParticleSettings s = new FreshParticleSettings();
+        s.setLeafAmountPercent(180);
+        s.setLeafRenderDistance(640);
+        s.saveTo(file);
+        FreshParticleSettings reloaded = FreshParticleSettings.loadFrom(file);
+        assertEquals(180, reloaded.leafAmountPercent());
+        assertEquals(640, reloaded.leafRenderDistance());
+
+        Files.writeString(file, "not-valid-json", StandardCharsets.UTF_8);
+        FreshParticleSettings fallback = FreshParticleSettings.loadFrom(file);
+        assertEquals(100, fallback.leafAmountPercent());
+        assertEquals(512, fallback.leafRenderDistance());
+    }
+
+    @Test
+    void dryOnlyHydroFieldPreservesBaseTerrainWithoutBuildingDrainageTiles() {
+        HydroInputs flatSlope = new HydroInputs() {
+            @Override public double height(int x, int z) { return 78.0 + 0.05 * x; }
+            @Override public double continents(int x, int z) { return 0.35; }
+            @Override public double temperature(int x, int z) { return 0.1; }
+            @Override public double moisture(int x, int z) { return 0.4; }
+            @Override public double erosion(int x, int z) { return 0.2; }
+        };
+        HydroModel model = new HydroModel(flatSlope, 42L);
+        HydroField dry = new HydroField(model, true);
+
+        assertTrue(dry.isDryOnly());
+        assertTrue(dry.ready(120, -240));
+        HydroField.Column col = new HydroField.Column();
+        dry.column(120, -240, col);
+        assertEquals(84.0, col.base, 1e-6);
+        assertEquals(84.0, col.terrain, 1e-6);
+        assertEquals(HydroModel.NO_WATER, col.water);
+        assertEquals(HydroField.NONE, col.kind);
+        assertEquals(1.0, dry.dryBanksAt(120, -240), 1e-9);
+        assertEquals(84.0, dry.terrainAt(120, -240), 1e-6);
+        assertNull(dry.lakeAt(120, -240));
+        assertNull(dry.wideRiverNear(120, -240, 24.0, 5.0));
+        assertTrue(dry.springsNearChunk(112, -256).isEmpty());
+        assertEquals(0, dry.model().tilesCached(), "dryOnly HydroField must never build drainage tiles");
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void villageFrequencyScalingPreservesBaseFrequencyAndSalt() {
+        RandomSpreadStructurePlacement fgBase = new RandomSpreadStructurePlacement(
+                Vec3i.ZERO, AbstractSpreadingStructurePlacement.FrequencyReductionMethod.DEFAULT,
+                0.60f, 10387312, Optional.empty(), 34, 16, RandomSpreadType.LINEAR);
+        // Legacy v1 formula keeps exact base frequency for existing 1.0.0 worlds
+        RandomSpreadStructurePlacement fgLegacy = StructureSets.scaleVillageSpread(
+                fgBase, true, 50, FreshWorldConfig.VILLAGE_FORMULA_LEGACY);
+        JsonElement encFgLegacy = RandomSpreadStructurePlacement.CODEC.codec()
+                .encodeStart(JsonOps.INSTANCE, fgLegacy).result().orElseThrow();
+        assertEquals(0.60f, encFgLegacy.getAsJsonObject().get("frequency").getAsFloat(), 1e-5f);
+        assertEquals(10387312, encFgLegacy.getAsJsonObject().get("salt").getAsInt());
+        assertTrue(fgLegacy.spacing() > fgBase.spacing());
+
+        // Exact v2 formula matches target spatial density (f / s^2) within <= 0.5% across 1..200% on FG & Vanilla
+        RandomSpreadStructurePlacement vanillaBase = new RandomSpreadStructurePlacement(
+                Vec3i.ZERO, AbstractSpreadingStructurePlacement.FrequencyReductionMethod.DEFAULT,
+                1.0f, 777123, Optional.empty(), 34, 8, RandomSpreadType.TRIANGULAR);
+
+        for (boolean isFg : new boolean[] { true, false }) {
+            RandomSpreadStructurePlacement base = isFg ? fgBase : vanillaBase;
+            double baseFreq = isFg ? 0.60 : 1.0;
+            double baseDensity = baseFreq / ((double) base.spacing() * base.spacing());
+            for (int pct = 1; pct <= 200; pct++) {
+                RandomSpreadStructurePlacement scaled = StructureSets.scaleVillageSpread(
+                        base, isFg, pct, FreshWorldConfig.VILLAGE_FORMULA_EXACT);
+                JsonElement enc = RandomSpreadStructurePlacement.CODEC.codec()
+                        .encodeStart(JsonOps.INSTANCE, scaled).result().orElseThrow();
+                var obj = enc.getAsJsonObject();
+                float freq = obj.has("frequency") ? obj.get("frequency").getAsFloat() : 1.0f;
+                assertEquals(isFg ? 10387312 : 777123, obj.get("salt").getAsInt());
+                assertEquals(base.spreadType(), scaled.spreadType());
+                assertTrue(scaled.separation() < scaled.spacing(),
+                        "separation < spacing failed at pct=" + pct + " isFg=" + isFg);
+                double actualDensity = freq / ((double) scaled.spacing() * scaled.spacing());
+                double targetDensity = baseDensity * (pct / 100.0);
+                double relErr = Math.abs(actualDensity - targetDensity) / targetDensity;
+                assertTrue(relErr <= 0.005,
+                        "Density error " + relErr + " > 0.5% at pct=" + pct + " isFg=" + isFg
+                                + " (spacing=" + scaled.spacing() + ", sep=" + scaled.separation() + ", freq=" + freq + ")");
+            }
+        }
+
+        // Saturation guard: when base spacing=10 and pct=200, spacing stays >= 10, sep < spacing, freq <= 1.0
+        RandomSpreadStructurePlacement tightBase = new RandomSpreadStructurePlacement(
+                Vec3i.ZERO, AbstractSpreadingStructurePlacement.FrequencyReductionMethod.DEFAULT,
+                0.95f, 42, Optional.empty(), 10, 4, RandomSpreadType.LINEAR);
+        RandomSpreadStructurePlacement saturated = StructureSets.scaleVillageSpread(
+                tightBase, false, 200, FreshWorldConfig.VILLAGE_FORMULA_EXACT);
+        assertEquals(10, saturated.spacing());
+        assertTrue(saturated.separation() >= 2 && saturated.separation() < saturated.spacing());
     }
 }

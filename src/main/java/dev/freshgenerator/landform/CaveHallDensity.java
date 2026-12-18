@@ -71,27 +71,40 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
         NoiseBasedChunkGenerator freshgenerator$frostGenerator();
     }
 
-    private static final Map<CompileContext, Map<List<DensityFunction>, Model>> MODELS = new WeakHashMap<>();
+    /** Implemented by {@code RandomStateFrostMixin} so {@code RandomState} directly owns its hall model without static GC roots. */
+    public interface StateHolder {
+        boolean freshgenerator$hasHallModel();
+        Model freshgenerator$hallModel();
+        void freshgenerator$setHallModel(Model model);
+    }
+
+    private static final WeakReference<Model> NONE_SENTINEL = new WeakReference<>(null);
+    private static final Map<CompileContext, Map<List<DensityFunction>, WeakReference<Model>>> MODELS = new WeakHashMap<>();
 
     @Override public DensitySampler compileSampler(CompileContext context) {
         List<DensityFunction> key = List.of(terrain, upper, main, landforms, temperature, moisture, erosion, upperTube, mainTube, deep, lower, deepTube, lowerTube);
         Model model;
         synchronized (MODELS) {
-            Map<List<DensityFunction>, Model> byInputs = MODELS.computeIfAbsent(context, c -> new HashMap<>());
-            model = byInputs.get(key);
-            if (model == null && !byInputs.containsKey(key)) {
-                HydroField field = fieldOf(terrain.compileSampler(context));
-                LandformDensity.World world = LandformDensity.worldOf(landforms.compileSampler(context));
-                long layoutSeed = context.createRandom(ID).nextLong();
-                long worldSeed = context instanceof CompileSeedAccessor seeded ? seeded.freshgenerator$worldSeed() : layoutSeed;
-                model = field == null ? null : new Model(new CaveHalls(layoutSeed), field,
-                        upper.compileSampler(context), main.compileSampler(context), world,
-                        temperature.compileSampler(context), moisture.compileSampler(context), erosion.compileSampler(context),
-                        upperTube.compileSampler(context), mainTube.compileSampler(context), deep.compileSampler(context),
-                        lower.compileSampler(context), deepTube.compileSampler(context), lowerTube.compileSampler(context),
-                        UnderLayers.of(worldSeed, world), !deepTube.equals(SOLID),
-                        context instanceof CompileSeedAccessor seeded ? seeded.freshgenerator$state() : null);
-                byInputs.put(key, model);
+            Map<List<DensityFunction>, WeakReference<Model>> byInputs = MODELS.computeIfAbsent(context, c -> new HashMap<>());
+            WeakReference<Model> ref = byInputs.get(key);
+            if (ref == NONE_SENTINEL) {
+                model = null;
+            } else {
+                model = ref == null ? null : ref.get();
+                if (model == null) {
+                    HydroField field = fieldOf(terrain.compileSampler(context));
+                    LandformDensity.World world = LandformDensity.worldOf(landforms.compileSampler(context));
+                    long layoutSeed = context.createRandom(ID).nextLong();
+                    long worldSeed = context instanceof CompileSeedAccessor seeded ? seeded.freshgenerator$worldSeed() : layoutSeed;
+                    model = field == null ? null : new Model(new CaveHalls(layoutSeed), field,
+                            upper.compileSampler(context), main.compileSampler(context), world,
+                            temperature.compileSampler(context), moisture.compileSampler(context), erosion.compileSampler(context),
+                            upperTube.compileSampler(context), mainTube.compileSampler(context), deep.compileSampler(context),
+                            lower.compileSampler(context), deepTube.compileSampler(context), lowerTube.compileSampler(context),
+                            UnderLayers.of(worldSeed, world), !deepTube.equals(SOLID),
+                            context instanceof CompileSeedAccessor seeded ? seeded.freshgenerator$state() : null);
+                    byInputs.put(key, model == null ? NONE_SENTINEL : new WeakReference<>(model));
+                }
             }
         }
         return new Sampler(model);
@@ -100,6 +113,7 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
         for (int guard = 0; guard < 16 && sampler != null; guard++) {
             switch (sampler) {
                 case HydrologyDensity.Sampler s -> { return s.field(); }
+                case dev.freshgenerator.climate.FreshDensityRewriter.UnwrappableSampler u -> sampler = u.input();
                 case CachingDensitySampler cache -> sampler = cache.input();
                 case SliceFunction.YSampler horizontal -> sampler = horizontal.input();
                 default -> { return null; }
@@ -112,26 +126,28 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
         @Override public void sampleVolume(SamplerContext ctx, DensityBuffer out, DensityVolume v) { DensitySampler.sampleVolumeNaive(ctx, out, v, this); }
     }
 
-    private static final Map<RandomState, Model> BOUND = new WeakHashMap<>();
-    private record LastModel(java.lang.ref.WeakReference<RandomState> state, java.lang.ref.WeakReference<Model> model, boolean none) { }
-    private static volatile LastModel lastModel;
-    public static void clearLast() { lastModel = null; }
-
-    /** The hall model of a world of the current mod, found through the debug label of its noise settings (null where there
-     * is none). */
-    public static Model model(RandomState state, NoiseGeneratorSettings settings) {
-        LastModel l = lastModel;
-        if (l != null && l.state.get() == state) {
-            if (l.none) return null;
-            Model m = l.model.get();
-            if (m != null) return m;
-        }
-        synchronized (BOUND) {
-            if (BOUND.containsKey(state)) {
-                Model m = BOUND.get(state);
-                lastModel = new LastModel(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(m), m == null);
-                return m;
+    /** Releases any cached worker slots and clears weak compile-context bindings on server stop. */
+    public static void clearOnStop() {
+        synchronized (MODELS) {
+            for (Map<List<DensityFunction>, WeakReference<Model>> byInputs : MODELS.values()) {
+                if (byInputs == null) continue;
+                for (WeakReference<Model> ref : byInputs.values()) {
+                    if (ref == null || ref == NONE_SENTINEL) continue;
+                    Model m = ref.get();
+                    if (m != null) m.releaseWorkers();
+                }
             }
+            MODELS.clear();
+        }
+    }
+
+    public static void clearLast() { clearOnStop(); }
+
+    /** The hall model of a world of the current mod, owned directly by {@code RandomState} via {@link StateHolder}. */
+    public static Model model(RandomState state, NoiseGeneratorSettings settings) {
+        if (state == null) return null;
+        if ((Object) state instanceof StateHolder h && h.freshgenerator$hasHallModel()) {
+            return h.freshgenerator$hallModel();
         }
         Model found = null;
         for (var debug : settings.debugFunctions().functions()) {
@@ -140,6 +156,7 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
             for (int guard = 0; guard < 16 && found == null; guard++) {
                 switch (sampler) {
                     case Sampler s -> { found = s.model(); guard = 16; }
+                    case dev.freshgenerator.climate.FreshDensityRewriter.UnwrappableSampler u -> sampler = u.input();
                     case CachingDensitySampler cache -> sampler = cache.input();
                     case SliceFunction.YSampler horizontal -> sampler = horizontal.input();
                     default -> guard = 16;
@@ -147,19 +164,23 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
             }
             if (found != null) break;
         }
-        synchronized (BOUND) { BOUND.put(state, found); }
-        lastModel = new LastModel(new java.lang.ref.WeakReference<>(state), new java.lang.ref.WeakReference<>(found), found == null);
+        if ((Object) state instanceof StateHolder h) {
+            synchronized (state) {
+                if (h.freshgenerator$hasHallModel()) {
+                    return h.freshgenerator$hallModel();
+                }
+                h.freshgenerator$setHallModel(found);
+            }
+        }
         return found;
     }
+
     /** The hall model already bound to a world state (null when none was looked up yet or there is none). */
     public static Model boundModel(RandomState state) {
-        LastModel l = lastModel;
-        if (l != null && l.state.get() == state) {
-            if (l.none) return null;
-            Model m = l.model.get();
-            if (m != null) return m;
+        if ((Object) state instanceof StateHolder h && h.freshgenerator$hasHallModel()) {
+            return h.freshgenerator$hallModel();
         }
-        synchronized (BOUND) { return BOUND.get(state); }
+        return null;
     }
 
     @Override public DensityFunction rewriteChildren(DfRewriteRule rule) {
@@ -240,6 +261,12 @@ public record CaveHallDensity(DensityFunction terrain, DensityFunction upper, De
             if (s == null) return true;
             Thread t = s.thread.get();
             return t == null || !t.isAlive();
+        }
+
+        void releaseWorkers() {
+            for (int i = 0; i < WORKER_SLOTS; i++) {
+                workers.setRelease(i, null);
+            }
         }
         /** Halls by cell, direct-mapped on the low CELL_BITS of both cell indices (as CaveRoomDensity.Model): a pure memo,
          * a replaced entry is the same hall computed again. */

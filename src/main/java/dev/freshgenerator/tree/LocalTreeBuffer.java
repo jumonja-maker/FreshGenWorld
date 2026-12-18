@@ -5,6 +5,8 @@ import dev.freshgenerator.core.tree.TreeGrowthSolver;
 import dev.freshgenerator.core.tree.TreeSiteForces;
 import dev.freshgenerator.core.tree.TreeSpecies;
 import dev.freshgenerator.core.tree.TreeVoxelGraph;
+import it.unimi.dsi.fastutil.ints.Int2ByteOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
@@ -34,8 +36,10 @@ import java.util.Set;
 public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
     @FunctionalInterface public interface Protection {
         boolean allows(BlockPos worldPosition);
-        Protection ALLOW_ALL = pos -> true;
+        Protection ALLOW_ALL = (ReadOnlyProtection) pos -> true;
     }
+    /** Internal guards consume positions immediately. Other callers may retain the argument. */
+    @FunctionalInterface interface ReadOnlyProtection extends Protection {}
     private static final int R=TreeVoxelGraph.REACH, WIDTH=2*R+1;
     private static final Direction[] FACES=Direction.values();
     private static final BlockState BARRIER=Blocks.BEDROCK.defaultBlockState();
@@ -51,13 +55,17 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
     // synchronous pulse/decoration operation; do not query the chunk manager for every leaf.
     private final byte[] chunkAvailability=new byte[9];
     private final int[] ground=new int[WIDTH*WIDTH], surface=new int[WIDTH*WIDTH], water=new int[WIDTH*WIDTH];
-    private final Long2ObjectOpenHashMap<BlockState> observed=new Long2ObjectOpenHashMap<>();
-    private final Long2ByteOpenHashMap sunlight=new Long2ByteOpenHashMap(), foreign=new Long2ByteOpenHashMap();
+    // Only the three lookup tables use local keys. Iteration over woody and leaf
+    // candidates determines write order, so those maps retain packed world positions.
+    private final Int2ObjectOpenHashMap<BlockState> observed=new Int2ObjectOpenHashMap<>();
+    private final Int2ByteOpenHashMap sunlight=new Int2ByteOpenHashMap(), foreign=new Int2ByteOpenHashMap();
     private final LongOpenHashSet previous=new LongOpenHashSet();
     private final LinkedHashMap<BlockPos,BlockState> writes=new LinkedHashMap<>();
     private final Long2ObjectOpenHashMap<BlockState> woody=new Long2ObjectOpenHashMap<>();
     private final BlockPos.MutableBlockPos probe=new BlockPos.MutableBlockPos();
     private final BlockPos.MutableBlockPos neighborProbe=new BlockPos.MutableBlockPos();
+    // groundY and lighting reuse probe during a growth check.
+    private final BlockPos.MutableBlockPos growthProbe=new BlockPos.MutableBlockPos();
 
     LocalTreeBuffer(WorldGenLevel level,BlockPos base,TreeSpecies species,TreeSiteForces site,Protection protection,
                     boolean giant,Set<BlockPos> ownWood,Set<BlockPos> ownLeaves) {
@@ -80,13 +88,22 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
         return inside(p.getX()-base.getX(),p.getZ()-base.getZ()) && level.isInsideBuildHeight(p) && chunkAvailable(p.getX(),p.getZ());
     }
     private BlockState state(BlockPos p) {
-        long k=p.asLong(); BlockState found=observed.get(k);
-        if(found==null) { found=readable(p) ? level.getBlockState(p) : BARRIER; observed.put(k,found); }
+        int x=p.getX()-base.getX(), z=p.getZ()-base.getZ();
+        if(!inside(x,z))return BARRIER;
+        int k=localKey(x,p.getY(),z);
+        BlockState found=observed.get(k);
+        if(found==null) {
+            found=level.isInsideBuildHeight(p) && chunkAvailable(p) ? level.getBlockState(p) : BARRIER;
+            observed.put(k,found);
+        }
         return found;
     }
     private boolean leaf(BlockState s) { return s.getBlock() instanceof LeavesBlock; }
     private boolean wood(BlockState s) { return s.getBlock() instanceof DynamicBranchBlock || s.is(BlockTags.LOGS); }
     private int column(int x,int z) { return (z+R)*WIDTH+x+R; }
+    // inside(x,z) bounds the column to [0, WIDTH²). Each world Y gets a disjoint
+    // interval, including negative heights and sky/ground probes beyond the graph.
+    private int localKey(int x,int worldY,int z) { return worldY*(WIDTH*WIDTH)+column(x,z); }
     @Override public int groundY(int x,int z) {
         if(!inside(x,z))return TreeVoxelGraph.MAX_Y;
         int col=column(x,z);
@@ -138,7 +155,8 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
     }
     @Override public boolean canGrow(int x,int y,int z) {
         if(!inside(x,z))return false;
-        BlockPos p=base.offset(x,y,z);
+        BlockPos p=protection instanceof ReadOnlyProtection
+                ? growthProbe.setWithOffset(base,x,y,z) : base.offset(x,y,z);
         if(!readable(p) || !protection.allows(p))return false;
         if(ownWood.contains(p) || ownLeaves.contains(p))return true;
         BlockState s=state(p);
@@ -158,8 +176,9 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
         return s.getBlock() instanceof DynamicBranchBlock b && b.family()==family && !ownWood.contains(p);
     }
     @Override public int foreignBranchDistance(int x,int y,int z) {
+        if(!inside(x,z))return 1; // The vertical neighbour is also outside the window.
         int wx=base.getX()+x, wy=base.getY()+y, wz=base.getZ()+z;
-        long k=BlockPos.asLong(wx,wy,wz); int cached=foreign.get(k);
+        int k=localKey(x,wy,z); int cached=foreign.get(k);
         if(cached>=0)return cached;
         int d=2;
         if(foreignWood(probe.set(wx,wy,wz)))d=0;
@@ -174,7 +193,7 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
     @Override public int light(int x,int y,int z) {
         if(!inside(x,z))return 0;
         int wx=base.getX()+x, wy=base.getY()+y, wz=base.getZ()+z;
-        long k=BlockPos.asLong(wx,wy,wz); int cached=sunlight.get(k);
+        int k=localKey(x,wy,z); int cached=sunlight.get(k);
         if(cached>=0)return cached;
         if(!readable(probe.set(wx,wy,wz)))return 0;
         int value;
@@ -362,7 +381,10 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
         }
         if(!present[0])return false;
         if(!mature && existing && site.competition()>.68) pruneShadedTips();
-        for(var e:woody.long2ObjectEntrySet())write(BlockPos.of(e.getLongKey()),e.getValue());
+        for(var it=woody.long2ObjectEntrySet().fastIterator();it.hasNext();) {
+            var e=it.next();
+            write(BlockPos.of(e.getLongKey()),e.getValue());
+        }
         stageLeaves(g,mature);
         // A rejected limb must never cause a STAGE decrement on a surviving tree.
         if(existing)write(soil,soilState);
@@ -405,9 +427,10 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
         Long2ByteOpenHashMap candidates=new Long2ByteOpenHashMap(g.leafCount()+ownLeaves.size());
         candidates.defaultReturnValue((byte)-1);
         int high=1;
+        var candidate=new BlockPos.MutableBlockPos();
         for(int i=0;i<g.leafCount();i++) {
             int x=g.leafX(i),y=g.leafY(i),z=g.leafZ(i);
-            BlockPos p=base.offset(x,y,z); BlockState s=planned(p);
+            BlockPos p=candidate.setWithOffset(base,x,y,z); BlockState s=planned(p);
             if(wood(s) || s.is(Blocks.CREAKING_HEART) || !canGrow(x,y,z))continue;
             if(leaf(s) && !ownLeaves.contains(p))continue;
             candidates.put(p.asLong(),(byte)0); high=Math.max(high,y);
@@ -417,8 +440,9 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
         if(mature) {
             for(BlockPos p:ownLeaves)if(leaf(planned(p)))candidates.put(p.asLong(),(byte)0);
         }
-        LongArrayFIFOQueue q=new LongArrayFIFOQueue();
-        for(var entry:candidates.long2ByteEntrySet()) {
+        LongArrayFIFOQueue q=new LongArrayFIFOQueue(Math.max(4,candidates.size()/2));
+        for(var it=candidates.long2ByteEntrySet().fastIterator();it.hasNext();) {
+            var entry=it.next();
             long key=entry.getLongKey();
             int px=BlockPos.getX(key), py=BlockPos.getY(key), pz=BlockPos.getZ(key);
             for(Direction d:FACES) if(supportsLeaf(planned(probe.set(px+d.getStepX(),py+d.getStepY(),pz+d.getStepZ())))) {
@@ -434,7 +458,8 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
                 if(candidates.get(neighbor)==0) { candidates.put(neighbor,(byte)next); q.enqueue(neighbor); }
             }
         }
-        for(var e:candidates.long2ByteEntrySet()) {
+        for(var it=candidates.long2ByteEntrySet().fastIterator();it.hasNext();) {
+            var e=it.next();
             int d=e.getByteValue(); if(d<=0)continue;
             BlockPos p=BlockPos.of(e.getLongKey()); BlockState old=state(p);
             BlockState foliage=mature && ownLeaves.contains(p) && leaf(old) ? old : pickLeaf(p,high).defaultBlockState();

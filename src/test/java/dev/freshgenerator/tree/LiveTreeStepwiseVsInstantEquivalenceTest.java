@@ -61,21 +61,31 @@ class LiveTreeStepwiseVsInstantEquivalenceTest {
                         species + " stepwise stage " + stage + " failed");
             }
 
-            // Compare all leaves and all wood between stepwise and instant stage 15.
+            // Compare ALL wood (exact BlockState: block, radius, and 6-way connections) and ALL leaves between stepwise and instant stage 15.
+            Map<BlockPos, BlockState> instantWood = new HashMap<>();
+            Map<BlockPos, BlockState> stepWood = new HashMap<>();
             Map<BlockPos, BlockState> instantLeaves = new HashMap<>();
             Map<BlockPos, BlockState> stepLeaves = new HashMap<>();
             int minInstantLeafY = Integer.MAX_VALUE;
             for (var e : instantWorld.blocks.entrySet()) {
-                if (e.getValue().getBlock() instanceof LeavesBlock) {
-                    instantLeaves.put(e.getKey(), e.getValue());
+                BlockState bs = e.getValue();
+                if (bs.getBlock() instanceof DynamicBranchBlock || bs.getBlock() instanceof DynamicRootySoilBlock) {
+                    instantWood.put(e.getKey(), bs);
+                } else if (bs.getBlock() instanceof LeavesBlock) {
+                    instantLeaves.put(e.getKey(), bs);
                     minInstantLeafY = Math.min(minInstantLeafY, e.getKey().getY());
                 }
             }
             for (var e : stepWorld.blocks.entrySet()) {
-                if (e.getValue().getBlock() instanceof LeavesBlock) {
-                    stepLeaves.put(e.getKey(), e.getValue());
+                BlockState bs = e.getValue();
+                if (bs.getBlock() instanceof DynamicBranchBlock || bs.getBlock() instanceof DynamicRootySoilBlock) {
+                    stepWood.put(e.getKey(), bs);
+                } else if (bs.getBlock() instanceof LeavesBlock) {
+                    stepLeaves.put(e.getKey(), bs);
                 }
             }
+            assertEquals(instantWood, stepWood,
+                    species + " stepwise STAGE 1->15 wood/root blocks, radii, or connections diverged from instant STAGE 15");
             assertEquals(instantLeaves.keySet(), stepLeaves.keySet(),
                     species + " stepwise STAGE 1->15 left residual juvenile leaves or diverged from instant STAGE 15");
             for (BlockPos lp : stepLeaves.keySet()) {

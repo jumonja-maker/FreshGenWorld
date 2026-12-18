@@ -1,5 +1,7 @@
 package dev.freshgenerator.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.freshgenerator.tree.TreeSaplings;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -26,8 +28,23 @@ abstract class LivingSaplingMixin {
                 && dev.freshgenerator.tree.DynamicRootySoilBlock.Substrate.from(server.getBlockState(p.below()))!=null)
             ci.setReturnValue(true);
     }
+
+    @WrapOperation(
+            method="performBonemeal",
+            at=@At(
+                    value="INVOKE",
+                    target="Lnet/minecraft/world/level/block/SaplingBlock;advanceTree(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/util/RandomSource;)V"
+            )
+    )
+    private void freshgenerator$bonemealLiving(SaplingBlock instance, ServerLevel level, BlockPos pos,
+            BlockState state, RandomSource random, Operation<Void> original) {
+        if (!TreeSaplings.advance(level, pos, state, true)) {
+            original.call(instance, level, pos, state, random);
+        }
+    }
+
     @Inject(method="advanceTree",at=@At("HEAD"),cancellable=true)
     private void freshgenerator$living(ServerLevel level,BlockPos pos,BlockState state,RandomSource random,CallbackInfo ci){
-        if(TreeSaplings.advance(level,pos,state))ci.cancel();
+        if(TreeSaplings.advance(level,pos,state,false))ci.cancel();
     }
 }

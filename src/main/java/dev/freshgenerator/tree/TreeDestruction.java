@@ -36,7 +36,8 @@ public final class TreeDestruction {
             BlockPos stem = hit.above();
             var node = view.loaded(stem) ? view.wood(stem) : null;
             if (node == null || node.surfaceRoot() || node.heart()
-                    || node.family() != WoodFamily.of(DynamicRootySoilBlock.species(state))) return null;
+                    || (node.timber() != WoodFamily.of(DynamicRootySoilBlock.species(state))
+                        && !view.rooted(stem, node.timber()))) return null;
             hit = stem;
         }
         return TreeFeller.plan(view, hit);

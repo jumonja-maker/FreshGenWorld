@@ -239,7 +239,7 @@ public final class DynamicDeadwood {
         }
         // Fresh impact debris begins at zero. Natural forest debris may already have
         // weathered in the local climate, with a single date of fall for the entire tree.
-        var climate=TreeSiteSampler.climate(l.getLevel(),at);
+        var climate=stump?TreeSiteSampler.climate(l,at):null;
         if(stump) for(var part:f.nodes.values()){
             part.age=DeadwoodDecay.history(seed,climate,part.contact,part.r,family);
             part.r=DeadwoodDecay.weathered(part.r,part.contact && part.r>=4,0,part.age);

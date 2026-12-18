@@ -52,22 +52,66 @@ public final class CavePools {
         Voids voids = new Voids(level, pos.x(), pos.z());
         for (int s = 0; s < sections.length; s++) {
             LevelChunkSection section = sections[s];
-            if (section.hasOnlyAir() || !section.maybeHas(b -> !b.getFluidState().isEmpty())) continue;
+            if (section.hasOnlyAir()) continue;
+            boolean hasFluid = section.maybeHas(b -> !b.getFluidState().isEmpty());
+            boolean hasAir = section.maybeHas(BlockState::isAir);
+            if (!hasFluid && !hasAir) continue;
             int sy = chunk.getSectionYFromSectionIndex(s) << 4;
             for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
                 int wy = sy + y;
-                if (wy >= top[z << 4 | x] || wy <= minY) continue;
+                int topY = top[z << 4 | x];
+                if (wy >= topY || wy <= minY) continue;
                 BlockState b = section.getBlockState(x, y, z);
-                FluidState f = b.getFluidState();
-                if (f.isEmpty() || !f.isSource() || !(b.getBlock() instanceof LiquidBlock)) continue;
-                p.set(ox + x, wy, oz + z);
-                // Lava that the water of a neighbouring cell touches crusts over (obsidian, as in the game when they
-                // meet): the deep lava under the water of the aquifer cells at the bottom of the world.
-                if (f.is(net.minecraft.tags.FluidTags.LAVA) && touchesWater(level, p, q)) { level.setBlock(p, Blocks.OBSIDIAN.defaultBlockState(), 2); continue; }
-                if (!voids.open(p, q)) continue;
-                level.setBlock(p, rock(chunk, p, q, wy), 2);
+                if (hasFluid) {
+                    FluidState f = b.getFluidState();
+                    if (!f.isEmpty() && f.isSource() && b.getBlock() instanceof LiquidBlock) {
+                        p.set(ox + x, wy, oz + z);
+                        // Lava that the water of a neighbouring cell touches crusts over (obsidian, as in the game when they
+                        // meet): the deep lava under the water of the aquifer cells at the bottom of the world.
+                        if (f.is(net.minecraft.tags.FluidTags.LAVA) && touchesWater(level, p, q)) { level.setBlock(p, Blocks.OBSIDIAN.defaultBlockState(), 2); continue; }
+                        if (!voids.open(p, q)) continue;
+                        level.setBlock(p, rock(chunk, p, q, wy), 2);
+                        continue;
+                    }
+                }
+                // Remove strictly isolated 1x1x1 base-stone noise-interpolation speckles hanging in deep caves (all 26
+                // neighbours air). Runs before features on immutable 3x3 post-noise terrain, so order-independent.
+                if (hasAir && wy < topY - 4 && wy > minY + 4 && b.is(BlockTags.BASE_STONE_OVERWORLD)) {
+                    int wx = ox + x, wz = oz + z;
+                    if (isIsolated26(level, chunk, section, ox, oz, sy, x, y, z, wx, wy, wz, q)) {
+                        level.setBlock(p.set(wx, wy, wz), Blocks.CAVE_AIR.defaultBlockState(), 2);
+                    }
+                }
             }
         }
+    }
+
+    /** True iff all 26 surrounding blocks in the 3x3x3 cube around (wx, wy, wz) are air. Fast-fails on below first. */
+    private static boolean isIsolated26(WorldGenLevel level, ChunkAccess chunk, LevelChunkSection section,
+                                        int ox, int oz, int sy, int lx, int ly, int lz, int wx, int wy, int wz,
+                                        BlockPos.MutableBlockPos q) {
+        // Fast fail on vertical neighbours (almost all rock blocks sit on solid rock).
+        if (!airAt(level, chunk, section, ox, oz, sy, lx, ly - 1, lz, wx, wy - 1, wz, q)) return false;
+        if (!airAt(level, chunk, section, ox, oz, sy, lx, ly + 1, lz, wx, wy + 1, wz, q)) return false;
+        if (!airAt(level, chunk, section, ox, oz, sy, lx + 1, ly, lz, wx + 1, wy, wz, q)) return false;
+        if (!airAt(level, chunk, section, ox, oz, sy, lx - 1, ly, lz, wx - 1, wy, wz, q)) return false;
+        if (!airAt(level, chunk, section, ox, oz, sy, lx, ly, lz + 1, wx, wy, wz + 1, q)) return false;
+        if (!airAt(level, chunk, section, ox, oz, sy, lx, ly, lz - 1, wx, wy, wz - 1, q)) return false;
+        for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+            if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) <= 1) continue;
+            if (!airAt(level, chunk, section, ox, oz, sy, lx + dx, ly + dy, lz + dz, wx + dx, wy + dy, wz + dz, q)) return false;
+        }
+        return true;
+    }
+
+    private static boolean airAt(WorldGenLevel level, ChunkAccess chunk, LevelChunkSection section,
+                                 int ox, int oz, int sy, int lx, int ly, int lz, int wx, int wy, int wz,
+                                 BlockPos.MutableBlockPos q) {
+        if ((lx | ly | lz) >= 0 && lx < 16 && ly < 16 && lz < 16) return section.getBlockState(lx, ly, lz).isAir();
+        if (lx >= 0 && lx < 16 && lz >= 0 && lz < 16 && wy >= chunk.getMinY() && wy < chunk.getMinY() + chunk.getHeight()) {
+            return chunk.getSection(chunk.getSectionIndex(wy)).getBlockState(lx, wy & 15, lz).isAir();
+        }
+        return level.getBlockState(q.set(wx, wy, wz)).isAir();
     }
 
     /** Whether a face neighbour of p (beside, above or below) holds water. */

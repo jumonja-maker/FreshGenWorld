@@ -99,7 +99,7 @@ public final class FreshGenerator implements ModInitializer {
         dev.freshgenerator.landform.LandformHeat.clearOnStop();
         dev.freshgenerator.landform.WarmForestBand.clearLast();
         dev.freshgenerator.landform.CaveRoomDensity.clearLast();
-        dev.freshgenerator.landform.CaveHallDensity.clearLast();
+        dev.freshgenerator.landform.CaveHallDensity.clearOnStop();
         dev.freshgenerator.landform.MaterialRuleOptimizer.clearLast();
         dev.freshgenerator.landform.StrataRule.clearLast();
         dev.freshgenerator.landform.IslandBiomes.clearLast();

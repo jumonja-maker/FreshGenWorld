@@ -169,11 +169,16 @@ public final class HydroReach {
         double slope0 = m.slope(key), slope1 = nextNode ? m.slope(to) : 0;
         meander(px, pz, mw0, mw1, flatness(slope0), nextNode ? flatness(slope1) : 0, m.seed,
                 torrentWeight(slope0, m.h(key)), nextNode ? torrentWeight(slope1, m.h(to)) : 0);
-        if (wet && end == INTO_CHANNEL && Math.max(w0, w1) < 7) {
-            double relief = Math.max(HydroClimate.smooth(.075, .16, Math.max(slope0, slope1)),
-                    HydroClimate.smooth(110, 142, Math.min(m.h(key), m.h(to))));
-            softenStraightRun(px, pz, Math.max(w0, w1), relief,
-                    HydroModel.hash(m.seed ^ 0x42315caL, HydroModel.ni(key), HydroModel.nj(key)));
+        if (wet) {
+            long bendHash = HydroModel.hash(m.seed ^ 0x42315caL, HydroModel.ni(key), HydroModel.nj(key));
+            if (end == INTO_CHANNEL && Math.max(w0, w1) < 7) {
+                double relief = Math.max(HydroClimate.smooth(.075, .16, Math.max(slope0, slope1)),
+                        HydroClimate.smooth(110, 142, Math.min(m.h(key), m.h(to))));
+                softenStraightRun(px, pz, Math.max(w0, w1), relief, bendHash);
+            }
+            // Lowland, lake-inflow, and coastal reaches with collinear endpoints (including single-step reaches)
+            // can still collapse into ruler-straight ditches; give straight runs a gentle C1-exact bend.
+            softenLowlandStraightRun(px, pz, Math.max(w0, w1), bendHash);
         }
         avoidForms(m, px, pz, Math.max(w0, w1) * 0.75 + 3);
         HydroClimate.Valley valley = HydroClimate.valley(s0, wet, m.slope(key), m.h(key));
@@ -323,6 +328,37 @@ public final class HydroReach {
             double arch = 4 * t * (1 - t);
             x[i] += nx * lift * arch * arch;
             z[i] += nz * lift * arch * arch;
+        }
+    }
+
+    /** Breaks up ruler-straight lowland, lake-inflow, and single-step coastal reaches without moving endpoints
+     * or altering endpoint tangents (C1-exact taper). Only touches reaches whose interior deviates less than ~2.4
+     * blocks from their chord. */
+    static void softenLowlandStraightRun(double[] x, double[] z, double width, long hash) {
+        int last = x.length - 1;
+        if (last < 6 || width >= 14) return;
+        double dx = x[last] - x[0], dz = z[last] - z[0], len = Math.hypot(dx, dz);
+        if (len <= 16) return;
+        double nx = -dz / len, nz = dx / len, dev = 0;
+        for (int i = 1; i < last; i++) {
+            double offset = (x[i] - x[0]) * nx + (z[i] - z[0]) * nz;
+            if (Math.abs(offset) > Math.abs(dev)) dev = offset;
+        }
+        double straightness = 1 - HydroClimate.smooth(0.6, 2.4, Math.abs(dev));
+        double strength = straightness * HydroClimate.smooth(16, 30, len) * (1 - HydroClimate.smooth(8, 14, width));
+        if (strength <= 0) return;
+        double side = Math.abs(dev) > 0.25 ? Math.signum(dev) : ((hash & 1) == 0 ? 1 : -1);
+        double u1 = ((hash >>> 11) & 0xFFFFFL) / (double) 0x100000L;
+        double u2 = ((hash >>> 31) & 0xFFFFFL) / (double) 0x100000L;
+        double amp = Math.min(len * 0.14, 1.8 + 1.6 * u1) * strength;
+        double sWave = (u2 - 0.5) * 1.1 * amp;
+        for (int i = 2; i < last - 1; i++) {
+            double t = (i - 1.) / (last - 2);
+            double arch = 4 * t * (1 - t);
+            double env = arch * arch;
+            double shift = side * amp * env + sWave * Math.sin(2 * Math.PI * t) * arch;
+            x[i] += nx * shift;
+            z[i] += nz * shift;
         }
     }
 
@@ -705,7 +741,7 @@ public final class HydroReach {
         }
         return p.length == 0 ? null : p;
     }
-    static final double POOL_IN = 3, POOL_R = 5, POOL_DEPTH = 2;
+    static final double POOL_IN = 2.5, POOL_R = 7.0, POOL_DEPTH = 2;
     /** Whether the reach's nodes lie in a sink: bit 1 the upstream node, bit 2 the downstream one; -1 until measured. */
     private volatile int sinkNodes = -1;
     private int sinkNodes(HydroModel m) {
@@ -1020,6 +1056,8 @@ public final class HydroReach {
         }
         HydroReach up = m.reach(md);
         if (up == null || !up.wet || up.to != from) return null;
+        // Never propagate high cliff-top water/hold levels across a rift drop into the gorge floor reach.
+        if (fromSink(m) && up.intoSink(m)) return null;
         Profile p = up.core(m);
         int back = (int) REF_BACK;
         double[][] tail = new double[2][back];

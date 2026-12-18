@@ -31,40 +31,69 @@ public final class TreeFireHandler {
         return Math.clamp(Math.min(desired, availableTrunk), 2, MAX_SNAG_HEIGHT);
     }
 
-    /** True when pos is part of an already-charred dark standing snag that should resist further burn-out. */
+    /** True when pos is part of an already-charred standing snag (including its uncharred foot and side stub)
+     * that should resist further burn-out. */
     public static boolean isCharredSnag(Level level, BlockPos pos) {
         if (!level.hasChunkAt(pos)) return false;
         BlockState state = level.getBlockState(pos);
-        if (!(state.getBlock() instanceof DynamicBranchBlock b)) return false;
-        if (b.family() != WoodFamily.DARK_OAK || b.stripped()) return false;
-        int r = DynamicBranchBlock.radius(state);
-        if (r < 2) return false;
-        // Trace downward at most MAX_SNAG_HEIGHT blocks along DARK_OAK snag wood to scorched ground.
-        BlockPos cur = pos;
+        if (!(state.getBlock() instanceof DynamicBranchBlock b) || b.stripped() || b instanceof DynamicSurfaceRootBlock) return false;
+        if (DynamicBranchBlock.radius(state) < 2) return false;
+        if (isFireSnagRootBelow(level, pos, b.family())) return true;
+        if (b.family() != WoodFamily.DARK_OAK) return false;
+        if (traceSnagColumn(level, pos)) return true;
+        // Side charred stub may overhang air: follow its single horizontal link back to the standing snag spine.
+        for (Direction d : Direction.Plane.HORIZONTAL) {
+            if (!state.getValue(DynamicBranchBlock.connection(d))) continue;
+            BlockPos side = pos.relative(d);
+            if (!level.hasChunkAt(side)) continue;
+            BlockState ss = level.getBlockState(side);
+            if (ss.getBlock() instanceof DynamicBranchBlock sb && !sb.stripped()
+                    && !(sb instanceof DynamicSurfaceRootBlock)
+                    && ss.getValue(DynamicBranchBlock.connection(d.getOpposite()))) {
+                if (isFireSnagRootBelow(level, side, sb.family())) return true;
+                if (sb.family() == WoodFamily.DARK_OAK && traceSnagColumn(level, side)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isFireSnagRootBelow(Level level, BlockPos branchPos, WoodFamily branchFamily) {
+        BlockPos below = branchPos.below();
+        if (!level.hasChunkAt(below)) return false;
+        BlockState bs = level.getBlockState(below);
+        if (!CharredWood.matchesRoot(level, branchPos, branchFamily, bs)) return false;
+        if (level instanceof ServerLevel server) {
+            var vit = TreeVitality.get(server, below);
+            return vit.stage() == dev.freshgenerator.core.tree.TreeVitalityModel.Stage.SNAG
+                    && (vit.causeMask() & dev.freshgenerator.core.tree.TreeVitalityModel.FIRE_LIGHTNING) != 0;
+        }
+        return false;
+    }
+
+    private static boolean traceSnagColumn(Level level, BlockPos start) {
+        BlockPos cur = start;
         for (int i = 0; i <= MAX_SNAG_HEIGHT; i++) {
             BlockPos below = cur.below();
             if (!level.hasChunkAt(below)) return false;
             BlockState bs = level.getBlockState(below);
             if (bs.getBlock() instanceof DynamicRootySoilBlock) {
-                // Lightning and fire-vitality snags retain their rootstock with Stage.SNAG + FIRE_LIGHTNING.
-                if (level instanceof ServerLevel server) {
-                    var vit = TreeVitality.get(server, below);
-                    if (vit.stage() == dev.freshgenerator.core.tree.TreeVitalityModel.Stage.SNAG
-                            && (vit.causeMask() & dev.freshgenerator.core.tree.TreeVitalityModel.FIRE_LIGHTNING) != 0) {
-                        return true;
-                    }
+                BlockState curState = level.getBlockState(cur);
+                if (curState.getBlock() instanceof DynamicBranchBlock cb && isFireSnagRootBelow(level, cur, cb.family())) {
+                    return true;
                 }
                 return false; // living dark oak, not a charred snag
             }
-            if (bs.getBlock() instanceof DynamicBranchBlock nb && !nb.stripped()
-                    && (nb.family() == WoodFamily.DARK_OAK || (level instanceof ServerLevel srv && CharredWood.hasOverride(srv, cur)))) {
-                cur = below;
-                continue;
+            if (bs.getBlock() instanceof DynamicBranchBlock nb && !nb.stripped() && !(nb instanceof DynamicSurfaceRootBlock)) {
+                if (nb.family() == WoodFamily.DARK_OAK
+                        || isFireSnagRootBelow(level, below, nb.family())
+                        || (level instanceof ServerLevel srv && CharredWood.hasOverride(srv, cur))) {
+                    cur = below;
+                    continue;
+                }
             }
             if (isScorchedBase(bs)) {
-                // Ensure no living leaf crown immediately above the snag.
                 for (int dy = 1; dy <= 4; dy++) {
-                    BlockPos up = pos.above(dy);
+                    BlockPos up = start.above(dy);
                     if (level.hasChunkAt(up) && level.getBlockState(up).is(BlockTags.LEAVES)) return false;
                 }
                 return true;
@@ -173,11 +202,12 @@ public final class TreeFireHandler {
             }
         }
 
-        // Write the fire-resistant charred DARK_OAK snag atomically with KNOWN_SHAPE, preserving original timber.
+        // Write the fire-resistant standing snag atomically with KNOWN_SHAPE: keep foot in its original wood family
+        // so rootstock ownership survives neighbor updates without mismatch, and char upper spine + side stub to DARK_OAK.
         int snagFlags = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE;
         int footR = Math.clamp(baseRadius, 4, 6);
         int footMask = (1 << Direction.DOWN.ordinal()) | (1 << Direction.UP.ordinal());
-        CharredWood.scorch(level, foot, TreeBlocks.branch(WoodFamily.DARK_OAK, false).nodeState(footR, false, footMask), snagFlags);
+        level.setBlock(foot, TreeBlocks.branch(b.family(), false).nodeState(footR, false, footMask), snagFlags);
         for (int i = 1; i < snagHeight; i++) {
             BlockPos p = spine.get(i);
             int rNode = Math.max(2, footR - i);

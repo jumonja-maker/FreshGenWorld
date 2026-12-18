@@ -28,6 +28,11 @@ public final class HydroModel {
     final BaseTerrain terrain;
     final HydroInputs inputs;
     final long seed;
+    private final boolean dryOnly;
+    private final Object dryTileLock;
+    private static final int DRY_SETTING_SIZE = 4096, DRY_SETTING_MASK = DRY_SETTING_SIZE - 1;
+    private record SettingSlot(long key, HydroClimate.Setting setting) { }
+    private final java.util.concurrent.atomic.AtomicReferenceArray<SettingSlot> drySettings;
     private final ConcurrentHashMap<Long, Tile> tiles = new ConcurrentHashMap<>();
     /** Keys of the node maps are hashed(node): a packed pair hashes as i ^ j in a HashMap and its bins turn into trees
      * along the diagonals (AGENTS.md, audit 01.12 M-3). */
@@ -36,13 +41,21 @@ public final class HydroModel {
     final ConcurrentHashMap<Long, HydroReach> reaches = new ConcurrentHashMap<>();
 
     public HydroModel(HydroInputs inputs, long seed) {
-        this(Objects.requireNonNull(inputs), new BaseTerrain(inputs), seed, 0);
+        this(inputs, seed, false);
     }
-    private HydroModel(HydroInputs inputs, BaseTerrain terrain, long seed, int generation) {
+    public HydroModel(HydroInputs inputs, long seed, boolean dryOnly) {
+        this(Objects.requireNonNull(inputs), new BaseTerrain(inputs), seed, 0, dryOnly);
+    }
+    private HydroModel(HydroInputs inputs, BaseTerrain terrain, long seed, int generation, boolean dryOnly) {
         this.inputs = inputs; this.terrain = terrain; this.seed = seed; this.generation = generation;
+        this.dryOnly = dryOnly;
+        this.dryTileLock = dryOnly ? new Object() : null;
+        this.drySettings = dryOnly ? new java.util.concurrent.atomic.AtomicReferenceArray<>(DRY_SETTING_SIZE) : null;
         this.canyons = new SeaCanyons(inputs, terrain, seed);
         this.guyots = new SeaGuyots(inputs, terrain, seed);
     }
+    public boolean isDryOnly() { return dryOnly; }
+    HydroModel asDryOnly() { return dryOnly ? this : new HydroModel(inputs, terrain, seed, generation, true); }
     /** Submarine canyons of the margin and guyots of the abyssal plain (pure functions of the inputs and the seed). */
     final SeaCanyons canyons;
     final SeaGuyots guyots;
@@ -63,7 +76,7 @@ public final class HydroModel {
      * Bounded memory replaces a full model by a fresh one: every derived value is recomputed from scratch, as in a new
      * session. Forgetting only part of the derived state is not possible - a depression whose pits lay on kept and
      * forgotten tiles stayed half registered (code audit 24.11 F-1). */
-    HydroModel fresh() { return new HydroModel(inputs, terrain, seed, generation + 1); }
+    HydroModel fresh() { return new HydroModel(inputs, terrain, seed, generation + 1, dryOnly); }
     /** Renewals before this model (HydroField.renew): a query tile is ready only when the current model built it - after
      * a renewal the old tiles stay valid for the columns, but the fresh model holds none of their nodes (audit 01.12). */
     final int generation;
@@ -131,8 +144,22 @@ public final class HydroModel {
             Tile t = tiles.get(tk);
             if (t == null) {
                 t = sample(ti, tj);
-                Tile prior = tiles.putIfAbsent(tk, t);
-                if (prior != null) t = prior;
+                if (dryOnly) {
+                    synchronized (dryTileLock) {
+                        Tile prior = tiles.get(tk);
+                        if (prior != null) {
+                            t = prior;
+                        } else {
+                            if (tiles.size() >= HydroField.MAX_MODEL_TILES) {
+                                tiles.clear();
+                            }
+                            tiles.put(tk, t);
+                        }
+                    }
+                } else {
+                    Tile prior = tiles.putIfAbsent(tk, t);
+                    if (prior != null) t = prior;
+                }
             }
             mine.complete(t);
             return t;
@@ -211,10 +238,45 @@ public final class HydroModel {
         return v ^ (v >>> 31);
     }
 
+    private HydroClimate.Setting sampleNodeSetting(int i, int j) {
+        int x = i * SPACING + SPACING / 2 + jitter(i, j, 0x51ED), z = j * SPACING + SPACING / 2 + jitter(i, j, 0x7A3B);
+        int[] sunk = inputs.snap(i * SPACING + SPACING / 2, j * SPACING + SPACING / 2, SPACING / 2);
+        if (sunk != null) { x = sunk[0]; z = sunk[1]; }
+        double h;
+        if (sunk != null) h = inputs.height(x, z);
+        else {
+            double sum = 0; int n = 0;
+            for (int s = 0; s < 5; s++) {
+                int sx = x + AVG_X[s], sz = z + AVG_Z[s];
+                if (s > 0 && inputs.sink(sx, sz)) continue;
+                sum += inputs.height(sx, sz); n++;
+            }
+            h = sum / n;
+        }
+        float t = (float) inputs.temperature(x, z);
+        float m = (float) inputs.moisture(x, z);
+        double e = inputs.erosion(x, z);
+        boolean seaNear = !(t >= 0.2 - HydroClimate.BLEND_T && e > 0.55 - HydroClimate.BLEND_E && h < 75 + HydroClimate.BLEND_H)
+                || inputs.seaNear(x, z);
+        return HydroClimate.setting(t, m, e, h, seaNear);
+    }
+
     public double h(long key) { return tile(key).h[idx(key)]; }
     public int x(long key) { return tile(key).x[idx(key)]; }
     public int z(long key) { return tile(key).z[idx(key)]; }
-    public HydroClimate.Setting setting(long key) { return HydroClimate.Setting.values()[tile(key).setting[idx(key)] & 0x7F]; }
+    private static final HydroClimate.Setting[] SETTINGS = HydroClimate.Setting.values();
+
+    public HydroClimate.Setting setting(long key) {
+        if (dryOnly) {
+            int slot = (int) (hashed(key) & DRY_SETTING_MASK);
+            SettingSlot cached = drySettings.getAcquire(slot);
+            if (cached != null && cached.key == key) return cached.setting;
+            HydroClimate.Setting computed = sampleNodeSetting(ni(key), nj(key));
+            drySettings.setRelease(slot, new SettingSlot(key, computed));
+            return computed;
+        }
+        return SETTINGS[tile(key).setting[idx(key)] & 0x7F];
+    }
     /** Continuous channel width and depth factors of a node. */
     double widthK(long key) { return tile(key).widthK[idx(key)]; }
     double depthK(long key) { return tile(key).depthK[idx(key)]; }
@@ -1627,19 +1689,23 @@ public final class HydroModel {
             if (pending) continue;
             if (onStack != null) onStack.remove(n);
             sp--;
-            boolean channel = a >= HydroClimate.channelArea(tn.chanArea[kn], slope(n), h(n)), wetDonor = false;
+            boolean channel = a >= HydroClimate.channelArea(tn.chanArea[kn], slope(n), h(n)), wetDonor = false, chanDonor = false;
             for (int d = 0; d < 8; d++) {
                 if ((mask & (1 << d)) == 0) continue;
                 long dk = nb(n, d);
                 byte dc = (byte) BYTES.getOpaque(tile(dk).chan, idx(dk));
-                if (dc > 0) channel = true;
+                if (dc > 0) { channel = true; chanDonor = true; }
                 if (dc == 2) wetDonor = true;
             }
             for (Group g : rimDonorLakes(n, mask)) {
                 // State only: the lake's block-level fill needs channel geometry (no recursion).
                 if (isDeciding(g)) continue;
                 decided(g);
-                if (g.state == Group.LAKE) { channel = true; wetDonor = true; }
+                if (g.state == Group.LAKE) { channel = true; wetDonor = true; chanDonor = true; }
+            }
+            // Suppress tiny 1-step coastal ditches that start on flat ground right next to the ocean with no upstream channel.
+            if (channel && !chanDonor && down(n) == OCEAN_ID && h(n) <= SEA_LEVEL + 3.0 && slope(n) < 0.04) {
+                channel = a >= 2.2 * HydroClimate.channelArea(tn.chanArea[kn], slope(n), h(n));
             }
             byte r = 0;
             // Permanent water: from WET_FLOW scaled by the climate (savannas need far more catchment than forests,

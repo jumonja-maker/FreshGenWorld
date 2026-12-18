@@ -203,19 +203,20 @@ public final class TreeSiteForces {
         if (plantedGroup && species == TreeSpecies.JUNGLE) return TreeEcotype.EMERGENT;
         ForestStandModel.State st = site.stand();
         if (plantedGroup && st.oldGrowth() && (species == TreeSpecies.DARK_OAK || species == TreeSpecies.OAK)) return TreeEcotype.OLD_GROWTH;
+        boolean naturalUnderstory = !plantedGroup && st.stratum() == ForestStandModel.CanopyStratum.UNDERSTORY;
         if (species == TreeSpecies.JUNGLE) {
             if (site.cohort < .18) return TreeEcotype.UNDERSTORY;
-            if ((st.oldGrowth() && st.stratum() == ForestStandModel.CanopyStratum.EMERGENT && st.interiority() >= 0.58)
-                    || (site.cohort > .78 && site.moisture > .05 && st.maturity() > .62 && st.interiority() >= 0.64))
+            if (!naturalUnderstory && ((st.oldGrowth() && st.stratum() == ForestStandModel.CanopyStratum.EMERGENT && st.interiority() >= 0.58)
+                    || (site.cohort > .78 && site.moisture > .05 && st.maturity() > .62 && st.interiority() >= 0.64)))
                 return TreeEcotype.EMERGENT;
         }
-        if (st.oldGrowth() && st.stratum() == ForestStandModel.CanopyStratum.EMERGENT && st.interiority() >= 0.54
+        if (!naturalUnderstory && st.oldGrowth() && st.stratum() == ForestStandModel.CanopyStratum.EMERGENT && st.interiority() >= 0.54
                 && (species == TreeSpecies.OAK || species == TreeSpecies.DARK_OAK || species == TreeSpecies.BIRCH
                 || species == TreeSpecies.POPLAR || species == TreeSpecies.SPRUCE || species == TreeSpecies.PINE))
             return TreeEcotype.OLD_GROWTH;
-        if ((biome.startsWith("old_growth_") && st.interiority() >= 0.48) || (site.convexity < -.15 && exposure < .2
+        if (!naturalUnderstory && ((biome.startsWith("old_growth_") && st.interiority() >= 0.48) || (site.convexity < -.15 && exposure < .2
                 && site.moisture > .2 && st.maturity() > .55 && st.interiority() >= 0.52
-                && (species == TreeSpecies.BIRCH || species == TreeSpecies.SPRUCE || species == TreeSpecies.PINE)))
+                && (species == TreeSpecies.BIRCH || species == TreeSpecies.SPRUCE || species == TreeSpecies.PINE))))
             return TreeEcotype.OLD_GROWTH;
         if (site.wetDistance <= 6 && site.aboveWater <= 7) return TreeEcotype.RIPARIAN;
         if (competition() > .55) return TreeEcotype.CLOSED_STAND;
@@ -353,61 +354,72 @@ public final class TreeSiteForces {
     }
 
     /**
-     * Biomechanical surface roots and buttresses:
-     * - Only MANGROVE (STILT) forms open aerial prop arches (solidButtress=false, startHeight>=2).
-     * - Buttress giants (EMERGENT, DARK_OAK, PALE_OAK, mature OLD_GROWTH) form solid plank buttresses
-     *   filled down to terrain (solidButtress=true) with zero hollow stool-arches underneath.
-     * - Sloped and wetland/riparian trees use strictly ground-hugging surface roots (startHeight=0,
-     *   solidButtress=true) that never project horizontally into midair.
+     * Biomechanical surface roots and buttresses with deterministic non-overlapping priority across all 12 species:
+     * 1. UNDERSTORY / AZALEA -> no surface roots.
+     * 2. STILT (MANGROVE) -> open aerial prop arches (solidButtress=false).
+     * 3. tropicalButtress (JUNGLE EMERGENT / tall OLD_GROWTH) -> solid plank buttresses (rise 1..3).
+     * 4. sloped (steep hillsides) -> ground-hugging downslope stabilization roots (rise 0).
+     * 5. temperateButtress (mature OAK/DARK_OAK/PALE_OAK/SPRUCE/PINE) -> low grounded buttress toes.
+     * 6. skirt (wetland/riparian non-slender) -> low grounded spread roots (rise 0).
+     * 7. veteranToe (mature open/veteran OAK) -> low grounded surface toes (rise 0).
      */
     public RootRay[] roots(TreeSpecies species) {
         int arch = stiltLaunch();
         TreeEcotype type = ecotype(species);
         if (type == TreeEcotype.UNDERSTORY || species == TreeSpecies.AZALEA) return new RootRay[0];
+
         boolean stilt = type == TreeEcotype.STILT;
         boolean slender = species == TreeSpecies.BIRCH || species == TreeSpecies.POPLAR;
-        boolean skirt = !slender && (wet || (site.wetDistance <= 4 && site.aboveWater <= 2));
-        boolean oldGiant = type == TreeEcotype.OLD_GROWTH && !slender && heightLimit(species) >= 22;
-        boolean buttress = type == TreeEcotype.EMERGENT || oldGiant
-                || ((species == TreeSpecies.DARK_OAK || species == TreeSpecies.PALE_OAK)
-                        && site.stand().stratum() != ForestStandModel.CanopyStratum.UNDERSTORY
-                        && heightLimit(species) >= 10);
-        // Slender birches/poplars anchor underground on moderate slopes (0.30..0.64) instead of placing white struts.
-        boolean sloped = slender ? slope >= .65 : slope >= .38;
-        boolean veteranToe = !sloped && !skirt && !buttress && !stilt && !slender
-                && species == TreeSpecies.OAK && heightLimit(species) >= 20
+        int hLim = heightLimit(species);
+        boolean tropicalButtress = !stilt && species == TreeSpecies.JUNGLE
+                && (type == TreeEcotype.EMERGENT || (type == TreeEcotype.OLD_GROWTH && hLim >= 26));
+        boolean sloped = !stilt && !tropicalButtress && (slender ? slope >= .65 : slope >= .38);
+        boolean temperateButtress = !stilt && !tropicalButtress && !sloped
+                && (species == TreeSpecies.OAK || species == TreeSpecies.DARK_OAK || species == TreeSpecies.PALE_OAK
+                        || species == TreeSpecies.SPRUCE || species == TreeSpecies.PINE)
+                && ((type == TreeEcotype.OLD_GROWTH && hLim >= 22)
+                        || ((species == TreeSpecies.DARK_OAK || species == TreeSpecies.PALE_OAK)
+                                && site.stand().stratum() != ForestStandModel.CanopyStratum.UNDERSTORY
+                                && hLim >= 14));
+        boolean skirt = !stilt && !tropicalButtress && !sloped && !temperateButtress
+                && !slender && (wet || (site.wetDistance <= 4 && site.aboveWater <= 2));
+        boolean veteranToe = !stilt && !tropicalButtress && !sloped && !temperateButtress && !skirt
+                && species == TreeSpecies.OAK && hLim >= 20
                 && (type == TreeEcotype.OPEN_GROWN || site.stand().maturity() > .72);
-        if (!stilt && !skirt && !buttress && !sloped && !veteranToe) return new RootRay[0];
+        if (!stilt && !tropicalButtress && !sloped && !temperateButtress && !skirt && !veteranToe) {
+            return new RootRay[0];
+        }
 
-        int count = stilt ? 4 + (int) (4 * GradientNoise.unit(site.seed ^ 0x5A06L, site.x, site.z))
-                : buttress ? 4 + (int) (2 * GradientNoise.unit(site.seed ^ 0x5A06L, site.x, site.z))
-                : slender ? 2
-                : sloped ? (slope >= .60 ? 4 : 3)
-                : skirt ? 3
+        double uCount = GradientNoise.unit(site.seed ^ 0x5A06L, site.x, site.z);
+        int count = stilt ? 4 + (int) (4 * uCount)
+                : tropicalButtress ? 4 + (int) (2 * uCount)
+                : sloped ? (slender ? 2 : (slope >= .60 ? 4 : 3))
+                : temperateButtress ? 3 + (int) (2 * uCount)
                 : 3;
         RootRay[] rays = new RootRay[count];
-        double base = sloped ? Math.atan2(downZ, downX) : TAU * GradientNoise.unit(site.seed ^ 0x57E1L, site.x, site.z);
+        boolean downslopeOriented = sloped || (tropicalButtress && slope >= .38);
+        double base = downslopeOriented
+                ? Math.atan2(downZ, downX)
+                : TAU * GradientNoise.unit(site.seed ^ 0x57E1L, site.x, site.z);
         for (int i = 0; i < count; i++) {
             double individual = GradientNoise.unit(site.seed + i * 7L, site.x, site.z);
             double angle = base + i * TAU / count + (individual - .5) * .32;
             double dx = Math.cos(angle), dz = Math.sin(angle);
             double fall = slope * (dx * downX + dz * downZ);
             int reach = stilt ? 2 + (int) (3 * individual)
-                    : buttress ? (type == TreeEcotype.EMERGENT || oldGiant ? 2 + (int) (2 * individual) : 1 + (int) (2 * individual))
-                    : slender ? 1
-                    : sloped ? (fall > .15 ? 2 + (int) (1.5 * individual) : 1)
-                    : skirt ? 1 + (int) (1.5 * individual)
-                    : 2;
-            // Strictly 0 (ground-hugging) for slopes, wetlands, and toes; raised solid plank buttresses only on massive giants.
+                    : tropicalButtress ? 2 + (int) (2 * individual)
+                    : sloped ? (slender ? 1 : (fall > .15 ? 2 + (int) (1.5 * individual) : 1))
+                    : temperateButtress ? 1 + (int) (2 * individual)
+                    : 1 + (int) (1.5 * individual);
             int rise = stilt ? Math.max(arch - 1, 2 + (int) (4 * individual))
-                    : species == TreeSpecies.PALE_OAK ? (individual > .55 ? 1 : 0)
-                    : buttress ? (type == TreeEcotype.EMERGENT || (oldGiant && heightLimit(species) >= 26) ? 1 + (int) (2.2 * individual) : 1)
+                    : tropicalButtress ? 1 + (int) (2.2 * individual)
+                    : temperateButtress ? ((hLim >= 28 && (species == TreeSpecies.DARK_OAK || species == TreeSpecies.OAK) && individual > .72) ? 1 : 0)
                     : 0;
-            int radius = stilt || buttress ? 4 + (int) (2.5 * individual)
-                    : slender ? 3
-                    : sloped && fall > .15 ? 3 + (int) (1.5 * individual)
-                    : skirt ? 3 + (int) (1.2 * individual)
-                    : 4;
+            int radius = stilt ? 4 + (int) (2.5 * individual)
+                    : tropicalButtress ? 4 + (int) (2 * individual)
+                    : sloped ? (slender ? 3 : (fall > .15 ? 3 + (int) (1.5 * individual) : 3))
+                    : temperateButtress ? 3 + (int) (2 * individual)
+                    : 3 + (int) (1.2 * individual);
             rays[i] = new RootRay(dx, dz, reach, rise, radius, !stilt);
         }
         return rays;

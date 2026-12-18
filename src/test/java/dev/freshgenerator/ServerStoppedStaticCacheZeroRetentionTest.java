@@ -129,7 +129,6 @@ class ServerStoppedStaticCacheZeroRetentionTest {
                 new FieldSpec(LandformDensity.class, "last"),
                 new FieldSpec(WarmForestBand.class, "last"),
                 new FieldSpec(CaveRoomDensity.class, "lastModel"),
-                new FieldSpec(CaveHallDensity.class, "lastModel"),
                 new FieldSpec(MaterialRuleOptimizer.class, "lastBands"),
                 new FieldSpec(StrataRule.class, "lastStrata"),
                 new FieldSpec(IslandBiomes.class, "lastFields"),
@@ -168,6 +167,7 @@ class ServerStoppedStaticCacheZeroRetentionTest {
         for (int i = 0; i < debrisClimate.length(); i++) {
             assertNull(debrisClimate.get(i), "SurfaceDebris.LAST_CLIMATE[" + i + "] not cleared");
         }
+        assertTrue(((Map<?, ?>) readStatic(CaveHallDensity.class, "MODELS")).isEmpty(), "CaveHallDensity.MODELS not cleared");
         assertTrue(((Map<?, ?>) readStatic(RoadNetwork.class, "NETWORKS")).isEmpty(), "RoadNetwork.NETWORKS not cleared");
         assertTrue(((Collection<?>) readStatic(Diagnostics.class, "SEEN")).isEmpty(), "Diagnostics.SEEN not cleared");
         AtomicReferenceArray<?> skyClip = (AtomicReferenceArray<?>) readStatic(FastChunkFill.class, "SKY_CLIP");

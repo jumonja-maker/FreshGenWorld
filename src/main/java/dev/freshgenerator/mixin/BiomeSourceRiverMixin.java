@@ -54,10 +54,17 @@ abstract class BiomeSourceRiverMixin {
             return HydroBiomes.pointLookup(resolver, state, self, field, world, settings);
         }
         HydroField field = HydrologyDensity.boundField(state);
+        if (field == null && settings != null) field = HydrologyDensity.field(state, settings);
+        var world = field == null ? null : dev.freshgenerator.landform.LandformDensity.boundWorld(state);
+        if (field != null && world == null && settings != null) world = dev.freshgenerator.landform.LandformDensity.world(state, settings);
+        var caves = field == null ? null
+                : (settings != null
+                        ? dev.freshgenerator.underground.CaveBiomes.of(state, settings, self, field, true)
+                        : dev.freshgenerator.underground.CaveBiomes.ofBound(state, self, field));
         NoiseBiomeResolver search = field != null ? HydroBiomes.search(resolver, field, self, wanted, origin,
-                dev.freshgenerator.landform.IslandBiomes.of(state, dev.freshgenerator.landform.LandformDensity.boundWorld(state), self, settings),
+                dev.freshgenerator.landform.IslandBiomes.of(state, world, self, settings),
                 dev.freshgenerator.hydrology.CoastBiomes.of(state, null, self, field, true),
-                dev.freshgenerator.underground.CaveBiomes.ofBound(state, self, field), state, settings) : resolver;
+                caves, state, settings) : resolver;
         if (search instanceof HydroBiomes.Search s) s.level(level, radius);
         freshgenerator$search.set(search instanceof HydroBiomes.Search s ? s : null);
         return search;

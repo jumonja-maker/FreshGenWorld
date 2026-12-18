@@ -56,23 +56,8 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
     private static final Map<CompileContext, Map<List<DensityFunction>, HydroField>> FIELDS = new WeakHashMap<>();
 
     @Override public DensitySampler compileSampler(CompileContext context) {
-        if (context instanceof dev.freshgenerator.mixin.CompileSeedAccessor acc
-                && !dev.freshgenerator.underground.FreshWorldSettings.of(acc.freshgenerator$state()).hydrologyEnabled()) {
-            DensitySampler ground = base.compileSampler(context);
-            if (!DRY_BANKS.equals(output)) return ground;
-            var lf = dev.freshgenerator.landform.LandformDensity.worldOf(ground);
-            return new DensitySampler() {
-                @Override public float sampleValue(SamplerContext ctx, int x, int y, int z) {
-                    return lf == null ? 1.0f : (float) (1.0 - lf.volcanicGround(x, z));
-                }
-                @Override public void sampleVolume(SamplerContext ctx, DensityBuffer out, DensityVolume vol) {
-                    for (int a = 0; a < vol.sizeX(); a++) for (int c = 0; c < vol.sizeZ(); c++) {
-                        float v = lf == null ? 1.0f : (float) (1.0 - lf.volcanicGround(vol.blockX(a), vol.blockZ(c)));
-                        for (int b = 0; b < vol.sizeY(); b++) out.set(vol.indexUnchecked(a, b, c), v);
-                    }
-                }
-            };
-        }
+        boolean hydroOn = !(context instanceof dev.freshgenerator.mixin.CompileSeedAccessor acc)
+                || dev.freshgenerator.underground.FreshWorldSettings.of(acc.freshgenerator$state()).hydrologyEnabled();
         List<DensityFunction> key = List.of(base, continents, temperature, moisture, erosion);
         HydroField field;
         synchronized (FIELDS) {
@@ -84,9 +69,9 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
                 // The landform model behind the ground (rifts and active lava craters are sinks of the network).
                 Inputs inputs = new Inputs(ground, continents.compileSampler(context), temperature.compileSampler(context),
                         moisture.compileSampler(context), erosion.compileSampler(context), dev.freshgenerator.landform.LandformDensity.worldOf(ground));
-                HydroModel model = new HydroModel(inputs, seed);
+                HydroModel model = new HydroModel(inputs, seed, !hydroOn);
                 inputs.bindSea(SeaReach.forTerrain(model.terrain()));
-                field = new HydroField(model);
+                field = new HydroField(model, !hydroOn);
                 byInputs.put(key, field);
                 if (byInputs.size() > 1) LOG.warn("FreshGenerator hydrology: {} drainage models in one world (different inputs)", byInputs.size());
             }
@@ -251,9 +236,6 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
 
     /** The hydrology field of a world's RandomState (null for worlds without it). */
     public static HydroField field(RandomState state, NoiseGeneratorSettings settings) {
-        if (state != null && !dev.freshgenerator.underground.FreshWorldSettings.of(state).hydrologyEnabled()) {
-            return null;
-        }
         LastField l = lastField;
         if (l != null && l.state.get() == state) {
             if (l.none) return null;
@@ -274,6 +256,7 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
             for (int guard = 0; guard < 16 && found == null; guard++) {
                 switch (sampler) {
                     case Sampler s -> { if (!s.dry) found = s.field(); else guard = 16; }
+                    case dev.freshgenerator.climate.FreshDensityRewriter.UnwrappableSampler u -> sampler = u.input();
                     case CachingDensitySampler cache -> sampler = cache.input();
                     case SliceFunction.YSampler horizontal -> sampler = horizontal.input();
                     default -> guard = 16;

@@ -455,11 +455,13 @@ final class BiomeMicroDecor {
             if (bestD < 2.2 || bestD > 7.2) continue;
             int g = ctx.surfaceGround(x, z);
             if (g == Integer.MIN_VALUE || g < ctx.model(x, z) - 3.5 || ctx.freezes(x, g + 1, z)) continue;
+            if (!ctx.decorEnabledAt(x, g + 1, z, DecorCategory.CAVE_DECOR)) continue;
             if (!ctx.clear(x, z, 4, 3)) continue;
             double fade = 1.0 - (bestD - 2.2) / 5.0;
             BlockState top = ctx.get(x, g, z);
             double u = ctx.unit(0xCA57_21A1L, x, z);
             if (u < 0.25 * fade && (top.is(Blocks.STONE) || top.is(Blocks.ANDESITE))) {
+                ctx.clearSoftAbove(x, g, z);
                 ctx.set(x, g, z, Blocks.MOSSY_COBBLESTONE.defaultBlockState());
                 any = true;
             }
@@ -468,7 +470,8 @@ final class BiomeMicroDecor {
             if (p < 0.16 * fade) {
                 BlockState fern = Blocks.FERN.defaultBlockState();
                 if (fern.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) { ctx.set(x, g + 1, z, fern); any = true; }
-            } else if (p < 0.22 * fade && ctx.get(x, g + 2, z).isAir()) {
+            } else if (p < 0.22 * fade && ctx.get(x, g + 2, z).isAir()
+                    && ctx.decorEnabledAt(x, g + 2, z, DecorCategory.CAVE_DECOR)) {
                 BlockState lf = Blocks.LARGE_FERN.defaultBlockState();
                 if (lf.canSurvive(ctx.level, ctx.at.set(x, g + 1, z))) {
                     ctx.set(x, g + 1, z, lf.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER));
@@ -541,6 +544,7 @@ final class BiomeMicroDecor {
             double sl = ctx.slope(x, z);
             BlockState top = ctx.get(x, g, z);
             if (sl >= 0.22 && sl <= 0.78 && DecorClearance.isSoil(top) && ctx.clear(x, z, 4, 3) && !ctx.nearArtificial(x, g + 1, z)) {
+                ctx.clearSoftAbove(x, g, z);
                 ctx.set(x, g, z, (u < 0.048 ? Blocks.MOSSY_COBBLESTONE : Blocks.MOSS_BLOCK).defaultBlockState());
                 BlockState drape = u < 0.040 ? Blocks.MOSS_CARPET.defaultBlockState()
                         : Blocks.FERN.defaultBlockState();

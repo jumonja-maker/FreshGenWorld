@@ -79,19 +79,29 @@ final class RoadPainter {
             int role = distance <= RoadLine.AXIS ? AXIS : distance <= line.half[point] ? INNER : EDGE;
             if (path(level, x, z, role, line.surface[point], line.id, at)) placed[0] = true;
         });
+        java.util.ArrayList<int[]> bridgeRails = null;
         for (int k = 0; k < line.bridges.size(); k++) {
             Bridge br = line.bridges.get(k);
             int[] box = br.box();
             if (box[2] < x0 || box[0] > x0 + 15 || box[3] < z0 || box[1] > z0 + 15) continue;
             Materials m = road.materials()[k];
+            if (bridgeRails == null) bridgeRails = new java.util.ArrayList<>(16);
+            else bridgeRails.clear();
+            final java.util.ArrayList<int[]> railsOut = bridgeRails;
             for (int z = Math.max(z0, box[1]); z <= Math.min(z0 + 15, box[3]); z++)
                 for (int x = Math.max(x0, box[0]); x <= Math.min(x0 + 15, box[2]); x++) {
                     if (road.inVillage(x, z)) continue;
                     final int fx = x, fz = z;
                     br.column(x, z, (y, role, variant, dir, links) -> {
-                        if (bridgeBlock(level, br, m, fx, y, fz, role, variant, dir, links, at)) placed[0] = true;
+                        if (bridgeBlock(level, br, m, fx, y, fz, role, variant, dir, links, at)) {
+                            placed[0] = true;
+                            if (role == Bridge.RAIL) railsOut.add(new int[]{fx, y, fz});
+                        }
                     });
                 }
+            if (!bridgeRails.isEmpty()) {
+                reconcileBridgeRails(level, road, br, m, x0, z0, bridgeRails, at);
+            }
         }
         // Module F1: humble 2-block trail cairn ONLY at rare high rocky mountain passes (Y > 125, >= 480 blocks apart).
         if (mountainPassCairn(level, road, line, x0, z0, at)) placed[0] = true;
@@ -380,6 +390,65 @@ final class RoadPainter {
         else s = s.setValue(CrossCollisionBlock.NORTH, minus).setValue(CrossCollisionBlock.SOUTH, plus);
         return s;
     }
+    private static final Direction[] RAIL_DIRS = {Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP};
+
+    /** Reconciles bridge wall/fence connections against actual adjacent blocks (stairs, deck, pillars, terrain) and
+     * planned cross-chunk bridge blocks so cobblestone/brick walls match Minecraft's updateShape rules in every direction
+     * while strictly writing only inside the current chunk. */
+    private static void reconcileBridgeRails(WorldGenLevel level, RoadNetwork.Road road, Bridge br, Materials m,
+                                             int x0, int z0, java.util.List<int[]> rails, BlockPos.MutableBlockPos at) {
+        BlockPos.MutableBlockPos nbPos = new BlockPos.MutableBlockPos();
+        var random = level.getRandom();
+        for (int[] pos : rails) {
+            int x = pos[0], y = pos[1], z = pos[2];
+            at.set(x, y, z);
+            BlockState cur = level.getBlockState(at);
+            if (!(cur.getBlock() instanceof WallBlock) && !(cur.getBlock() instanceof CrossCollisionBlock)) continue;
+            BlockState updated = cur;
+            for (Direction d : RAIL_DIRS) {
+                int nx = x + d.getStepX(), ny = y + d.getStepY(), nz = z + d.getStepZ();
+                nbPos.set(nx, ny, nz);
+                BlockState nb = level.getBlockState(nbPos);
+                if (nb.isAir() && d != Direction.UP && (nx < x0 || nx > x0 + 15 || nz < z0 || nz > z0 + 15)
+                        && br.contains(nx, nz) && !road.inVillage(nx, nz)) {
+                    BlockState planned = plannedBridgeBlock(br, m, nx, ny, nz);
+                    if (planned != null) nb = planned;
+                }
+                updated = updated.updateShape(level, level, at, d, nbPos, nb, random);
+            }
+            if (!updated.equals(cur)) {
+                level.setBlock(at, updated, 2);
+            }
+        }
+    }
+
+    /** Pure preview of the bridge block planned at (x, y, z) for cross-chunk rail reconciliation (no world writes). */
+    private static BlockState plannedBridgeBlock(Bridge br, Materials m, int x, int y, int z) {
+        BlockState[] out = new BlockState[1];
+        boolean stone = br.type == Bridge.Type.STONE;
+        br.column(x, z, (yy, role, variant, dir, links) -> {
+            if (yy != y) return;
+            boolean aged = variant == Bridge.AGED;
+            out[0] = switch (role) {
+                case Bridge.DECK -> variant == Bridge.SLAB ? (stone ? m.stoneSlab() : m.slab()).defaultBlockState().setValue(SlabBlock.TYPE, SlabType.BOTTOM)
+                        : stone ? (aged ? m.agedStone() : m.stone()).defaultBlockState() : m.planks().defaultBlockState();
+                case Bridge.SUPPORT -> stone ? (aged ? m.agedStone() : m.stone()).defaultBlockState() : m.planks().defaultBlockState();
+                case Bridge.STAIR -> (stone ? (aged ? m.agedStairs() : m.stoneStairs()) : m.stairs()).defaultBlockState()
+                        .setValue(StairBlock.FACING, along(br, dir)).setValue(StairBlock.HALF, Half.BOTTOM);
+                case Bridge.ARCH -> (aged ? m.agedStairs() : m.stoneStairs()).defaultBlockState()
+                        .setValue(StairBlock.FACING, along(br, dir)).setValue(StairBlock.HALF, Half.TOP);
+                case Bridge.LOG -> m.log().defaultBlockState().setValue(RotatedPillarBlock.AXIS, br.alongX ? Direction.Axis.X : Direction.Axis.Z);
+                case Bridge.BEAM -> m.log().defaultBlockState().setValue(RotatedPillarBlock.AXIS, br.alongX ? Direction.Axis.Z : Direction.Axis.X);
+                case Bridge.RAIL -> stone ? wall(br, aged ? m.agedWall() : m.wall(), links) : fence(br, m.fence(), links);
+                case Bridge.PILLAR -> stone ? (aged ? m.agedStone() : m.stone()).defaultBlockState()
+                        : m.log().defaultBlockState().setValue(RotatedPillarBlock.AXIS, Direction.Axis.Y);
+                case Bridge.POST_UNDER -> m.fence().defaultBlockState();
+                default -> null;
+            };
+        });
+        return out[0];
+    }
+
     private static BlockState wall(Bridge br, Block wall, int links) {
         BlockState s = wall.defaultBlockState();
         boolean minus = (links & Bridge.LINK_MINUS) != 0, plus = (links & Bridge.LINK_PLUS) != 0;

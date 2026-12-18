@@ -147,6 +147,7 @@ public final class CoastBiomes {
         // Z-4060). The cell answer stays for the fallback resolver, which may not sample.
         boolean farBeach = false;
         if (pocket(slot, x, z, base) || knownOnly && open[slot] == SeaReach.NO_WATER && (biome.is(BiomeTags.IS_BEACH) || stony(biome))
+                || base >= WATER && biome.is(BiomeTags.IS_OCEAN)
                 || base > BEACH_TOP && biome.is(BiomeTags.IS_BEACH)
                 || (farBeach = (biome.is(BiomeTags.IS_BEACH) || stony(biome)) && !knownOnly && !waterNear(slot, x, z, base, stony(biome)))) {
             if (land[slot] == null) {
@@ -168,7 +169,14 @@ public final class CoastBiomes {
                 if (l == null) l = source.getNoiseBiome(new Climate.TargetPoint(t.temperature(), t.humidity(),
                         Math.max(t.continentalness(), farBeach ? NEAR_INLAND : INLAND), wet ? PLAIN_EROSION : t.erosion(), 0,
                         wet ? PLAIN_WEIRDNESS : t.weirdness()));
-                land[slot] = coastal(l) || l.is(BiomeTags.IS_RIVER) ? NONE : l;
+                // Dry ocean cells (e.g. sea islets/skerries at base >= WATER) must never fall back to ocean:
+                // accept a shore/beach on dry coastal ground, or query plain inland climate if river/ocean was returned.
+                if (!wet && biome.is(BiomeTags.IS_OCEAN) && (l.is(BiomeTags.IS_OCEAN) || l.is(BiomeTags.IS_RIVER))) {
+                    l = source.getNoiseBiome(new Climate.TargetPoint(t.temperature(), t.humidity(),
+                            INLAND, PLAIN_EROSION, 0, PLAIN_WEIRDNESS));
+                }
+                boolean dryOceanIslet = !wet && biome.is(BiomeTags.IS_OCEAN) && (l.is(BiomeTags.IS_BEACH) || stony(l));
+                land[slot] = (coastal(l) && !dryOceanIslet) || l.is(BiomeTags.IS_RIVER) ? NONE : l;
             }
             if (land[slot] == NONE) return biome;
             settled = landSettled[slot];
@@ -198,7 +206,7 @@ public final class CoastBiomes {
     /** Shallower ground under the sea's own water is sea too (audits of c3dd6c0b: a shallow bay 1-2 blocks deep that opens on
      * a cold ocean lay under mire and beach with 881 lily pads, seed 104729 X-1344 Z1408): down to DROWNED only the coarse
      * walk's sea that the fine walk does not cut off (a lake behind the shore keeps the land round it). */
-    static final double DROWNED_OPEN = 61;
+    static final double DROWNED_OPEN = 61.8;
     private static final long OPEN_SEA = Climate.quantizeCoord(-0.45f);
     @SuppressWarnings("unchecked")
     private final Holder<Biome>[] drownedSea = new Holder[16];

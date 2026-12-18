@@ -97,4 +97,30 @@ class SeaReachTest {
         assertFalse(r.open(0, 10), "the pond itself");
         assertEquals(0, r.known(0, 10));
     }
+
+    @Test void deepEnclosedInlandSeaIsClassifiedAsSeaWhileShallowPondStaysPocket() {
+        HydroInputs deepBasin = new HydroInputs() {
+            public double height(int x, int z) {
+                if (x >= 0 && x < 768 && z >= 0 && z < 640) {
+                    double edge = Math.min(Math.min(x, 768 - x), Math.min(z, 640 - z));
+                    return edge > 96 ? -15.0 : 50.0;
+                }
+                if (Math.hypot(x + 1200, z) < 120) return 55.0;
+                return 74.0;
+            }
+            public double continents(int x, int z) { return 0.2; }
+            public double temperature(int x, int z) { return 0.6; }
+            public double moisture(int x, int z) { return -0.2; }
+            public double erosion(int x, int z) { return 0.0; }
+        };
+        SeaReach r1 = SeaReach.forTerrain(new BaseTerrain(deepBasin));
+        assertTrue(r1.open(384, 320), "Deep 0.49 km2 abyssal inland sea must be classified as open sea");
+        assertEquals(SeaReach.SEA, r1.reach(384, 320));
+        assertFalse(r1.open(-1200, 0), "Shallow pond must remain an enclosed pocket");
+        assertEquals(SeaReach.POCKET, r1.reach(-1200, 0));
+
+        SeaReach r2 = SeaReach.forTerrain(new BaseTerrain(deepBasin));
+        assertTrue(r2.open(16, 16), "Starting from shallow rim of deep inland sea must give identical SEA verdict");
+        assertTrue(r2.open(384, 320));
+    }
 }

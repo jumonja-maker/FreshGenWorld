@@ -33,6 +33,12 @@ import java.util.Set;
  * {@code CaveBiomes}, {@code ForestWorldMemo}, and Distant Horizons all evaluate one unified cached DAG.
  */
 public final class FreshDensityRewriter implements DfRewriteRule {
+    /** Marker implemented by compiled runtime wrapper samplers so model extractors ({@code LandformDensity.worldOf},
+     * {@code HydrologyDensity}, {@code CoastFormDensity}, {@code CaveHallDensity}, {@code CaveRoomDensity}) unwrap cleanly. */
+    public interface UnwrappableSampler extends DensitySampler {
+        DensitySampler input();
+    }
+
     private static final String P = "freshgenerator:highlands_v2/";
     private static final String L = P + "landscape/";
     private static final String CL = L + "climate/";
@@ -253,7 +259,8 @@ public final class FreshDensityRewriter implements DfRewriteRule {
         public DensitySampler compileSampler(CompileContext context) {
             DensitySampler inner = input.compileSampler(context);
             double ix = invScaleX, iz = invScaleZ;
-            return new DensitySampler() {
+            return new UnwrappableSampler() {
+                @Override public DensitySampler input() { return inner; }
                 @Override
                 public float sampleValue(SamplerContext ctx, int x, int y, int z) {
                     int sx = (int) Math.round(x * ix);
@@ -301,7 +308,8 @@ public final class FreshDensityRewriter implements DfRewriteRule {
         public DensitySampler compileSampler(CompileContext context) {
             DensitySampler inner = input.compileSampler(context);
             float k = slopeAboveCoast;
-            return new DensitySampler() {
+            return new UnwrappableSampler() {
+                @Override public DensitySampler input() { return inner; }
                 @Override
                 public float sampleValue(SamplerContext ctx, int x, int y, int z) {
                     float h = inner.sampleValue(ctx, x, y, z);
@@ -348,7 +356,8 @@ public final class FreshDensityRewriter implements DfRewriteRule {
         @Override
         public DensitySampler compileSampler(CompileContext context) {
             DensitySampler inner = input.compileSampler(context);
-            return new DensitySampler() {
+            return new UnwrappableSampler() {
+                @Override public DensitySampler input() { return inner; }
                 @Override
                 public float sampleValue(SamplerContext ctx, int x, int y, int z) {
                     float h = inner.sampleValue(ctx, x, y, z);

@@ -58,7 +58,7 @@ public final class TreeFeller {
             }
             public boolean rooted(BlockPos p,WoodFamily f) {
                 var s=level.getBlockState(p.below());
-                return s.getBlock() instanceof DynamicRootySoilBlock && WoodFamily.of(DynamicRootySoilBlock.species(s))==f;
+                return CharredWood.matchesRoot(level,p,f,s);
             }
             public int leaf(BlockPos p) {
                 var s=level.getBlockState(p);
@@ -93,7 +93,7 @@ public final class TreeFeller {
         queue.add(cut); g.nodes.put(cut,initial); g.base=cut;
         while (!queue.isEmpty()) {
             var p=queue.removeFirst(); var n=g.nodes.get(p);
-            if (!n.surfaceRoot && !n.heart && v.rooted(p,n.family)) {
+            if (!n.surfaceRoot && !n.heart && v.rooted(p,n.timber)) {
                 if (g.root!=null && !g.root.equals(p)) g.unsafe=true;
                 g.root=p;
             }

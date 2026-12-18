@@ -14,8 +14,9 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Emits soft lunar light from entire natural (non-persistent) azalea crowns:
- * level 5 on regular azalea leaves and level 6 on flowering azalea leaves.
+ * Emits soft lunar light from entire natural (non-persistent) azalea crowns
+ * using {@link AzaleaNocturnalCycle#crownLightEmission(boolean, boolean)} (level 9 on regular azalea leaves
+ * and level 10 on flowering azalea leaves).
  * Mutates {@code lightEmission} once during {@code initCache()} after {@code Blocks} registration
  * so vanilla lighting, Sodium, Iris, and Photon all read it natively with zero runtime overhead.
  */

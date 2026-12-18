@@ -64,7 +64,8 @@ public final class LiveTreeGrowthRuntime {
                 .defaultBlockState().canSurvive(level,origin))return false;
         TreeSiteForces site=TreeSiteSampler.sample(level,origin,species,giant);
         if(site==null)return false;
-        var buffer=new LocalTreeBuffer(level,origin,species,site,level.getWorldBorder()::isWithinBounds,giant,Set.of(),Set.of());
+        LocalTreeBuffer.ReadOnlyProtection border=level.getWorldBorder()::isWithinBounds;
+        var buffer=new LocalTreeBuffer(level,origin,species,site,border,giant,Set.of(),Set.of());
         if(!bonemeal && buffer.light(0,0,0)<species.minBranchLight())return false;
         var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);
         TreeVoxelGraph g=solver.growToStage(1);
@@ -126,7 +127,8 @@ public final class LiveTreeGrowthRuntime {
         }
         TreeSiteForces site=TreeSiteSampler.sample(level,origin,species,giant,own,leaves);
         if(site==null)return false;
-        var buffer=new LocalTreeBuffer(level,origin,species,site,p -> own.contains(p) || leaves.contains(p) || allowsDecoration(level,p),giant,own,leaves);
+        LocalTreeBuffer.ReadOnlyProtection guard=p -> own.contains(p) || leaves.contains(p) || allowsDecoration(level,p);
+        var buffer=new LocalTreeBuffer(level,origin,species,site,guard,giant,own,leaves);
         var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);
         if(age>0)buffer.remember(solver.growToStage(age));
         int next=age+1;

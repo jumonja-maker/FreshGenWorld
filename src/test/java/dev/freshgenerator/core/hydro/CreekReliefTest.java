@@ -56,4 +56,22 @@ class CreekReliefTest {
         assertTrue(near > 101 && near < 105);
         assertEquals(100., HydroReach.poolApron(p, 0, 5, 5, 0, 100));
     }
+
+    @Test void lowlandStraightReachGetsGentleBendWithExactEndpointsAndTangents() {
+        double[] x = new double[17], z = new double[17];
+        for (int i = 0; i < x.length; i++) { x[i] = 2 * i; z[i] = 2 * i; }
+        double x0 = x[0], z0 = z[0], x1 = x[1], z1 = z[1], xn1 = x[15], zn1 = z[15], xn = x[16], zn = z[16];
+        HydroReach.softenLowlandStraightRun(x, z, 4.0, 0x123456789ABCDEFL);
+        assertEquals(x0, x[0], 1e-12); assertEquals(z0, z[0], 1e-12);
+        assertEquals(x1, x[1], 1e-12); assertEquals(z1, z[1], 1e-12);
+        assertEquals(xn1, x[15], 1e-12); assertEquals(zn1, z[15], 1e-12);
+        assertEquals(xn, x[16], 1e-12); assertEquals(zn, z[16], 1e-12);
+        double maxDev = 0;
+        double dx = xn - x0, dz = zn - z0, len = Math.hypot(dx, dz);
+        double nx = -dz / len, nz = dx / len;
+        for (int i = 1; i < x.length - 1; i++) {
+            maxDev = Math.max(maxDev, Math.abs((x[i] - x0) * nx + (z[i] - z0) * nz));
+        }
+        assertTrue(maxDev > 1.2, "Straight 45-deg lowland reach must deviate naturally from its chord, got " + maxDev);
+    }
 }

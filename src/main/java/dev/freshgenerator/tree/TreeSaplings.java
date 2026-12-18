@@ -68,10 +68,10 @@ public final class TreeSaplings {
     }
     public static boolean advance(ServerLevel world,BlockPos p,BlockState state,boolean bonemeal){
         if(!dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(world,world.getChunkSource().getGenerator()))return false;
-        if(!bonemeal && !dev.freshgenerator.underground.FreshWorldSettings.of(world).treeLiveGrowthEnabled())return true;
         // Scheduled ticks can outlive a sapling. A stale tick must not plant over a new occupant.
         if(!world.hasChunkAt(p) || !world.getWorldBorder().isWithinBounds(p) || world.getBlockState(p)!=state)return true;
         var species=species(world,p,state);if(species==null)return false;
+        if(!bonemeal && !dev.freshgenerator.underground.FreshWorldSettings.of(world).treeLiveGrowthEnabled())return true;
         if(species==TreeSpecies.AZALEA){
             if(!AzaleaNocturnalCycle.canSaplingAdvance(
                     world.getOverworldClockTime(),

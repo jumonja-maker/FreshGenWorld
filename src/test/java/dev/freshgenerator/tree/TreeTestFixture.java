@@ -23,12 +23,12 @@ import java.util.Map;
 /** Shared in-memory fixture for tree unit tests: initializes unregistered DynamicBranchBlock / DynamicSurfaceRootBlock
  * instances into TreeBlocks' lookup arrays (without mutating frozen vanilla registries) and provides a lightweight
  * mutable WorldGenLevel backed by a BlockPos -> BlockState map. */
-final class TreeTestFixture {
+public final class TreeTestFixture {
     private static boolean initialized;
 
     private TreeTestFixture() { }
 
-    static synchronized void initBlocks() {
+    public static synchronized void initBlocks() {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         if (initialized) return;

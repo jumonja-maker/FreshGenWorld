@@ -149,12 +149,14 @@ public final class GlacialSurface {
          * router temperature alone they lay as snow and ice under rain on tundra and cold steppe below it (audits of
          * c3dd6c0b: -583920117 X-90 Z-880, white rings of cirques on brown tundra). */
         double snowMargin(int x,int z,double h){
-            var s=snow();
+            return snowMargin(snow(),x,z,h);
+        }
+        static double snowMargin(dev.freshgenerator.climate.SnowCover.Field s,int x,int z,double h){
             if(s==null)return 1;
             double t=s.temperature(x,z);
             if(Double.isNaN(t))return 1;
             double y=Math.floor(h)+1+dev.freshgenerator.core.SnowLine.EDGE*dev.freshgenerator.core.SnowLine.edge(x,z);
-            return dev.freshgenerator.core.SnowLine.threshold(t,y)-(dev.freshgenerator.core.SnowLine.effective(t,y)
+            return s.threshold(t,y)-(s.effective(t,y)
                 +dev.freshgenerator.core.SnowLine.PATCH*dev.freshgenerator.core.SnowLine.patch(x,z));
         }
         public double height(int x,int z){

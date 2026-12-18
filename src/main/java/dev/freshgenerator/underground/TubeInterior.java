@@ -29,15 +29,39 @@ final class TubeInterior {
     private final long seed;
     private final int x0, z0;
     private final List<BoundingBox> boxes;
+    private final dev.freshgenerator.core.tree.FreshWorldConfig filterCfg;
     private final BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
     private static final Direction[] SIDES = {Direction.EAST, Direction.WEST, Direction.NORTH, Direction.SOUTH};
 
     TubeInterior(WorldGenLevel level, long seed, int x0, int z0, List<BoundingBox> boxes) {
+        this(level, seed, x0, z0, boxes, null);
+    }
+
+    TubeInterior(WorldGenLevel level, long seed, int x0, int z0, List<BoundingBox> boxes,
+                 dev.freshgenerator.core.tree.FreshWorldConfig filterCfg) {
         this.level = level;
         this.seed = seed;
         this.x0 = x0;
         this.z0 = z0;
         this.boxes = boxes;
+        this.filterCfg = (filterCfg != null && !filterCfg.disabledDecorByBiome().isEmpty()) ? filterCfg : null;
+    }
+
+    private boolean decorAllowed(int x, int y, int z) {
+        if (filterCfg == null) return true;
+        var holder = chunk != null && inside(x, z) && y >= chunk.getMinY() && y < chunk.getMinY() + chunk.getHeight()
+                ? chunk.getBiome(x, y, z)
+                : level.getBiome(at.set(x, y, z));
+        String bid = holder.unwrapKey().map(k -> k.identifier().toString()).orElse("");
+        return filterCfg.isDecorEnabled(bid, dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.CAVE_DECOR);
+    }
+
+    private boolean decorAllowedRange(int x, int yLo, int yHi, int z) {
+        if (filterCfg == null) return true;
+        for (int y = yLo; y <= yHi; y++) {
+            if (!decorAllowed(x, y, z)) return false;
+        }
+        return true;
     }
 
     private boolean inside(int x, int z) { return ((x - x0) | (z - z0)) >>> 4 == 0; }
@@ -71,6 +95,7 @@ final class TubeInterior {
             if (t[2] > 0) {
                 // A blocked shaft or a flow buried by later terrain cannot support a garden.
                 if (surface[c] != floor + 1 || !basalt(get(x, floor, z))) continue;
+                if (!decorAllowedRange(x, floor, floor + 2, z)) continue;
                 String id = chunk.getBiome(x, ground[c], z)
                         .unwrapKey().map(k -> k.identifier().toString()).orElse("");
                 if (climate[c] == Setting.ARCTIC || id.equals(LandBiomeRules.TUNDRA)
@@ -81,6 +106,7 @@ final class TubeInterior {
                 continue;
             }
             if (top < floor + 2 || top >= surface[c] - 1) continue;
+            if (!decorAllowedRange(x, floor, top, z)) continue;
             boolean rim = nextToWindow(spans, i);
             boolean humid = !climate[c].arid && climate[c] != Setting.ARCTIC && climate[c] != Setting.ALPINE;
             column(x, floor, top, z, surface[c], humid, rim);
@@ -219,7 +245,7 @@ final class TubeInterior {
             int n = 0;
             while (n < length && base + n <= floor + 9 && get(x, base + n, z).isAir()
                     && wall(get(bx, base + n, bz))) n++;
-            if (n < 2) continue;
+            if (n < 2 || !decorAllowedRange(x, base, base + n - 1, z)) continue;
             BlockState vine = Blocks.VINE.defaultBlockState().setValue(VineBlock.getPropertyForFace(d), true);
             for (int j = n - 1; j >= 0; j--) if (!put(x, base + j, z, vine)) break;
             return;

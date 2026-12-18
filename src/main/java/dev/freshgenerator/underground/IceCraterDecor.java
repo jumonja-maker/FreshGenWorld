@@ -19,7 +19,9 @@ final class IceCraterDecor {
     private IceCraterDecor() { }
 
     static boolean thermal(List<IceLavaCraters.Crater> craters, int x, int y, int z) {
-        for (var c : craters) if (c.containsThermal(x, y, z)) return true;
+        for (int i = 0, n = craters.size(); i < n; i++) {
+            if (craters.get(i).containsThermal(x, y, z)) return true;
+        }
         return false;
     }
 

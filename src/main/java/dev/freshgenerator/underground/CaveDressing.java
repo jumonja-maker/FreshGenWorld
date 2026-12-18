@@ -62,10 +62,10 @@ final class CaveDressing {
     private static final int M = SLIDE_REACH;
 
     static void dress(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, int lo, int hi, int[] surface, int[] ground, HydroField field,
-                      UnderLayers layers, CaveDecor.Cols cols, long seed, int[] kind, int cells, int minY,
+                      UnderLayers layers, CaveDecor.Cols cols, long seed, int[] kind, boolean[] decorAllowed, int cells, int minY,
                       boolean[] tubed, boolean[] throat, BlockPos.MutableBlockPos p) {
         if (hi <= lo) return;
-        Ctx ctx = new Ctx(level, chunk, x0, z0, p);
+        Ctx ctx = new Ctx(level, chunk, x0, z0, p, decorAllowed, cells);
         Place at = new Place();
         at.seed = seed;
         at.mouths = mouths(level, field, x0, z0, surface, ground, p);
@@ -75,11 +75,13 @@ final class CaveDressing {
         int bottom = chunk.getMinY(), sections = chunk.getSectionsCount();
         boolean[] airy = new boolean[sections];
         for (int i = 0; i < airy.length; i++) airy[i] = CaveDecor.mayAir(chunk.getSection(i));
-        // The cells of the special caves and those by the hot bottom or a sulfur plume (nearHot), once per chunk.
+        // The cells of the special caves, cells by the hot bottom or a sulfur plume (nearHot), and cells with CAVE_DECOR disabled.
         boolean[] skip = new boolean[16 * cells];
         for (int cy = 0; cy < cells; cy++) for (int cz = 0; cz < 4; cz++) for (int cx = 0; cx < 4; cx++) {
             int i = (cy * 4 + cz) * 4 + cx;
-            skip[i] = kind[i] != CaveDecor.NONE || nearHot(kind, cells, x0, z0, minY, x0 + cx * 4, minY + cy * 4, z0 + cz * 4);
+            skip[i] = kind[i] != CaveDecor.NONE
+                    || (decorAllowed != null && !decorAllowed[i])
+                    || nearHot(kind, cells, x0, z0, minY, x0 + cx * 4, minY + cy * 4, z0 + cz * 4);
         }
         for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
             int c = dz << 4 | dx, x = x0 + dx, z = z0 + dz;
@@ -149,7 +151,7 @@ final class CaveDressing {
                 && (up.is(BlockTags.BASE_STONE_OVERWORLD) || up.is(BlockTags.DIRT))
                 && CaveDecor.noise(seed, 55, x, z, 7) > -0.05 && !ctx.nearArtificial(x, y, z)) {
             double fade = 1 - (double) depth / (VINE_DEPTH + 4);
-            if (u < (at.tropical ? 0.3 : 0.12) * fade) {
+            if (u < (at.tropical ? 0.3 : 0.12) * fade && ctx.allowedRange(x, y - 6, y + 1, z)) {
                 ctx.set(x, y + 1, z, Blocks.MOSS_BLOCK.defaultBlockState());
                 caveVine(ctx, seed, x, y, z);
                 return;
@@ -268,9 +270,11 @@ final class CaveDressing {
     private static void speleothems(Ctx ctx, long seed, int x, int y, int z, BlockState root) {
         int run = ctx.airDown(x, y, z, 24);
         if (run < 3) return;
+        int floorY = y - run;   // the block under the air run
+        // Check whole multi-block speleothem range before writing a single block when per-biome filter is active
+        if (!ctx.allowedRange(x, floorY + 1, y + 1, z)) return;
         double a = CaveDecor.unit(seed ^ 0x57A1L, x, y, z), b = CaveDecor.unit(seed ^ 0x57A2L, x, y, z);
         if (root.is(BlockTags.BASE_STONE_OVERWORLD) && a < 0.45) ctx.set(x, y + 1, z, Blocks.DRIPSTONE_BLOCK.defaultBlockState());
-        int floorY = y - run;   // the block under the air run
         boolean floor = run < 24 && ctx.rock(x, floorY, z) && natural(ctx.get(x, floorY, z));
         if (floor && run <= 6 && b < 0.22) {
             // A column: the stalactite and the stalagmite meet.
@@ -289,7 +293,7 @@ final class CaveDressing {
     }
     private static void stalagmite(Ctx ctx, int x, int y, int z, int len, int room) {
         int m = Math.min(len, room - 1);
-        if (m >= 1) column(ctx, x, y, z, m, Direction.UP, false);
+        if (m >= 1 && ctx.allowedRange(x, y, y + m - 1, z)) column(ctx, x, y, z, m, Direction.UP, false);
     }
     /** A speleothem of len blocks from (x, y, z) towards its tip (down from a roof, up from a floor), with the thickness the
      * game gives it (PointedDripstoneBlock): base, middle, frustum, tip (tip_merge where it meets another). */
@@ -317,7 +321,7 @@ final class CaveDressing {
     private static void caveVine(Ctx ctx, long seed, int x, int y, int z) {
         int run = ctx.airDown(x, y, z, 10);
         int len = Math.min(2 + (int) (CaveDecor.unit(seed ^ 0xC7E5L, x, y, z) * 6), run - 2);
-        if (len < 1) return;
+        if (len < 1 || !ctx.allowedRange(x, y - len + 1, y + 1, z)) return;
         for (int i = 0; i < len; i++) {
             boolean berries = CaveDecor.unit(seed ^ 0xBE7L, x, y - i, z) < 0.12;
             BlockState b = i == len - 1 ? Blocks.CAVE_VINES.defaultBlockState().setValue(GrowingPlantHeadBlock.AGE, 25)
@@ -404,11 +408,20 @@ final class CaveDressing {
     /** The blocks of the chunk being dressed (and of its neighbours, read through the region where a rule looks across). */
     private static final class Ctx {
         final WorldGenLevel level; final ChunkAccess chunk; final LevelChunkSection[] sections; final int x0, z0, minY, maxY; final BlockPos.MutableBlockPos p;
+        final boolean[] decorAllowed; final int cells;
         final java.util.IdentityHashMap<Block, Boolean> artCache = new java.util.IdentityHashMap<>(32);
         final java.util.IdentityHashMap<Block, Boolean> natCache = new java.util.IdentityHashMap<>(32);
-        Ctx(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos p) {
+        Ctx(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, BlockPos.MutableBlockPos p, boolean[] decorAllowed, int cells) {
             this.level = level; this.chunk = chunk; this.sections = chunk.getSections();
             this.x0 = x0; this.z0 = z0; this.minY = chunk.getMinY(); this.maxY = minY + chunk.getHeight(); this.p = p;
+            this.decorAllowed = decorAllowed; this.cells = cells;
+        }
+        boolean allowedRange(int x, int yLo, int yHi, int z) {
+            if (decorAllowed == null) return true;
+            for (int y = yLo; y <= yHi; y++) {
+                if (!CaveDecor.allowedAt(decorAllowed, cells, x0, z0, minY, x, y, z)) return false;
+            }
+            return true;
         }
         boolean inside(int x, int z) { int dx = x - x0, dz = z - z0; return (dx | dz) >= 0 && dx < 16 && dz < 16; }
         BlockState get(int x, int y, int z) {

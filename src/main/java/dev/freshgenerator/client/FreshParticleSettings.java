@@ -3,22 +3,27 @@ package dev.freshgenerator.client;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import net.fabricmc.loader.api.FabricLoader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 /**
  * Persistent client-side configuration for FreshGenerator's wind-driven leaves,
  * multi-spectrum physical rain, and nocturnal azalea fireflies.
  */
 public final class FreshParticleSettings {
+    private static final Logger LOG = LoggerFactory.getLogger("FreshGenerator");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String FILE_NAME = "freshgenerator_particles.json";
+    public static final long MAX_CONFIG_BYTES = 2L * 1024L * 1024L;
 
-    public static final int MIN_LEAF_AMOUNT = 0, MAX_LEAF_AMOUNT = 200;
-    public static final int MIN_LEAF_DISTANCE = 32, MAX_LEAF_DISTANCE = 256;
+    public static final int MIN_LEAF_AMOUNT = 0, MAX_LEAF_AMOUNT = 300;
+    public static final int MIN_LEAF_DISTANCE = 32, MAX_LEAF_DISTANCE = 1024;
     public static final int MIN_RAIN_DENSITY = 0, MAX_RAIN_DENSITY = 150;
     public static final int MIN_RAIN_DISTANCE = 12, MAX_RAIN_DISTANCE = 40;
     public static final int MIN_FIREFLY_AMOUNT = 0, MAX_FIREFLY_AMOUNT = 200;
@@ -28,7 +33,7 @@ public final class FreshParticleSettings {
 
     private boolean leavesEnabled = true;
     private int leafAmountPercent = 100;
-    private int leafRenderDistance = 256;
+    private int leafRenderDistance = 512;
 
     private boolean physicalRainEnabled = true;
     private int rainDensityPercent = 100;
@@ -63,11 +68,15 @@ public final class FreshParticleSettings {
         FreshParticleSettings s = new FreshParticleSettings();
         if (path != null && Files.isRegularFile(path)) {
             try {
+                long size = Files.size(path);
+                if (size > MAX_CONFIG_BYTES) {
+                    throw new IOException("Particle config exceeds " + MAX_CONFIG_BYTES + " bytes (" + size + ")");
+                }
                 String json = Files.readString(path, StandardCharsets.UTF_8);
                 FreshParticleSettings parsed = GSON.fromJson(json, FreshParticleSettings.class);
                 if (parsed != null) s = parsed;
-            } catch (Exception ignored) {
-                // Fall back cleanly to defaults if the file is malformed
+            } catch (Exception e) {
+                LOG.warn("FreshGenerator: failed to read {}, using default particle settings: {}", path, e.toString());
             }
         }
         s.clampAll();
@@ -81,18 +90,27 @@ public final class FreshParticleSettings {
     public void saveTo(Path path) {
         clampAll();
         if (path == null) return;
+        Path tmp = null;
         try {
             Path parent = path.getParent();
             if (parent != null) Files.createDirectories(parent);
-            Files.writeString(path, GSON.toJson(this), StandardCharsets.UTF_8);
-        } catch (IOException ignored) {
+            tmp = path.resolveSibling(path.getFileName().toString() + ".tmp");
+            Files.writeString(tmp, GSON.toJson(this), StandardCharsets.UTF_8);
+            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            tmp = null;
+        } catch (IOException e) {
+            LOG.warn("FreshGenerator: failed to save particle settings to {}: {}", path, e.toString());
+        } finally {
+            if (tmp != null) {
+                try { Files.deleteIfExists(tmp); } catch (IOException ignored) { }
+            }
         }
     }
 
     public void resetDefaults() {
         leavesEnabled = true;
         leafAmountPercent = 100;
-        leafRenderDistance = 256;
+        leafRenderDistance = 512;
         physicalRainEnabled = true;
         rainDensityPercent = 100;
         rainRenderDistance = 28;
@@ -109,6 +127,15 @@ public final class FreshParticleSettings {
         rainRenderDistance = Math.clamp(rainRenderDistance, MIN_RAIN_DISTANCE, MAX_RAIN_DISTANCE);
         fireflyAmountPercent = Math.clamp(fireflyAmountPercent, MIN_FIREFLY_AMOUNT, MAX_FIREFLY_AMOUNT);
         fireflyRenderDistance = Math.clamp(fireflyRenderDistance, MIN_FIREFLY_DISTANCE, MAX_FIREFLY_DISTANCE);
+    }
+
+    /**
+     * Computes effective particle cap while strictly honoring {@code baseCap == 0} (e.g. Minecraft's
+     * {@code MINIMAL} particle mode), disabled toggles, and {@code 0%} density sliders.
+     */
+    public static int effectiveParticleCap(int baseCap, boolean enabled, int percent) {
+        if (!enabled || baseCap <= 0 || percent <= 0) return 0;
+        return Math.max(1, Math.round(baseCap * (percent / 100.0f)));
     }
 
     public boolean leavesEnabled() { return leavesEnabled; }

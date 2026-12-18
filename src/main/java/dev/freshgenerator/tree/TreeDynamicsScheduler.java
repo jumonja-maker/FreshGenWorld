@@ -148,7 +148,8 @@ public final class TreeDynamicsScheduler {
     }
 
     private static boolean active(ServerLevel level) {
-        return level.dimension() == Level.OVERWORLD && FreshWorld.is(level.getChunkSource().getGenerator());
+        return level != null && dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(
+                level, level.getChunkSource().getGenerator());
     }
 
     /** LevelChunk.postProcessGeneration also passes a ServerLevel to shape updates. The ticking
@@ -171,13 +172,15 @@ public final class TreeDynamicsScheduler {
     }
 
     public static void enqueue(ServerLevel level, BlockPos soil, Trigger trigger) {
-        if (active(level)) QUEUES.computeIfAbsent(level, l -> new WorkQueue())
-                .offer(soil.asLong(), trigger, 0, level.getGameTime());
+        if (level != null && level.getServer().isSameThread() && active(level))
+            QUEUES.computeIfAbsent(level, l -> new WorkQueue())
+                    .offer(soil.asLong(), trigger, 0, level.getGameTime());
     }
 
     public static void enqueueFire(ServerLevel level, BlockPos soil, int damage) {
-        if (damage > 0 && active(level)) QUEUES.computeIfAbsent(level, l -> new WorkQueue())
-                .offer(soil.asLong(), Trigger.FIRE, Math.min(damage, 15), level.getGameTime());
+        if (damage > 0 && level != null && level.getServer().isSameThread() && active(level))
+            QUEUES.computeIfAbsent(level, l -> new WorkQueue())
+                    .offer(soil.asLong(), Trigger.FIRE, Math.min(damage, 15), level.getGameTime());
     }
 
     public static int pending(ServerLevel level) {
@@ -194,6 +197,7 @@ public final class TreeDynamicsScheduler {
     }
 
     static void forget(ServerLevel level, BlockPos soil) {
+        if (level == null || !level.getServer().isSameThread()) return;
         var q = QUEUES.get(level);
         if (q != null) q.forget(soil.asLong());
     }

@@ -143,12 +143,26 @@ class LeafVisualProfileTest {
     }
 
     @Test void refreshBudgetChangesOnlySamplingLatency() {
-        assertEquals(2000, LeafFallEngine.limit(ParticleStatus.ALL));
-        assertEquals(700, LeafFallEngine.limit(ParticleStatus.DECREASED));
+        assertEquals(6000, LeafFallEngine.limit(ParticleStatus.ALL));
+        assertEquals(2000, LeafFallEngine.limit(ParticleStatus.DECREASED));
         assertEquals(0, LeafFallEngine.limit(ParticleStatus.MINIMAL));
         for (int center : new int[]{-20004, -1, 0, 100, 20_000_001}) {
             assertEquals(experiment(55, center), experiment(72, center));
         }
+    }
+
+    @Test void longRangeCanopyMemoryRetains1000BlockUpwindForestsAndPrunesBeyond1600() {
+        var mem = new LongRangeCanopyMemory();
+        mem.record(0, 0, LeafVisualProfile.CHERRY, 0xfff7b9dc, LeafVisualProfile.BIRCH, 0xff80a755, 0.75f, 0.65f, 96);
+        mem.record(62, 0, LeafVisualProfile.RED_POPLAR, 0xffd43c2f, null, 0, 1.0f, 0.55f, 88); // 992 blocks away!
+        var found = mem.lookupNear(992, 0);
+        assertNotNull(found);
+        assertEquals(LeafVisualProfile.RED_POPLAR, found.primary());
+        assertEquals(0xffd43c2f, found.primaryTint());
+        assertEquals(88, found.meanTopY());
+        // Survives pruning around player at (0, 0) since 992 < 1,664 blocks
+        mem.pruneFar(0, 0);
+        assertNotNull(mem.lookupNear(992, 0));
     }
 
     private static int experiment(int probes, int center) {

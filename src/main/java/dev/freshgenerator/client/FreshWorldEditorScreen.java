@@ -726,8 +726,8 @@ public final class FreshWorldEditorScreen extends Screen {
         String tooltipKey = "worldeditor.freshgenerator.decor." + cat.name().toLowerCase(Locale.ROOT) + ".tooltip";
         return Button.builder(CommonComponents.EMPTY, btn -> {
             String bid = currentBiomeId();
-            int mask = liveSnapshot.disabledDecorMask(bid);
-            boolean currentlyOwnEnabled = (mask & cat.bit()) == 0;
+            int ownMask = liveSnapshot.ownDisabledDecorMask(bid);
+            boolean currentlyOwnEnabled = (ownMask & cat.bit()) == 0;
             builder.setDecorEnabled(bid, cat, !currentlyOwnEnabled);
             refreshSnapshot();
             refreshDecorControlsInPlace();
@@ -745,8 +745,8 @@ public final class FreshWorldEditorScreen extends Screen {
                     "(" + (selectedBiomeIndex + 1) + "/" + filteredBiomes.size() + ") " + bc.displayLabel() + badge));
         }
         String bid = currentBiomeId();
-        int ownMask = liveSnapshot.disabledDecorMask(bid);
-        int globalMask = "*".equals(bid) ? 0 : liveSnapshot.disabledDecorMask("*");
+        int ownMask = liveSnapshot.ownDisabledDecorMask(bid);
+        int globalMask = "*".equals(bid) ? 0 : liveSnapshot.ownDisabledDecorMask("*");
         DecorCategory[] cats = DecorCategory.values();
         for (int i = 0; i < decorToggleButtons.size() && i < cats.length; i++) {
             DecorCategory cat = cats[i];
@@ -1014,6 +1014,12 @@ public final class FreshWorldEditorScreen extends Screen {
         }
     }
 
+    public static String externalPreviewSubtitleKey(FreshWorldConfig c) {
+        return c != null && c.allowLivingSystemsOnForeignTerrain() && c.dynamicTreesEnabled()
+                ? "worldeditor.freshgenerator.preview.external_living_on"
+                : "worldeditor.freshgenerator.preview.external_living_off";
+    }
+
     private void drawCrossSectionPreview(GuiGraphicsExtractor g) {
         int pw = Math.min(this.width - 24, 620);
         int px = (this.width - pw) / 2;
@@ -1052,9 +1058,7 @@ public final class FreshWorldEditorScreen extends Screen {
                     Component.translatable("worldeditor.freshgenerator.preview.external_terrain"),
                     px + pw / 2, py + ph / 2 - 9, 0xFFFFCC66);
             g.centeredText(this.font,
-                    Component.translatable(c.allowLivingSystemsOnForeignTerrain()
-                            ? "worldeditor.freshgenerator.preview.external_living_on"
-                            : "worldeditor.freshgenerator.preview.external_living_off"),
+                    Component.translatable(externalPreviewSubtitleKey(c)),
                     px + pw / 2, py + ph / 2 + 3, 0xFF88EEAA);
             g.outline(px, py, pw, ph, 0xFF5A738E);
             return;

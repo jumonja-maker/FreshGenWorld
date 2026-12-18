@@ -138,19 +138,34 @@ public final class HydroMouth {
             // Each distributary splits off at a point of its own down the stem (a branching, not a fan from one point).
             int si = Math.max(coast + 4, ai - k * (3 + (int) (unit(h, 20 + k) * 4)));
             double[] sp = stem.get(si);
-            double cx = sp[0] + (ex - sp[0]) * 0.45 + tx * side * 0.25, cz = sp[1] + (ez - sp[1]) * 0.45 + tz * side * 0.25;
+            double ctrlAlong = 0.38 + 0.22 * unit(h, 25 + k);
+            double ctrlSide = 0.20 + 0.22 * unit(h, 28 + k);
+            double cx = sp[0] + (ex - sp[0]) * ctrlAlong + tx * side * ctrlSide, cz = sp[1] + (ez - sp[1]) * ctrlAlong + tz * side * ctrlSide;
             double len = Math.hypot(ex - sp[0], ez - sp[1]);
-            int pts = Math.max(4, (int) Math.ceil(len / STEP));
+            int pts = Math.max(6, (int) Math.ceil(len / STEP));
             double[] px = new double[pts + 1], pz = new double[pts + 1], ph = new double[pts + 1];
             boolean ok = true;
             double hw0 = Math.max(1.5, w * (0.25 + 0.15 * unit(h, 30 + k)));
+            double absSide = Math.abs(side), sideSign = Math.signum(side);
+            double f1 = 1.6 + unit(h, 40 + k) * 1.4, p1 = unit(h, 50 + k) * 6.283185;
+            double a1 = Math.min(absSide * 0.26, 6.0 + 5.0 * unit(h, 60 + k));
+            double f2 = 3.2 + unit(h, 70 + k) * 2.0, p2 = unit(h, 80 + k) * 6.283185;
+            double a2 = Math.min(absSide * 0.09, 2.0 + 2.0 * unit(h, 90 + k));
+            double wp = unit(h, 100 + k) * 6.283185;
             for (int i = 0; i <= pts && ok; i++) {
                 double t = i / (double) pts, it = 1 - t;
                 double bx = it * it * sp[0] + 2 * it * t * cx + t * t * ex, bz = it * it * sp[1] + 2 * it * t * cz + t * t * ez;
-                // A gentle meander.
-                double wob = Math.sin(t * Math.PI * (2.5 + unit(h, 40 + k) * 2) + unit(h, 50 + k) * 6.28) * (7 + 6 * unit(h, 60 + k)) * Math.sin(Math.PI * t);
+                // Two-harmonic organic meander with smooth bifurcation onset and strict half-plane bound
+                // so distributaries form curved bars and lobes without ever looping back across the main stem.
+                double s = Math.sin(Math.PI * t);
+                double env = s * Math.sqrt(Math.max(0, s));
+                double wob = (Math.sin(t * Math.PI * f1 + p1) * a1 + Math.sin(t * Math.PI * f2 + p2) * a2) * env;
+                double bLat = ((bx - sp[0]) * tx + (bz - sp[1]) * tz) * sideSign;
+                double maxBack = Math.max(0, bLat) * 0.70;
+                if (wob * sideSign < -maxBack) wob = -sideSign * maxBack;
                 px[i] = bx + tx * wob; pz[i] = bz + tz * wob;
-                ph[i] = hw0 * (1 + 0.5 * t);
+                double swell = 1 + 0.20 * Math.sin(t * Math.PI * 3.5 + wp) * env;
+                ph[i] = Math.max(1.4, hw0 * (0.9 + 0.55 * t) * swell);
                 double g = m.terrain.at(px[i], pz[i]);
                 if (i > 1 && g > DELTA_LOW + 1.5) ok = false;          // no hill in the way: a delta plain only
             }
@@ -206,6 +221,11 @@ public final class HydroMouth {
             if (x < cMinX[c] - 20 || x > cMaxX[c] + 20 || z < cMinZ[c] - 20 || z > cMaxZ[c] + 20) continue;
             nearest(xs[c], zs[c], half[c], x, z, tmp);
             double d = tmp[0], hw = tmp[1], t = tmp[2];
+            if (delta) {
+                // Subtle natural bank irregularity along delta sandbars (avoids crisp ruler-drawn channel banks).
+                double bankJag = 0.65 * Math.sin(x * 0.23 + z * 0.17 + c * 2.1) + 0.35 * Math.cos(x * 0.11 - z * 0.29 - c * 1.3);
+                hw = Math.max(1.2, hw + bankJag);
+            }
             edge = Math.min(edge, d - hw);
             if (d < hw) {
                 double q = d / hw, depth = delta ? 1.5 + 1.5 * (1 - q * q) : 2 + (3 + 3 * t) * (1 - q * q);

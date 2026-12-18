@@ -56,10 +56,17 @@ public final class TreeSiteSampler {
     /** Live physiology and decomposition use the forest's own island-corrected climate.
      * Sample only two fields, without invoking the stand, road, or hydrology planners. */
     public static Climate climate(ServerLevel level, BlockPos soil) {
+        return climate((WorldGenLevel) level, soil);
+    }
+
+    /** Worldgen-safe overload: on external terrain uses {@code world.getBiome(soil)} instead of
+     * {@code ServerLevel.getBiome(soil)} so {@link net.minecraft.server.level.WorldGenRegion} calls never deadlock. */
+    public static Climate climate(WorldGenLevel world, BlockPos soil) {
+        var level = world.getLevel();
         var gen = level.getChunkSource().getGenerator();
         if (!dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level, gen)) return new Climate(0, 0);
         if (!FreshWorld.is(gen)) {
-            var b = level.getBiome(soil).value();
+            var b = world.getBiome(soil).value();
             double bt = Math.clamp((b.getBaseTemperature() - 0.55) * 1.1, -1.0, 1.0);
             double bm = b.hasPrecipitation() ? 0.25 : -0.55;
             return new Climate(SnowLine.effective(bt, soil.getY()), bm);
@@ -118,15 +125,17 @@ public final class TreeSiteSampler {
         return c.wet() ? 0 : Math.min(32, c.wetDistance);
     }
 
-    private static double snowMargin(double t, int x, int y, int z, int lo, int hi) {
+    public static double snowMargin(SnowCover.Field snow, int x, int y, int z, int lo, int hi) {
+        if (snow == null) return 96;
+        double t = snow.temperature(x, z);
         if (!Double.isFinite(t)) return 96;
-        // Same predicate as SnowLine.cold, with the horizontal noise sampled once for the search.
+        // Same predicate as SnowLine.cold / SnowCover.Field.isCold, with the horizontal noise sampled once for the search.
         double off = SnowLine.EDGE * SnowLine.edge(x, z), patch = SnowLine.PATCH * SnowLine.patch(x, z);
-        if (SnowLine.effective(t, hi + off) + patch >= SnowLine.threshold(t, hi + off)) return hi + 96 - y;
+        if (snow.effective(t, hi + off) + patch >= snow.threshold(t, hi + off)) return hi + 96 - y;
         while (lo < hi) {
             int mid = lo + ((hi - lo) >>> 1);
             double h = mid + off;
-            if (SnowLine.effective(t, h) + patch < SnowLine.threshold(t, h)) hi = mid;
+            if (snow.effective(t, h) + patch < snow.threshold(t, h)) hi = mid;
             else lo = mid + 1;
         }
         return lo - y;
@@ -136,7 +145,10 @@ public final class TreeSiteSampler {
         if (f.water == null || !server.structureManager().shouldGenerateStructures() || RoadNetwork.isPlanning()) return 0.0;
         RoadNetwork net = RoadNetwork.of(server, f.generator, f.state);
         if (net == null) return 0.0;
-        var roads = net.roadsAt(f.state, f.water, x >> 4, z >> 4);
+        // Never block the live server tick thread (sapling growth / bonemeal) on uncached village/road planning.
+        var roads = server.getServer().isSameThread()
+                ? net.cachedRoadsAt(f.state, x >> 4, z >> 4)
+                : net.roadsAt(f.state, f.water, x >> 4, z >> 4);
         if (roads.isEmpty()) return 0.0;
         double minDist2 = 24.0 * 24.0;
         for (var road : roads) {
@@ -170,7 +182,7 @@ public final class TreeSiteSampler {
             int wy = c.wet() ? c.water : c.nearWater;
             if (wy != HydroModel.NO_WATER) above = y - wy;
         }
-        double margin = f.snow == null ? 96 : snowMargin(f.snow.temperature(x, z), x, y, z, server.getMinY(), server.getMaxY());
+        double margin = snowMargin(f.snow, x, y, z, server.getMinY(), server.getMaxY());
         double cratonW = f.craton.weight(x, z);
         double karstW = f.landforms == null ? 0.0 : Math.clamp((f.landforms.karst(x, z) - Landforms.KARST) / 0.45, 0.0, 1.0);
         double disturb = f.landforms == null ? 0.0 : f.landforms.ecologicalDisturbance(x, z);
@@ -327,7 +339,7 @@ public final class TreeSiteSampler {
         var site = new ForestEcology.Site(y, waterRef, slopeMag, rawConvex, t, m, shore, edge);
         var prof = ForestGrowth.sample(seed ^ 0x6F7265737445434FL, x, z, fam, site, habitat);
         double competition = Math.clamp(prof.competition() * .72 + .28 * covered / 4, 0, 1);
-        double margin = f.snow == null ? 96 : snowMargin(f.snow.temperature(x, z), x, y, z, world.getMinY(), world.getMaxY());
+        double margin = snowMargin(f.snow, x, y, z, world.getMinY(), world.getMaxY());
 
         ForestStandModel.State stand = ForestStandModel.evaluate(new ForestStandModel.Inputs(
                 seed, x, y, z, biome, slopeMag, convex, t, m, margin, wd, above, aquifer,

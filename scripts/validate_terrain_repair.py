@@ -12,7 +12,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = '1.0.0'
+VERSION = '1.0.5'
 CANDIDATE = ROOT / f'build/libs/FreshGenerator-Fabric-26.4-{VERSION}.jar'
 BASELINE = ROOT.parent / 'FreshGenerator-Workspace/release-0.9.1/baseline-0.9.0-alpha.1.jar'
 DIST_BASELINE = ROOT / 'dist/FreshGenerator-Fabric-26.3-0.9.0-alpha.1.jar'
@@ -221,9 +221,9 @@ LEAVES_WIND_TEXTURES = {
 }
 LEAVES_WIND_CLIENT_MIXINS = (
     'ClientLevelRainSplashMixin', 'CreateWorldScreenMixin', 'FallingParticlesLeavesBlockMixin',
-    'OptionsScreenParticlesMixin',
+    'OptionsScreenParticlesMixin', 'ParticleEngineRejectMixin',
     'WeatherEffectRendererMixin', 'WeatherRenderStateMixin',
-    'WorldCreationUiStateMixin', 'WorldTypeEntryMixin',
+    'WorldCreationUiStateMixin', 'WorldListEntryRecreateMixin', 'WorldTypeEntryMixin',
 )
 WORLD_EDITOR_CLIENT_PREFIXES = (
     CLASS + 'client/FreshWorldEditorScreen',
@@ -234,6 +234,7 @@ WORLD_EDITOR_CLIENT_PREFIXES = (
 WORLD_EDITOR_ADDED = frozenset({
     'data/terrablender/tags/dimension_type/overworld_regions.json',
     CLASS + 'forest/ForestEnvironment$1.class',
+    CLASS + 'mixin/DedicatedServerTemplateMixin.class',
     CLASS + 'mixin/MinecraftServerWorldConfigMixin.class',
     CLASS + 'mixin/TerraBlenderCompatMixin.class',
     CLASS + 'mixin/VillageWaterMixin$1.class',
@@ -242,21 +243,39 @@ LEAVES_WIND_ADDED = frozenset(
     set(LEAVES_WIND_TEXTURES)
     | {CLASS + 'mixin/client/' + n + '.class' for n in LEAVES_WIND_CLIENT_MIXINS}
     | {CLASS + 'core/climate/' + n + '.class' for n in (
-        'LeafAerodynamics', 'LeafAerodynamics$Profile', 'LeafAerodynamics$WetCrown',
+        'CrownSheddingModel', 'CrownSheddingModel$1', 'CrownSheddingModel$ChannelState',
+        'CrownSheddingModel$DiurnalMode', 'CrownSheddingModel$SpeciesWearProfile',
+        'LeafAerodynamics', 'LeafAerodynamics$Profile', 'LeafAerodynamics$SpeciesPhysics', 'LeafAerodynamics$WetCrown',
         'ObstacleDeflection',
         'RainSpectrum', 'RainSpectrum$Regime',
-        'WindField', 'WindField$Phase', 'WindField$Wind')}
+        'WindField', 'WindField$Phase', 'WindField$TickParams', 'WindField$Wind',
+        'WorldPrecipitationTracker')}
     | {CLASS + 'client/' + n + '.class' for n in (
         'AerodynamicLeafParticle', 'AerodynamicLeafParticle$1',
         'AzaleaFireflyEngine', 'AzaleaFireflyEngine$1',
         'AzaleaFireflyEngine$ChunkAnchors', 'AzaleaFireflyEngine$CrownAnchor',
         'AzaleaFireflyEngine$CrownShape', 'AzaleaFireflyEngine$FireflyEntry',
         'AzaleaFireflyParticle',
-        'ChunkCanopyIndex', 'ChunkCanopyIndex$Entry', 'ChunkCanopyIndex$Pick',
-        'ClientWindState', 'FreshParticleSettings', 'FreshParticlesScreen', 'FreshParticlesScreen$IntSlider', 'FreshWeatherState',
+        'ChunkCanopyIndex', 'ChunkCanopyIndex$BlockLookup', 'ChunkCanopyIndex$BuildScratch', 'ChunkCanopyIndex$Entry',
+        'ChunkCanopyIndex$LevelBlockLookup', 'ChunkCanopyIndex$OwnerCluster',
+        'ChunkCanopyIndex$Pick', 'ChunkCanopyIndex$SupportAnchor',
+        'ClientWindState', 'ClientWindState$1', 'ClientWindState$ChunkTerrain',
+        'ClientWindState$ChunkVersionMap', 'ClientWindState$CrownSweepController',
+        'ClientWindState$GridNodeCell', 'ClientWindState$LeafCanopySubsystem', 'ClientWindState$RingNodeCell',
+        'ClientWindState$ScalarCellLookup',
+        'CrownWearTracker', 'CrownWearTracker$1', 'CrownWearTracker$ChunkContribution',
+        'CrownWearTracker$DormantRecord', 'CrownWearTracker$OwnerKey',
+        'CrownWearTracker$OwnerState', 'CrownWearTracker$OwnerStatus',
+        'CrownWearTracker$OwnerTerrainCache', 'CrownWearTracker$ParkedCrown', 'CrownWearTracker$PhysicalSampler',
+        'CrownWearTracker$SpatialCell',
+        'FreshManagedParticle',
+        'FreshParticleSettings', 'FreshParticlesScreen', 'FreshParticlesScreen$IntSlider', 'FreshWeatherState',
         'LeafFallEngine', 'LeafFallEngine$1', 'LeafFallEngine$Column', 'LeafFallEngine$Ticket',
+        'LeafFallEngine$UpwindSourceDecision',
         'LeafHorizon', 'LeafHorizon$Target',
         'LeafVisualProfile', 'LeafVisualProfile$Shape',
+        'LongRangeCanopyMemory', 'LongRangeCanopyMemory$1', 'LongRangeCanopyMemory$ChunkSummary',
+        'LongRangeCanopyMemory$SourceKind', 'LongRangeCanopyMemory$TrajectoryKind',
         'PhysicalRainEngine', 'PhysicalRainEngine$1', 'PhysicalRainRenderer', 'RainTrace')}
 )
 CLIMATE_CHANGED = frozenset({DATA + 'landscape/climate/' + n + '.json' for n in ('regional_temperature', 'regional_vegetation', 'zone_temperature', 'biome_moisture',
@@ -456,6 +475,7 @@ def validate(candidate=CANDIDATE, baseline=None):
         require(any(n.endswith('underground/GeologyOres.class') for n in underground), 'Underground layers missing')
         require(any(n.endswith('landform/LandformDensity.class') for n in world) and any(n.endswith('karst/speleo/network.json') for n in world),
                 'World 1.0 layers missing')
+        require(CLASS + 'landform/CaveHallDensity$StateHolder.class' in world, 'Missing CaveHallDensity$StateHolder')
         tree_classes = {n for n in added if n.startswith(TREE_PACKAGES) and n.endswith('.class')}
         require(all(CLASS + n + '.class' in tree_classes for n in ('tree/TreeBlocks', 'tree/DynamicBranchBlock',
                 'tree/DynamicSurfaceRootBlock', 'tree/DynamicRootySoilBlock', 'core/tree/TreeGrowthSolver',

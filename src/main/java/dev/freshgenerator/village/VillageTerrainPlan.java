@@ -37,6 +37,7 @@ public final class VillageTerrainPlan {
     private final VillageTerrainModel model;
     /** Village plots of desert villages (sandstone walls). */
     private final Set<VillageTerrainModel.Site> desert;
+    private final boolean wallsEnabled;
     private DensitySampler height;
     private SamplerContext context;
     private dev.freshgenerator.core.hydro.HydroField hydrology;
@@ -44,11 +45,12 @@ public final class VillageTerrainPlan {
     /** Retaining walls per column (built on first use): lowest and highest wall block, none when the top is lower. */
     private int[] wallLo, wallHi;
     private boolean[] wallSand;
-    private VillageTerrainPlan() { x0=0; z0=0; columns=null; model=null; desert=Set.of(); }
+    private VillageTerrainPlan() { x0=0; z0=0; columns=null; model=null; desert=Set.of(); wallsEnabled=false; }
     private VillageTerrainPlan(ChunkPos pos, VillageTerrainModel model, NoiseGeneratorSettings settings, RandomState state,
                                Set<VillageTerrainModel.Site> desert) {
         x0=pos.getMinBlockX(); z0=pos.getMinBlockZ(); columns=new VillageTerrainModel.Column[256];
         this.model=model; this.desert=desert; seaLevel=settings.seaLevel();
+        this.wallsEnabled=dev.freshgenerator.underground.FreshWorldSettings.of(state).villageDetailsEnabled();
         var heightField=dev.freshgenerator.cave.DebugFields.find(settings,CaveAccessModel.HEIGHT_LABEL);
         if(heightField==null){
             // Settings without the shared terrain field: no grading here instead of a crash (code audit 24.11 F-4).
@@ -84,7 +86,7 @@ public final class VillageTerrainPlan {
      * - cobblestone with moss, sandstone in desert villages - from the lower ground up to under the top block. The block
      * the noise fill gives for a solid block of such a face, or null. */
     public net.minecraft.world.level.block.state.BlockState wall(int x,int y,int z) {
-        if(columns==null||model==null)return null;
+        if(!wallsEnabled||columns==null||model==null)return null;
         int dx=x-x0,dz=z-z0;
         if((dx|dz)<0||dx>=16||dz>=16||columns[dx*16+dz]==null)return null;
         if(wallLo==null)walls();

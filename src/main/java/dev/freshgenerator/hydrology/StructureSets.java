@@ -1,5 +1,8 @@
 package dev.freshgenerator.hydrology;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.mojang.serialization.JsonOps;
 import dev.freshgenerator.core.tree.FreshWorldConfig;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
@@ -101,7 +104,7 @@ public final class StructureSets {
             StructurePlacement placement = base.placement();
             if (freqPct != FreshWorldConfig.DEF_VILLAGE_FREQ
                     && placement instanceof RandomSpreadStructurePlacement spread) {
-                placement = scaleVillageSpread(spread, freqPct);
+                placement = scaleVillageSpread(spread, useFg, freqPct, cfg.villageSpreadFormulaVersion());
             }
             if (mergedEntries != base.structures() || placement != base.placement()) {
                 if (out == null) out = new ArrayList<>(list);
@@ -140,19 +143,102 @@ public final class StructureSets {
     }
 
     @SuppressWarnings("deprecation")
-    private static RandomSpreadStructurePlacement scaleVillageSpread(RandomSpreadStructurePlacement base, int freqPct) {
-        // Density scales as 1 / spacing^2 -> linear spacing scales by 1 / sqrt(freqPct / 100).
-        double factor = Math.sqrt(Math.clamp(freqPct, 10, 200) / 100.0);
-        int newSpacing = Math.clamp((int) Math.round(base.spacing() / factor), 10, 128);
-        int newSeparation = Math.clamp((int) Math.round(base.separation() / factor), 2, newSpacing - 2);
+    public static RandomSpreadStructurePlacement scaleVillageSpread(RandomSpreadStructurePlacement base, boolean useFg, int freqPct) {
+        return scaleVillageSpread(base, useFg, freqPct, FreshWorldConfig.VILLAGE_FORMULA_EXACT);
+    }
+
+    /**
+     * Scales a village {@link RandomSpreadStructurePlacement} to hit {@code freqPct}% of its base spatial density
+     * ({@code frequency / spacing^2}).
+     * <ul>
+     *   <li>{@link FreshWorldConfig#VILLAGE_FORMULA_EXACT} (v2, default for new worlds): solves spacing and
+     *       frequency jointly (decrementing spacing down to 10 whenever {@code reqFreq > 1.0}) for exact
+     *       density across {@code 1..200%} on both FreshGenerator and Vanilla grids, saturating cleanly when
+     *       {@code base.spacing() == 10 && baseFreq == 1.0f}.</li>
+     *   <li>{@link FreshWorldConfig#VILLAGE_FORMULA_LEGACY} (v1, preserved for 1.0.0 saves): keeps original
+     *       1.0.0 spacing/frequency behavior so existing worlds never shift villages.</li>
+     * </ul>
+     */
+    @SuppressWarnings("deprecation")
+    public static RandomSpreadStructurePlacement scaleVillageSpread(RandomSpreadStructurePlacement base,
+                                                                    boolean useFg, int freqPct, int formulaVersion) {
+        boolean legacy = formulaVersion == FreshWorldConfig.VILLAGE_FORMULA_LEGACY;
+        int baseSpacing = Math.max(1, base.spacing());
+        int baseSeparation = base.separation();
+
+        // Preserve original salt, reduction method, exclusion zone, locate offset, and spread type via codec.
+        try {
+            JsonElement encoded = RandomSpreadStructurePlacement.CODEC.codec()
+                    .encodeStart(JsonOps.INSTANCE, base).result().orElse(null);
+            if (encoded != null && encoded.isJsonObject()) {
+                JsonObject obj = encoded.getAsJsonObject();
+                // optionalFieldOf("frequency", 1.0f) omits "frequency" strictly when base.frequency() == 1.0f.
+                float baseFreq = obj.has("frequency") && obj.get("frequency").isJsonPrimitive()
+                        ? obj.get("frequency").getAsFloat()
+                        : 1.0f;
+                int newSpacing;
+                int newSeparation;
+                float scaledFreq;
+                if (legacy) {
+                    double factor = Math.sqrt(Math.clamp(freqPct, 10, 200) / 100.0);
+                    newSpacing = Math.clamp((int) Math.round(baseSpacing / factor), 10, 128);
+                    newSeparation = Math.clamp((int) Math.round(baseSeparation / factor), 2, newSpacing - 2);
+                    scaledFreq = freqPct > 100 ? Math.min(1.0f, baseFreq * (float) factor) : baseFreq;
+                } else {
+                    double scale = Math.clamp(freqPct, 1, 200) / 100.0;
+                    newSpacing = Math.clamp((int) Math.round(baseSpacing / Math.sqrt(scale)), 10, 128);
+                    if (baseFreq <= 0.0f) {
+                        scaledFreq = 0.0f;
+                    } else {
+                        double targetDensity = (baseFreq / ((double) baseSpacing * baseSpacing)) * scale;
+                        double reqFreq = targetDensity * newSpacing * newSpacing;
+                        while (reqFreq > 1.0 && newSpacing > 10) {
+                            newSpacing--;
+                            reqFreq = targetDensity * newSpacing * newSpacing;
+                        }
+                        scaledFreq = (float) Math.clamp(reqFreq, 0.0, 1.0);
+                    }
+                    newSeparation = Math.clamp(
+                            (int) Math.round(baseSeparation * ((double) newSpacing / baseSpacing)),
+                            2, Math.max(2, newSpacing - 2));
+                }
+                obj.addProperty("spacing", newSpacing);
+                obj.addProperty("separation", newSeparation);
+                obj.addProperty("frequency", scaledFreq);
+                RandomSpreadStructurePlacement parsed = RandomSpreadStructurePlacement.CODEC.codec()
+                        .parse(JsonOps.INSTANCE, obj).result().orElse(null);
+                if (parsed != null) return parsed;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        // Fallback if codec round-trip ever fails
+        float fallbackFreq = useFg ? 0.60f : 1.0f;
+        double scale = Math.clamp(freqPct, legacy ? 10 : 1, 200) / 100.0;
+        double factor = Math.sqrt(scale);
+        int newSpacing = Math.clamp((int) Math.round(baseSpacing / factor), 10, 128);
+        float scaledFreq;
+        if (legacy) {
+            scaledFreq = freqPct > 100 ? Math.min(1.0f, fallbackFreq * (float) factor) : fallbackFreq;
+        } else {
+            double targetDensity = (fallbackFreq / ((double) baseSpacing * baseSpacing)) * scale;
+            double reqFreq = targetDensity * newSpacing * newSpacing;
+            while (reqFreq > 1.0 && newSpacing > 10) {
+                newSpacing--;
+                reqFreq = targetDensity * newSpacing * newSpacing;
+            }
+            scaledFreq = (float) Math.clamp(reqFreq, 0.0, 1.0);
+        }
+        int newSeparation = Math.clamp(
+                (int) Math.round(baseSeparation * ((double) newSpacing / baseSpacing)),
+                2, Math.max(2, newSpacing - 2));
         return new RandomSpreadStructurePlacement(
-                Vec3i.ZERO,
+                base.locateOffset(),
                 AbstractSpreadingStructurePlacement.FrequencyReductionMethod.DEFAULT,
-                freqPct > 100 ? Math.min(1.0f, 0.56f * (float) factor) : 0.56f,
+                scaledFreq,
                 10387312,
                 Optional.empty(),
                 newSpacing,
                 newSeparation,
-                RandomSpreadType.LINEAR);
+                base.spreadType());
     }
 }

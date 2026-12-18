@@ -72,26 +72,26 @@ public final class ObstacleDeflection {
         double ry = uy;
 
         // Left tangent = (-obsNz, obsNx), right tangent = (obsNz, -obsNx)
+        // Smooth transition both across the symmetry axis (lateralOffset = 0) and across |leftOpen - rightOpen|
         double leftX = -obsNz, leftZ = obsNx;
         double diff = leftOpen - rightOpen;
-        double sideSign;
-        if (Math.abs(diff) > 0.12) {
-            sideSign = diff > 0.0 ? 1.0 : -1.0;
-        } else {
-            sideSign = lateralOffsetSign >= 0.0 ? 1.0 : -1.0;
-        }
-        double sideOpen = sideSign > 0.0 ? leftOpen : rightOpen;
+        double asymBlend = WindField.smooth(0.05, 0.25, Math.abs(diff));
+        double symSign = Math.signum(lateralOffsetSign) * WindField.smooth(0.0, 0.08, Math.abs(lateralOffsetSign));
+        double asymSign = Math.signum(diff);
+        double directedSide = symSign * (1.0 - asymBlend) + asymSign * asymBlend;
+        double sideFrac = 0.5 + 0.5 * Math.clamp(directedSide, -1.0, 1.0);
+        double sideOpen = rightOpen + (leftOpen - rightOpen) * sideFrac;
 
         double sideWeight = Math.max(0.05, sideOpen);
-        double upWeight = upOpen > 0.35 ? 0.55 * upOpen : 0.0;
+        double upWeight = 0.55 * upOpen * WindField.smooth(0.25, 0.45, upOpen);
         double sumWeight = sideWeight + upWeight;
         double sideShare = sideWeight / sumWeight;
         double upShare = upWeight / sumWeight;
 
         // Classic cylinder potential-flow tangential acceleration (~1.22x diverted flux)
         double boost = 1.22 * blocked;
-        rx += leftX * sideSign * boost * sideShare;
-        rz += leftZ * sideSign * boost * sideShare;
+        rx += leftX * directedSide * boost * sideShare;
+        rz += leftZ * directedSide * boost * sideShare;
         ry += boost * upShare;
 
         out3[0] = rx;

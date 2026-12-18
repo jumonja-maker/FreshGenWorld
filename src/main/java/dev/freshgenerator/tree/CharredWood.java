@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 
@@ -56,6 +57,16 @@ public final class CharredWood {
             if (id != null) for (var f : WoodFamily.values()) if (f.id().equals(id)) return f;
         }
         return bark;
+    }
+
+    /** Unified rootstock-to-stem ownership match supporting both uncharred feet and legacy charred DARK_OAK feet. */
+    static boolean matchesRoot(BlockGetter level, BlockPos branchPos, WoodFamily branchFamily, BlockState rootSoil) {
+        if (!(rootSoil.getBlock() instanceof DynamicRootySoilBlock)) return false;
+        WoodFamily expected = WoodFamily.of(DynamicRootySoilBlock.species(rootSoil));
+        if (branchFamily == expected) return true;
+        return branchFamily == WoodFamily.DARK_OAK
+                && level instanceof ServerLevel server
+                && timber(server, branchPos, branchFamily) == expected;
     }
 
     static void scorch(ServerLevel level, BlockPos p, BlockState dark, int flags) {

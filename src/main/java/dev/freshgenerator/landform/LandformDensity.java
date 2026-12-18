@@ -511,6 +511,7 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
                 case Sampler s -> { return s.world(); }
                 case FissureSampler f -> { return f.world; }
                 case CoastFormDensity.Sampler cf -> sampler = cf.input();
+                case dev.freshgenerator.climate.FreshDensityRewriter.UnwrappableSampler u -> sampler = u.input();
                 case CachingDensitySampler cache -> sampler = cache.input();
                 case SliceFunction.YSampler horizontal -> sampler = horizontal.input();
                 default -> { return null; }

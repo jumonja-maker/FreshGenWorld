@@ -15,7 +15,10 @@ public final class FreshGeneratorClient implements ClientModInitializer {
         ClientWindState.register();
         ClientPlayNetworking.registerGlobalReceiver(SnowLinePayload.TYPE, (payload, context) -> {
             ClientSnow snow = ClientSnow.of(context.client().level);
-            if (snow != null) snow.put(payload);
+            if (snow != null) {
+                snow.put(payload);
+                ClientWindState.onSnowLineUpdated(context.client().level, payload.cx(), payload.cz());
+            }
         });
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
             ClientSnow snow = ClientSnow.of(level);

@@ -178,8 +178,9 @@ public final class DeadwoodDecay {
     }
 
     private static void advance(ServerLevel level, BlockPos p, long now) {
-        if (!level.getServer().isSameThread() || level.dimension() != Level.OVERWORLD
-                || !FreshWorld.is(level.getChunkSource().getGenerator())) return;
+        if (!level.getServer().isSameThread()
+                || !dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(
+                        level, level.getChunkSource().getGenerator())) return;
         var piece = read(level, p);
         if (piece == null) return;
         var s = level.getBlockState(p);

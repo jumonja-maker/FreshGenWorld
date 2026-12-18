@@ -57,6 +57,7 @@ public record CaveRoomDensity(String output) implements DensityFunction {
                 for (int guard = 0; guard < 16 && found == null; guard++) {
                     switch (sampler) {
                         case Sampler s -> found = s.model();
+                        case dev.freshgenerator.climate.FreshDensityRewriter.UnwrappableSampler u -> sampler = u.input();
                         case CachingDensitySampler cache -> sampler = cache.input();
                         case SliceFunction.YSampler horizontal -> sampler = horizontal.input();
                         default -> guard = 16;
@@ -94,6 +95,7 @@ public record CaveRoomDensity(String output) implements DensityFunction {
             for (int guard = 0; guard < 16 && found == null; guard++) {
                 switch (sampler) {
                     case Sampler s -> found = s.model();
+                    case dev.freshgenerator.climate.FreshDensityRewriter.UnwrappableSampler u -> sampler = u.input();
                     case CachingDensitySampler cache -> sampler = cache.input();
                     case SliceFunction.YSampler horizontal -> sampler = horizontal.input();
                     default -> guard = 16;
@@ -134,7 +136,11 @@ public record CaveRoomDensity(String output) implements DensityFunction {
         private static final int CELL_BITS = 6, CELL_MASK = (1 << CELL_BITS) - 1;
         private record Cell(int i, int j, CaveRooms.Room room) { }
         private final java.util.concurrent.atomic.AtomicReferenceArray<Cell> cells = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << (2 * CELL_BITS));
-        Model(CaveRooms rooms) { this.rooms = rooms; }
+        private final java.util.function.BiFunction<Integer, Integer, CaveRooms.Room> roomLookup;
+        Model(CaveRooms rooms) {
+            this.rooms = rooms;
+            this.roomLookup = this::room;
+        }
         CaveRooms.Room room(int i, int j) {
             int slot = (i & CELL_MASK) | (j & CELL_MASK) << CELL_BITS;
             Cell c = cells.getAcquire(slot);
@@ -144,13 +150,13 @@ public record CaveRoomDensity(String output) implements DensityFunction {
             return r;
         }
         /** The chamber that can reach column (x, z), or null. */
-        public CaveRooms.Room near(int x, int z) { return rooms.near(x, z, this::room); }
+        public CaveRooms.Room near(int x, int z) { return rooms.near(x, z, roomLookup); }
         /** Whether a chamber dome reaches into a block box. */
         public boolean domesTouch(double x0, double y0, double z0, double x1, double y1, double z1) {
-            return rooms.domesTouch(x0, y0, z0, x1, y1, z1, this::room);
+            return rooms.domesTouch(x0, y0, z0, x1, y1, z1, roomLookup);
         }
         float value(int x, int y, int z, boolean shell) {
-            CaveRooms.Room r = rooms.near(x, z, this::room);
+            CaveRooms.Room r = rooms.near(x, z, roomLookup);
             if (r == null) return shell ? 0f : 2f;
             if (shell) return (float) CaveRooms.shell(r, x, y, z);
             return (float) Math.min(2, rooms.density(r, x, y, z));

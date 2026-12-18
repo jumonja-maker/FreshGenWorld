@@ -33,7 +33,8 @@ abstract class VillageOakMixin {
             StructureManager structures, ChunkGenerator generator, BlockPos origin, BlockPos pivot, Rotation rotation,
             BoundingBox bounds, RandomSource random, LiquidSettings liquids, boolean keepJigsaws,
             CallbackInfoReturnable<Boolean> result) {
-        if (!result.getReturnValue() || !FreshWorld.is(generator)) return;
+        if (!result.getReturnValue() || !FreshWorld.is(generator)
+                || !dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level, generator)) return;
         var id = template.left().orElse(null);
         if (VillageOak.matches(id)) {
             if (!VillageOak.replace(level, origin, rotation, bounds, id.getPath().contains("/zombie/"))) {

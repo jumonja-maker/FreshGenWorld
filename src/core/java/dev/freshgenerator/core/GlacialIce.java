@@ -119,6 +119,10 @@ public final class GlacialIce {
         draft=Math.min(draft,Math.max(3,(int)Math.round(STABLE*half*Math.sqrt(Math.max(0,1-q*q)))));
         int base=Math.max(Math.max(-63,floor+1),sea-draft);
         if(base>=sea-1)return NO_OCEAN;
+        // Hydrostatic proportion: above-water freeboard scales with actual submerged draft so bergs over shallow/medium
+        // shelves cannot stand 50-65% above water while deep-ocean massifs keep their full height.
+        int actualDraft=sea-base;
+        exposed=Math.min(exposed,Math.max(1,(int)Math.floor(actualDraft*MAX_FREEBOARD_RATIO)));
         int top=sea+exposed;
         int snow=1+(int)Math.floor(2*smooth(.3,.9,profile)*random(id,16));
         return new OceanColumn(base,top,snow,random(id,17)>.68&&q<.85);
@@ -135,8 +139,8 @@ public final class GlacialIce {
         return smooth(-.15,.45,.7*noise(seed^0x6C1A55L,x/700.0,z/700.0)+.3*noise(seed^0x2F4D19L,x/260.0,z/260.0));
     }
 
-    /** Greatest draft of a berg in its half widths. */
-    static final double STABLE=2.4;
+    /** Greatest draft of a berg in its half widths, and maximum above-water freeboard as a share of actual draft. */
+    static final double STABLE=2.4,MAX_FREEBOARD_RATIO=.50;
     /** Clearance (blocks) between the keel of a floating berg and the floor, continuous in the water depth. */
     public static double keelClearance(int water){
         if(water<=12)return 1;

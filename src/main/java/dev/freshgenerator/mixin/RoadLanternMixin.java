@@ -19,6 +19,8 @@ abstract class RoadLanternMixin {
     private void freshgenerator$lanterns(WorldGenLevel level, ChunkAccess chunk, StructureManager structures, CallbackInfo ci) {
         ChunkGenerator generator = (ChunkGenerator) (Object) this;
         RoadLanterns.decorate(level, chunk, generator);
-        if (FreshWorld.is(generator)) TreeCrownDecor.finishPetals(level, chunk);
+        if (FreshWorld.is(generator) || dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level, generator)) {
+            TreeCrownDecor.finishPetals(level, chunk);
+        }
     }
 }

@@ -57,4 +57,27 @@ public final class WaterDisks {
         }
         return false;
     }
+
+    /** Clears soft plants left stranded on sand/gravel/clay when a disk spills across a chunk border after vegetation. */
+    public static void clearUnsurvivingAbove(WorldGenLevel level, int x, int z, int top, int bottom) {
+        BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+        int maxY = Math.min(level.getMaxY() - 1, top + 1);
+        int minY = Math.max(level.getMinY() + 1, bottom + 1);
+        for (int y = maxY; y >= minY; y--) {
+            p.set(x, y, z);
+            var s = level.getBlockState(p);
+            if (s.isAir() || !s.getFluidState().isEmpty() || s.isSolid()) continue;
+            if (!s.canSurvive(level, p)) {
+                if (s.getBlock() instanceof net.minecraft.world.level.block.DoublePlantBlock
+                        && s.getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
+                        == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER) {
+                    var upPos = p.above();
+                    if (level.getBlockState(upPos).is(s.getBlock())) {
+                        level.setBlock(upPos, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), 2);
+                    }
+                }
+                level.setBlock(p, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), 2);
+            }
+        }
+    }
 }

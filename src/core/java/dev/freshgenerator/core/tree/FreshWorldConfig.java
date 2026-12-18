@@ -46,6 +46,10 @@ public final class FreshWorldConfig {
 
     public static final int MIN_VILLAGE_FREQ = 0, MAX_VILLAGE_FREQ = 200, DEF_VILLAGE_FREQ = 100;
     public static final int MIN_VILLAGE_FREQUENCY = MIN_VILLAGE_FREQ, MAX_VILLAGE_FREQUENCY = MAX_VILLAGE_FREQ;
+    /** Legacy 1.0.0 village spacing/frequency formula (preserved for existing saves and recreates). */
+    public static final int VILLAGE_FORMULA_LEGACY = 1;
+    /** Exact 1.0.1 village density formula (0/400 errors across 1..200% on FG & Vanilla grids). */
+    public static final int VILLAGE_FORMULA_EXACT = 2;
 
     /** Soft hyperbolic build-ceiling parameters (identity <= 304, strict asymptote < 314 < Y=319). */
     public static final double SOFT_TOP_KNEE = 304.0, SOFT_TOP_ROOM = 10.0;
@@ -137,6 +141,7 @@ public final class FreshWorldConfig {
     // Tab 5: Villages & Roads
     private final VillageSizeMode villageSizeMode;
     private final int villageFrequencyPercent;
+    private final int villageSpreadFormulaVersion;
     private final boolean villageRoadsEnabled;
     private final boolean villageDetailsEnabled;
 
@@ -194,6 +199,8 @@ public final class FreshWorldConfig {
 
         this.villageSizeMode = b.villageSizeMode == null ? VillageSizeMode.INTENDED : b.villageSizeMode;
         this.villageFrequencyPercent = Math.clamp(b.villageFrequencyPercent, MIN_VILLAGE_FREQ, MAX_VILLAGE_FREQ);
+        this.villageSpreadFormulaVersion = b.villageSpreadFormulaVersion == VILLAGE_FORMULA_LEGACY
+                ? VILLAGE_FORMULA_LEGACY : VILLAGE_FORMULA_EXACT;
         this.villageRoadsEnabled = b.villageRoadsEnabled;
         this.villageDetailsEnabled = b.villageDetailsEnabled;
 
@@ -358,6 +365,7 @@ public final class FreshWorldConfig {
     // ---- Tab 5 getters ----
     public VillageSizeMode villageSizeMode() { return villageSizeMode; }
     public int villageFrequencyPercent() { return villageFrequencyPercent; }
+    public int villageSpreadFormulaVersion() { return villageSpreadFormulaVersion; }
     public boolean villageRoadsEnabled() { return villageRoadsEnabled; }
     public boolean villageDetailsEnabled() { return villageDetailsEnabled; }
 
@@ -368,10 +376,17 @@ public final class FreshWorldConfig {
     public Map<String, Integer> disabledBiomeDecorMasks() { return disabledBiomeDecorMasks; }
     public Map<String, Integer> disabledDecorByBiome() { return disabledBiomeDecorMasks; }
 
+    /** Effective disabled decor bitmask for {@code biomeId}, including global {@code "*"} disables. */
     public int disabledDecorMask(String biomeId) {
         if (disabledBiomeDecorMasks.isEmpty()) return 0;
         String norm = normalizeBiomeKey(biomeId);
         return globalDisabledDecorMask | disabledBiomeDecorMasks.getOrDefault(norm, 0);
+    }
+
+    /** Own (biome-specific) disabled decor bitmask for {@code biomeId}, without ORing global {@code "*"} disables. */
+    public int ownDisabledDecorMask(String biomeId) {
+        if (disabledBiomeDecorMasks.isEmpty()) return 0;
+        return disabledBiomeDecorMasks.getOrDefault(normalizeBiomeKey(biomeId), 0);
     }
 
     public boolean isDecorEnabled(String biomeId, DecorCategory category) {
@@ -503,6 +518,7 @@ public final class FreshWorldConfig {
                 && Arrays.equals(speciesPopulationPercent, that.speciesPopulationPercent)
                 && villageSizeMode == that.villageSizeMode
                 && villageFrequencyPercent == that.villageFrequencyPercent
+                && villageSpreadFormulaVersion == that.villageSpreadFormulaVersion
                 && villageRoadsEnabled == that.villageRoadsEnabled
                 && villageDetailsEnabled == that.villageDetailsEnabled
                 && geologyOresEnabled == that.geologyOresEnabled
@@ -523,7 +539,7 @@ public final class FreshWorldConfig {
                 moistureOffsetCentis, climateScalePercent, climateStretchXPercent, climateStretchZPercent,
                 altitudeCoolingPercent, snowLineOffsetBlocks, dynamicTreesEnabled, treeHeightPercent,
                 treeLiveGrowthEnabled, treeSelfSeedingEnabled, villageSizeMode, villageFrequencyPercent,
-                villageRoadsEnabled, villageDetailsEnabled, geologyOresEnabled, fgLandBiomesEnabled,
+                villageSpreadFormulaVersion, villageRoadsEnabled, villageDetailsEnabled, geologyOresEnabled, fgLandBiomesEnabled,
                 fgCaveBiomesEnabled, disabledBiomeDecorMasks, yieldTerrainToExternalMod,
                 allowLivingSystemsOnForeignTerrain, terraBlenderCompatEnabled, yieldStructureSets, snowLineEnabled);
         return 31 * result + Arrays.hashCode(speciesPopulationPercent);
@@ -555,6 +571,7 @@ public final class FreshWorldConfig {
 
         public VillageSizeMode villageSizeMode = VillageSizeMode.INTENDED;
         public int villageFrequencyPercent = DEF_VILLAGE_FREQ;
+        public int villageSpreadFormulaVersion = VILLAGE_FORMULA_EXACT;
         public boolean villageRoadsEnabled = true;
         public boolean villageDetailsEnabled = true;
 
@@ -599,6 +616,7 @@ public final class FreshWorldConfig {
 
             this.villageSizeMode = src.villageSizeMode;
             this.villageFrequencyPercent = src.villageFrequencyPercent;
+            this.villageSpreadFormulaVersion = src.villageSpreadFormulaVersion;
             this.villageRoadsEnabled = src.villageRoadsEnabled;
             this.villageDetailsEnabled = src.villageDetailsEnabled;
 
@@ -639,6 +657,7 @@ public final class FreshWorldConfig {
 
             this.villageSizeMode = VillageSizeMode.INTENDED;
             this.villageFrequencyPercent = DEF_VILLAGE_FREQ;
+            this.villageSpreadFormulaVersion = VILLAGE_FORMULA_EXACT;
             this.villageRoadsEnabled = true;
             this.villageDetailsEnabled = true;
 
@@ -678,6 +697,7 @@ public final class FreshWorldConfig {
 
         public Builder villageSizeMode(VillageSizeMode v) { this.villageSizeMode = v; return this; }
         public Builder villageFrequencyPercent(int v) { this.villageFrequencyPercent = v; return this; }
+        public Builder villageSpreadFormulaVersion(int v) { this.villageSpreadFormulaVersion = v; return this; }
         public Builder villageRoadsEnabled(boolean v) { this.villageRoadsEnabled = v; return this; }
         public Builder villageDetailsEnabled(boolean v) { this.villageDetailsEnabled = v; return this; }
 

@@ -86,6 +86,7 @@
     "ShiftBSamplerAccessor",
     "GradientClampedAccessor",
     "MinecraftServerWorldConfigMixin",
+    "DedicatedServerTemplateMixin",
     "TerraBlenderCompatMixin"
   ],
   "client": [
@@ -94,9 +95,11 @@
     "client.CreateWorldScreenMixin",
     "client.FallingParticlesLeavesBlockMixin",
     "client.OptionsScreenParticlesMixin",
+    "client.ParticleEngineRejectMixin",
     "client.WeatherEffectRendererMixin",
     "client.WeatherRenderStateMixin",
     "client.WorldCreationUiStateMixin",
+    "client.WorldListEntryRecreateMixin",
     "client.WorldTypeEntryMixin"
   ],
   "injectors": {

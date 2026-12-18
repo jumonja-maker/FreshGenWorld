@@ -79,7 +79,11 @@ public final class PhysicalRainEngine {
     }
 
     public static boolean isActive(ClientLevel level) {
-        if (level == null || !ClientWindState.active(level) || !FreshParticleSettings.get().physicalRainEnabled()) return false;
+        var cfg = FreshParticleSettings.get();
+        if (level == null || !ClientWindState.active(level)
+                || !cfg.physicalRainEnabled() || cfg.rainDensityPercent() <= 0) {
+            return false;
+        }
         return level.getRainLevel(1f) > 0.005f || (current != null && current.level == level && current.activeCount > 0);
     }
 
@@ -97,28 +101,23 @@ public final class PhysicalRainEngine {
 
     static void tick(Minecraft mc) {
         ClientLevel level = mc.level;
-        if (level == null || !ClientWindState.active(level)) {
-            clear();
-            return;
-        }
-        if (mc.isPaused()) return;
-
         var cfg = FreshParticleSettings.get();
-        if (!cfg.physicalRainEnabled()) {
-            clear();
-            return;
-        }
         ParticleStatus status = mc.options.particles().get();
         int baseCap = switch (status) {
             case ALL -> 7680;
             case DECREASED -> 3200;
             case MINIMAL -> 0;
         };
-        int cap = cfg.rainDensityPercent() <= 0
-                ? 0
-                : Math.min(MAX_DROPS, Math.round(baseCap * (cfg.rainDensityPercent() / 100.0f)));
+        int cap = cfg.physicalRainEnabled() && cfg.rainDensityPercent() > 0 && baseCap > 0
+                ? Math.min(MAX_DROPS, Math.round(baseCap * (cfg.rainDensityPercent() / 100.0f)))
+                : 0;
+        if (cap <= 0 || level == null || !ClientWindState.active(level)) {
+            clear();
+            return;
+        }
+        if (mc.isPaused() || !level.tickRateManager().runsNormally()) return;
         Regime regime = ClientWindState.cameraRegime(level);
-        boolean raining = regime.intensity() > 0.005 && cap > 0;
+        boolean raining = regime.intensity() > 0.005;
         if (!raining && (current == null || current.activeCount == 0)) {
             return;
         }

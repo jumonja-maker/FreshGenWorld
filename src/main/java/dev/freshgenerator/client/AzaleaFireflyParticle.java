@@ -21,7 +21,11 @@ import net.minecraft.world.phys.Vec3;
  * gliding along smooth 3D Lissajous paths around its home crown with gentle wind-shelter reaction
  * from {@link ClientWindState}. At dawn, it drifts upward and dissolves smoothly over 3-6 seconds.
  */
-final class AzaleaFireflyParticle extends SingleQuadParticle {
+final class AzaleaFireflyParticle extends SingleQuadParticle implements FreshManagedParticle {
+    @Override
+    public void freshgenerator$markRejected() {
+        this.remove();
+    }
     private static final int FULL_BRIGHT = 0x00F000F0;
     private static final int MAX_LIFETIME = 20 * 60 * 60;
     private static final double MAX_CAMERA_DIST_SQ = 92.0 * 92.0;

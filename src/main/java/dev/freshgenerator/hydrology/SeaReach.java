@@ -22,7 +22,10 @@ import java.util.WeakHashMap;
  * atomically). */
 public final class SeaReach {
     public static final int CELL = 32, OCEAN_CELLS = 1024;
-    private static final double WATER = HydroModel.SEA_LEVEL - 0.5;
+    /** Enclosed sea-level basins that are both large (~0.4+ km2) and abyssal (floor < DEEP_FLOOR_Y) are inland seas,
+     * not terrestrial-biome ponds (prevents 80-block-deep 0.7 km2 inland seas from receiving savanna/plains biome). */
+    public static final int DEEP_SEA_CELLS = 384, DEEP_FLOOR_CELLS = 64;
+    private static final double WATER = HydroModel.SEA_LEVEL - 0.5, DEEP_FLOOR_Y = 25.0;
     private static final int SLOT_BITS = 9, SLOT_MASK = (1 << SLOT_BITS) - 1;
     private static final long VALID = 1L << 40, OPEN = 1L << 41;
     private static final VarHandle SLOT = MethodHandles.arrayElementVarHandle(long[].class);
@@ -131,9 +134,10 @@ public final class SeaReach {
         if (known != 0) return (known & OPEN) != 0;
         LongOpenHashSet seen = new LongOpenHashSet();
         long[] queue = new long[64];
-        int head = 0, tail = 0, waveEnd = 0;
+        int head = 0, tail = 0, waveEnd = 0, deepCells = 0;
         long start = pack(ci, cj);
         seen.add(start); queue[tail++] = start;
+        if (terrain.corner(ci * CELL + CELL / 2, cj * CELL + CELL / 2) < DEEP_FLOOR_Y) deepCells++;
         boolean open = false;
         while (head < tail) {
             // The FIFO visits the region wave by wave; the ground of the next wave is computed first on free cores
@@ -145,12 +149,15 @@ public final class SeaReach {
             // A cell already decided belongs to the same region (a connected component): its verdict is the region's.
             long m = lookup(i, j);
             if (m != 0) { open = (m & OPEN) != 0; break; }
-            if (seen.size() >= OCEAN_CELLS) { open = true; break; }
+            if (seen.size() >= OCEAN_CELLS || (seen.size() >= DEEP_SEA_CELLS && deepCells >= DEEP_FLOOR_CELLS)) { open = true; break; }
             for (int d = 0; d < 4; d++) {
                 int ni = i + (d == 0 ? 1 : d == 1 ? -1 : 0), nj = j + (d == 2 ? 1 : d == 3 ? -1 : 0);
                 long n = pack(ni, nj);
-                if (seen.contains(n) || !water(ni, nj)) continue;
+                if (seen.contains(n)) continue;
+                double nh = terrain.corner(ni * CELL + CELL / 2, nj * CELL + CELL / 2);
+                if (nh >= WATER) continue;
                 seen.add(n);
+                if (nh < DEEP_FLOOR_Y) deepCells++;
                 if (tail == queue.length) queue = java.util.Arrays.copyOf(queue, queue.length * 2);
                 queue[tail++] = n;
             }

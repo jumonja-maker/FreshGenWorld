@@ -27,7 +27,8 @@ public record RootWater(double supply, int contacts, boolean complete) {
     private static final RootWater UNKNOWN = new RootWater(.55, 0, false);
 
     private static boolean eligible(ServerLevel level) {
-        return level.dimension() == Level.OVERWORLD && FreshWorld.is(level.getChunkSource().getGenerator());
+        return level != null && dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(
+                level, level.getChunkSource().getGenerator());
     }
 
     public static RootWater sample(ServerLevel level, BlockPos soil, TreeSpecies species) {

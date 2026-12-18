@@ -15,7 +15,7 @@ class FreshParticleSettingsTest {
         FreshParticleSettings s = FreshParticleSettings.loadFrom(file);
         assertTrue(s.leavesEnabled());
         assertEquals(100, s.leafAmountPercent());
-        assertEquals(256, s.leafRenderDistance());
+        assertEquals(512, s.leafRenderDistance());
         assertTrue(s.physicalRainEnabled());
         assertEquals(100, s.rainDensityPercent());
         assertEquals(28, s.rainRenderDistance());
@@ -52,7 +52,23 @@ class FreshParticleSettingsTest {
         loaded.resetDefaults();
         assertTrue(loaded.leavesEnabled());
         assertEquals(100, loaded.leafAmountPercent());
-        assertEquals(256, loaded.leafRenderDistance());
+        assertEquals(512, loaded.leafRenderDistance());
         assertTrue(loaded.physicalRainEnabled());
+    }
+
+    @Test void effectiveParticleCapStrictlyRespectsMinimalDisabledAndZeroPercent() {
+        // MINIMAL particle status (baseCap == 0) must ALWAYS produce 0 even at 300%
+        assertEquals(0, FreshParticleSettings.effectiveParticleCap(0, true, 100));
+        assertEquals(0, FreshParticleSettings.effectiveParticleCap(0, true, 300));
+        // Disabled toggle or 0% slider always produces 0
+        assertEquals(0, FreshParticleSettings.effectiveParticleCap(6000, false, 100));
+        assertEquals(0, FreshParticleSettings.effectiveParticleCap(6000, true, 0));
+        assertEquals(0, FreshParticleSettings.effectiveParticleCap(96, false, 200));
+        assertEquals(0, FreshParticleSettings.effectiveParticleCap(96, true, 0));
+        // Active scaling preserves minimum 1 when baseCap > 0 and percent > 0
+        assertEquals(1, FreshParticleSettings.effectiveParticleCap(10, true, 1));
+        assertEquals(6000, FreshParticleSettings.effectiveParticleCap(6000, true, 100));
+        assertEquals(18000, FreshParticleSettings.effectiveParticleCap(6000, true, 300));
+        assertEquals(40, FreshParticleSettings.effectiveParticleCap(40, true, 100));
     }
 }

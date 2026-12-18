@@ -61,14 +61,6 @@ public record CaveDecor() implements Feature {
         HydroField field = HydrologyDensity.field(state, noise.generatorSettings().value());
         if (field == null) return false;
         int x0 = origin.getX() & ~15, z0 = origin.getZ() & ~15;
-        if (!cfg.disabledDecorByBiome().isEmpty()) {
-            int sy = Math.max(level.getMinY(), level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x0 + 8, z0 + 8));
-            String surfBiome = level.getBiome(new BlockPos(x0 + 8, sy, z0 + 8))
-                    .unwrapKey().map(k -> k.identifier().toString()).orElse("");
-            if (!cfg.isDecorEnabled(surfBiome, dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.CAVE_DECOR)) {
-                return false;
-            }
-        }
         decorate(level, generator, noise, state, field, x0, z0, cfg);
         return true;
     }
@@ -79,20 +71,21 @@ public record CaveDecor() implements Feature {
         UnderLayers layers = UnderLayers.of(level.getSeed(), landforms);
         int minY = level.getMinY(), cells = level.getHeight() >> 2;
         long seed = level.getSeed();
-        // Quart samples for the existing rock and vegetation passes. Ice uses the block-resolution palette.
+        // Physical quart kinds stay untouched so hydrology, nearHot guards, and ice boundaries never shift;
+        // per-biome CAVE_DECOR toggles are tracked in a dedicated permission mask.
         int[] kind = new int[16 * cells];
-        boolean any = false;
         boolean checkBiomeFilter = !cfg.disabledDecorByBiome().isEmpty();
+        boolean[] decorAllowed = checkBiomeFilter ? new boolean[16 * cells] : null;
+        boolean any = false;
         for (int cz = 0; cz < 4; cz++) for (int cx = 0; cx < 4; cx++) for (int cy = 0; cy < cells; cy++) {
             Holder<Biome> b = level.getBiome(x0 + (cx << 2), minY + (cy << 2), z0 + (cz << 2));
+            int idx = (cy * 4 + cz) * 4 + cx;
             int k = kindOf(b);
-            if (k != NONE && checkBiomeFilter) {
+            kind[idx] = k;
+            if (decorAllowed != null) {
                 String bid = b.unwrapKey().map(key -> key.identifier().toString()).orElse("");
-                if (!cfg.isDecorEnabled(bid, dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.CAVE_DECOR)) {
-                    k = NONE;
-                }
+                decorAllowed[idx] = cfg.isDecorEnabled(bid, dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.CAVE_DECOR);
             }
-            kind[(cy * 4 + cz) * 4 + cx] = k;
             any |= k != NONE;
         }
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos(), q = new BlockPos.MutableBlockPos();
@@ -128,21 +121,21 @@ public record CaveDecor() implements Feature {
         // The rivers of the karst before anything grows in the passages: their water stood on the plants of a garden hall and
         // leaned on them, and an update beside it broke the plant and let it run (code review 01.12).
         rivers(level, field, landforms, layers, x0, z0, minY, seed, boxes, cols.craters, voids, p, q);
-        IceDecor ice = iceSections == null ? null : new IceDecor(level, chunk, x0, z0, boxes, craters, seed, iceSections);
-        MagmaVents vents = any ? dress(level, chunk, kind, cells, x0, z0, minY, seed, surface, ground, ice, boxes, p, q) : null;
+        IceDecor ice = iceSections == null ? null : new IceDecor(level, chunk, x0, z0, boxes, craters, seed, iceSections, checkBiomeFilter ? cfg : null);
+        MagmaVents vents = any ? dress(level, chunk, kind, decorAllowed, cells, x0, z0, minY, seed, surface, ground, ice, boxes, p, q) : null;
         // The halls of the cave biomes (after the lakes: their shores take clay and dripleaf, the ice halls freeze them):
         // the forest of the garden halls, the ice of the ice halls, the columns of the dripstone halls.
         if (any && halls != null) {
-            CaveGardenDecor.dress(level, generator, chunk, x0, z0, minY, seed, kind, cells, ground, halls, boxes, p);
-            CaveHallDecor.dress(level, chunk, x0, z0, minY, seed, kind, cells, halls, boxes, ice, p);
+            CaveGardenDecor.dress(level, generator, chunk, x0, z0, minY, seed, kind, decorAllowed, cells, ground, halls, boxes, p);
+            CaveHallDecor.dress(level, chunk, x0, z0, minY, seed, kind, decorAllowed, cells, halls, boxes, ice, p);
         }
-        boolean[] tubed = tubes(level, chunk, landforms, field, x0, z0, seed, surface, ground, cols, boxes, p, q);
+        boolean[] tubed = tubes(level, chunk, landforms, field, x0, z0, minY, cells, decorAllowed, checkBiomeFilter ? cfg : null, seed, surface, ground, cols, boxes, p, q);
         boolean[] throat = ponors(level, landforms, field, x0, z0, seed, surface, p, q);
-        if (any) crystals(level, kind, cells, x0, z0, minY, seed, p);
-        excavations(level, kind, cells, x0, z0, minY, seed, p);
-        dolineFloors(level, generator, kind, cells, field, x0, z0, minY, seed, surface, p);
-        CaveDressing.dress(level, chunk, x0, z0, lo, hi, surface, ground, field, layers, cols, seed, kind, cells, minY, tubed, throat, p);
-        if (any) hotRock(level, chunk, kind, cells, x0, z0, minY, seed, p);
+        if (any) crystals(level, kind, decorAllowed, cells, x0, z0, minY, seed, p);
+        excavations(level, kind, decorAllowed, cells, x0, z0, minY, seed, p);
+        dolineFloors(level, generator, kind, decorAllowed, cells, field, x0, z0, minY, seed, surface, p);
+        CaveDressing.dress(level, chunk, x0, z0, lo, hi, surface, ground, field, layers, cols, seed, kind, decorAllowed, cells, minY, tubed, throat, p);
+        if (any) hotRock(level, chunk, kind, decorAllowed, cells, x0, z0, minY, seed, p);
         if (vents != null) vents.finish(cols.dry, craters);
         if (ice != null) ice.galleries(surface, halls, CaveVoids.get(level, x0 >> 4, z0 >> 4));
         IceCraterDecor.dress(level, x0, z0, seed, craters, boxes);
@@ -197,6 +190,15 @@ public record CaveDecor() implements Feature {
         return kind[(cy * 4 + ((z - z0) >> 2)) * 4 + ((x - x0) >> 2)];
     }
 
+    static boolean allowedAt(boolean[] decorAllowed, int cells, int x0, int z0, int minY, int x, int y, int z) {
+        if (decorAllowed == null) return true;
+        int cy = (y - minY) >> 2;
+        if (cy < 0 || cy >= cells) return false;
+        int dx = x - x0, dz = z - z0;
+        if (dx < 0 || dx >= 16 || dz < 0 || dz >= 16) return true;
+        return decorAllowed[(cy * 4 + (dz >> 2)) * 4 + (dx >> 2)];
+    }
+
     // ---- rock of the special caves ------------------------------------------------------------------------------------
 
     /** The open surface of a column - the first air over its ground - from WORLD_SURFACE_WG down past leaves, trunks, the
@@ -212,7 +214,7 @@ public record CaveDecor() implements Feature {
         return y + 1;
     }
 
-    private static MagmaVents dress(WorldGenLevel level, ChunkAccess chunk, int[] kind, int cells, int x0, int z0, int minY,
+    private static MagmaVents dress(WorldGenLevel level, ChunkAccess chunk, int[] kind, boolean[] decorAllowed, int cells, int x0, int z0, int minY,
                                     long seed, int[] surface, int[] ground, IceDecor iceDecor, java.util.List<BoundingBox> boxes,
                                     BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
         MagmaVents vents = null;
@@ -256,12 +258,16 @@ public record CaveDecor() implements Feature {
                         BlockState bs = sec.getBlockState(lx, y & 15, lz);
                         if (!bs.is(Blocks.WATER) || !bs.getFluidState().isSource()) continue;
                         int k = iceDecor.kind(x, y, z);
-                        if (isIce(k) && !iceDecor.thermal(x, y, z) && !IceDecor.brittleAbove(level, x, y, z, q))
+                        if (isIce(k) && iceDecor.decorAllowed(x, y, z) && !iceDecor.thermal(x, y, z) && !IceDecor.brittleAbove(level, x, y, z, q))
                             level.setBlock(p.set(x, y, z), Blocks.ICE.defaultBlockState(), 2);
                         continue;
                     }
                     int k = icy ? iceDecor.kind(x, y, z) : sampled;
                     if (k == NONE || k == LUSH || k == DRIP || k == TUBES) continue;
+                    if (decorAllowed != null) {
+                        boolean ok = isIce(k) ? iceDecor.decorAllowed(x, y, z) : decorAllowed[(cy * 4 + cz) * 4 + cx];
+                        if (!ok) continue;
+                    }
                     BlockState s = sec.getBlockState(lx, y & 15, lz);
                     // The water itself freezes: a block standing in it with its water (a stalagmite, lichen, leaves) stays as it is.
                     if (isIce(k)) {
@@ -294,7 +300,13 @@ public record CaveDecor() implements Feature {
                         case DEEP -> sculk(seed, x, y, z, up, down, side);
                         default -> null;
                     };
-                    if (now != null) level.setBlock(p, now, 2);
+                    if (now != null) {
+                        // Never replace soil/rock directly beneath an existing plant (e.g. azalea/grass spilled from a neighbour chunk).
+                        BlockState above = level.getBlockState(q.set(x, y + 1, z));
+                        if (above.isAir() || above.isSolid() || !above.getFluidState().isEmpty()) {
+                            level.setBlock(p, now, 2);
+                        }
+                    }
                     if (k == MAGMA && y > minY + DEEP_LAVA) {
                         if (vents == null) vents = new MagmaVents(level, chunk, seed, x0, z0, boxes);
                         vents.exposed(lx, y, lz, up, down);
@@ -414,7 +426,7 @@ public record CaveDecor() implements Feature {
     /** The hot bottom in the open: basalt dripped from the roof (short pendants and, where the hall is low, columns down
      * to the floor) and blackstone knobs on the floor - the shapes of cooled lava, after the rock is dressed. Only in air
      * of hot cells, only inside the chunk; the lava and magma of the floor are left as they are. */
-    private static void hotRock(WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk, int[] kind, int cells, int x0, int z0, int minY,
+    private static void hotRock(WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk, int[] kind, boolean[] decorAllowed, int cells, int x0, int z0, int minY,
                                 long seed, BlockPos.MutableBlockPos p) {
         int top = minY + cells * 4;
         for (int cy = 0; cy < cells; cy++) {
@@ -426,7 +438,8 @@ public record CaveDecor() implements Feature {
                 if (y <= minY + DEEP_LAVA + 1 || y >= top - 1) continue;
                 for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
                     int x = x0 + dx, z = z0 + dz;
-                    if (kindAt(kind, cells, x0, z0, minY, x, y, z) != MAGMA) continue;
+                    if (kindAt(kind, cells, x0, z0, minY, x, y, z) != MAGMA
+                            || !allowedAt(decorAllowed, cells, x0, z0, minY, x, y, z)) continue;
                     BlockState here = block(chunk, dx, y, dz);
                     if (!here.isAir()) continue;
                     BlockState above = block(chunk, dx, y + 1, dz);
@@ -439,6 +452,11 @@ public record CaveDecor() implements Feature {
                         BlockState under = block(chunk, dx, y - run, dz);
                         boolean floor = run < 8 && CaveWater.solid(under);
                         int len = floor && run <= 4 && u < 0.03 ? run : Math.min(run - 2, 1 + (int) (u * 30));
+                        boolean allAllowed = true;
+                        for (int i = 0; i < len && allAllowed; i++) {
+                            allAllowed = allowedAt(decorAllowed, cells, x0, z0, minY, x, y - i, z);
+                        }
+                        if (!allAllowed) continue;
                         for (int i = 0; i < len; i++) level.setBlock(p.set(x, y - i, z), BASALT_Y, 2);
                     } else {
                         BlockState below = block(chunk, dx, y - 1, dz);
@@ -509,7 +527,8 @@ public record CaveDecor() implements Feature {
      * ground, the tube may come closer). */
     /** Returns the columns of the chunk with a tube under them (or near: the ring of a column beside one), null if none. */
     private static boolean[] tubes(WorldGenLevel level, ChunkAccess chunk, LandformDensity.World landforms, HydroField field,
-                                   int x0, int z0, long seed, int[] surfaces, int[] ground, Cols cols,
+                                   int x0, int z0, int minY, int cells, boolean[] decorAllowed,
+                                   dev.freshgenerator.core.tree.FreshWorldConfig filterCfg, long seed, int[] surfaces, int[] ground, Cols cols,
                                    java.util.List<BoundingBox> boxes, BlockPos.MutableBlockPos p, BlockPos.MutableBlockPos q) {
         if (landforms == null) return null;
         HydroField.Column column = new HydroField.Column();
@@ -549,6 +568,7 @@ public record CaveDecor() implements Feature {
             // A wall column beside a window keeps the soil of its rim (the span of the window reaches the sky).
             if (wall) hi = Math.min(hi, surface - SURFACE_KEEP);
             for (int y = lo; y <= hi; y++) {
+                if (!allowedAt(decorAllowed, cells, x0, z0, minY, x, y, z)) continue;
                 p.set(x, y, z);
                 BlockState s = level.getBlockState(p);
                 if (!s.is(BlockTags.BASE_STONE_OVERWORLD) && !s.is(Blocks.DIRT) && !s.is(Blocks.GRAVEL) && !s.is(Blocks.GRASS_BLOCK)
@@ -564,7 +584,7 @@ public record CaveDecor() implements Feature {
                 level.setBlock(p, rock, 2);
             }
         }
-        new TubeInterior(level, seed, x0, z0, boxes).dress(chunk, span, surfaces, ground, cols.setting);
+        new TubeInterior(level, seed, x0, z0, boxes, filterCfg).dress(chunk, span, surfaces, ground, cols.setting);
         return tubed;
     }
 
@@ -611,6 +631,16 @@ public record CaveDecor() implements Feature {
                 double u = unit(seed ^ 0x50C0L, x, y, z);
                 level.setBlock(p, u < 0.45 ? Blocks.STONE.defaultBlockState() : u < 0.75 ? Blocks.COBBLESTONE.defaultBlockState()
                         : Blocks.MOSSY_COBBLESTONE.defaultBlockState(), 2);
+                q.set(x, y + 1, z);
+                BlockState up = level.getBlockState(q);
+                if (!up.isAir() && up.getFluidState().isEmpty() && !up.isSolid() && !up.canSurvive(level, q)) {
+                    if (up.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                            && up.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER
+                            && level.getBlockState(q.set(x, y + 2, z)).is(up.getBlock())) {
+                        level.setBlock(q, Blocks.AIR.defaultBlockState(), 2);
+                    }
+                    level.setBlock(q.set(x, y + 1, z), Blocks.AIR.defaultBlockState(), 2);
+                }
             }
         }
         return throat;
@@ -661,7 +691,7 @@ public record CaveDecor() implements Feature {
      * mineral water over half a million years): amethyst beams leaning out of the floor and walls into the open hall,
      * budding amethyst in them, druses at their tips, calcite at their feet. Rare: a chunk whose sulfur cells below Y-55
      * hold a large open space. */
-    private static void crystals(WorldGenLevel level, int[] kind, int cells, int x0, int z0, int minY, long seed, BlockPos.MutableBlockPos p) {
+    private static void crystals(WorldGenLevel level, int[] kind, boolean[] decorAllowed, int cells, int x0, int z0, int minY, long seed, BlockPos.MutableBlockPos p) {
         long id = GradientNoise.mix(seed ^ 0x3C6EF372FE94F82BL ^ GradientNoise.mix(x0 * 0x9E3779B97F4A7C15L + z0 * 0xC2B2AE3D27D4EB4FL));
         if (GradientNoise.unit(id, 1, 0) >= CRYSTAL_CHANCE) return;
         // Bases: rock next to open air in deep sulfur cells.
@@ -672,7 +702,8 @@ public record CaveDecor() implements Feature {
             p.set(x, y, z);
             if (!level.getBlockState(p).isAir()) continue;
             open++;
-            if (!level.getBlockState(p.set(x, y - 1, z)).isAir() && unit(id, x, y, z) < 0.02) bases.add(new int[]{x, y, z});
+            if (allowedAt(decorAllowed, cells, x0, z0, minY, x, y, z)
+                    && !level.getBlockState(p.set(x, y - 1, z)).isAir() && unit(id, x, y, z) < 0.02) bases.add(new int[]{x, y, z});
         }
         if (open < 600) return;
         RandomSource r = RandomSource.create(id);
@@ -683,7 +714,23 @@ public record CaveDecor() implements Feature {
             double a = 2 * Math.PI * r.nextDouble(), up = 0.35 + 0.5 * r.nextDouble();
             double dx = Math.cos(a) * (1 - up), dz = Math.sin(a) * (1 - up), dy = up, l = Math.sqrt(dx * dx + dy * dy + dz * dz);
             dx /= l; dy /= l; dz /= l;
-            int len = 5 + r.nextInt(10), placed = 0;
+            int len = 5 + r.nextInt(10);
+            if (decorAllowed != null) {
+                if (!allowedAt(decorAllowed, cells, x0, z0, minY, b[0], b[1] - 1, b[2])) continue;
+                double cx = b[0] + 0.5, cy = b[1] + 0.5, cz = b[2] + 0.5;
+                boolean beamAllowed = true;
+                int lastX = b[0], lastY = b[1], lastZ = b[2];
+                for (int i = 0; i < len; i++) {
+                    int bx = (int) Math.floor(cx), by = (int) Math.floor(cy), bz = (int) Math.floor(cz);
+                    if (bx < x0 || bx > x0 + 15 || bz < z0 || bz > z0 + 15) break;
+                    if (!level.getBlockState(p.set(bx, by, bz)).isAir()) break;
+                    if (!allowedAt(decorAllowed, cells, x0, z0, minY, bx, by, bz)) { beamAllowed = false; break; }
+                    lastX = bx; lastY = by; lastZ = bz;
+                    cx += dx; cy += dy; cz += dz;
+                }
+                if (!beamAllowed || !allowedAt(decorAllowed, cells, x0, z0, minY, lastX, lastY + 1, lastZ)) continue;
+            }
+            int placed = 0;
             double x = b[0] + 0.5, y = b[1] + 0.5, z = b[2] + 0.5;
             level.setBlock(p.set(b[0], b[1] - 1, b[2]), Blocks.CALCITE.defaultBlockState(), 2);
             int lx = b[0], ly = b[1], lz = b[2];
@@ -713,7 +760,7 @@ public record CaveDecor() implements Feature {
     /** Farthest a working runs from its start: four segments of up to 52 blocks, and the tunnel half-width. */
     static final int WORK_REACH = 4 * 52 + 4;
 
-    private static void excavations(WorldGenLevel level, int[] kind, int cells, int x0, int z0, int minY, long seed, BlockPos.MutableBlockPos p) {
+    private static void excavations(WorldGenLevel level, int[] kind, boolean[] decorAllowed, int cells, int x0, int z0, int minY, long seed, BlockPos.MutableBlockPos p) {
         // Every cell whose working can reach this chunk (a window of 64 blocks cut 7% of the workings at chunk borders:
         // a dead end on the line x=-816, audit 30.11, seed 7).
         int i0 = Math.floorDiv(x0 - WORK_REACH, WORK_CELL), i1 = Math.floorDiv(x0 + 15 + WORK_REACH, WORK_CELL);
@@ -727,7 +774,7 @@ public record CaveDecor() implements Feature {
             for (int s = 0; s < segments; s++) {
                 double len = 22 + 30 * GradientNoise.unit(id, 10 + s, 0), slope = 0.12 * (GradientNoise.unit(id, 20 + s, 0) - 0.5);
                 double ex = x + Math.cos(heading) * len, ez = z + Math.sin(heading) * len, ey = y + slope * len;
-                carveWorking(level, kind, cells, x0, z0, minY, id + s, x, y, z, ex, ey, ez, p);
+                carveWorking(level, kind, decorAllowed, cells, x0, z0, minY, id + s, x, y, z, ex, ey, ez, p);
                 x = ex; y = ey; z = ez;
                 heading += (GradientNoise.unit(id, 30 + s, 0) - 0.5) * 1.6;
             }
@@ -735,7 +782,7 @@ public record CaveDecor() implements Feature {
     }
 
     /** One straight tunnel of the workings: 3 wide, 3 high, a worn floor of tiles and bricks, collapses and debris. */
-    private static void carveWorking(WorldGenLevel level, int[] kind, int cells, int x0, int z0, int minY, long id,
+    private static void carveWorking(WorldGenLevel level, int[] kind, boolean[] decorAllowed, int cells, int x0, int z0, int minY, long id,
                                      double ax, double ay, double az, double bx, double by, double bz, BlockPos.MutableBlockPos p) {
         double vx = bx - ax, vz = bz - az, l2 = vx * vx + vz * vz, len = Math.sqrt(l2);
         if (Math.max(ax, bx) + 3 < x0 || Math.min(ax, bx) - 3 > x0 + 15 || Math.max(az, bz) + 3 < z0 || Math.min(az, bz) - 3 > z0 + 15) return;
@@ -750,7 +797,8 @@ public record CaveDecor() implements Feature {
             // A collapse every few dozen blocks: the roof came down and filled the tunnel with rubble.
             boolean collapsed = GradientNoise.unit(id, (long) Math.floor(along / 9), 3) < 0.12;
             for (int y = floor; y <= floor + 2; y++) {
-                if (kindAt(kind, cells, x0, z0, minY, x, y, z) != DEEP) continue;
+                if (kindAt(kind, cells, x0, z0, minY, x, y, z) != DEEP
+                        || !allowedAt(decorAllowed, cells, x0, z0, minY, x, y, z)) continue;
                 p.set(x, y, z);
                 BlockState s = level.getBlockState(p);
                 if (collapsed) {
@@ -766,10 +814,23 @@ public record CaveDecor() implements Feature {
                     if (y == floor && u < 0.05) air = Blocks.COBBLED_DEEPSLATE.defaultBlockState();
                     else if (y == floor + 2 && d > 0.9 && u > 0.97) air = Blocks.COBWEB.defaultBlockState();
                     level.setBlock(p, air, 2);
+                    if (air.isAir()) {
+                        check.set(x, y + 1, z);
+                        BlockState up = level.getBlockState(check);
+                        if (!up.isAir() && up.getFluidState().isEmpty() && !up.isSolid() && !up.canSurvive(level, check)) {
+                            if (up.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                                    && up.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER
+                                    && level.getBlockState(check.set(x, y + 2, z)).is(up.getBlock())) {
+                                level.setBlock(check, Blocks.AIR.defaultBlockState(), 2);
+                            }
+                            level.setBlock(check.set(x, y + 1, z), Blocks.AIR.defaultBlockState(), 2);
+                        }
+                    }
                 }
             }
             // The worn floor of the workings.
-            if (!collapsed && kindAt(kind, cells, x0, z0, minY, x, floor - 1, z) == DEEP) {
+            if (!collapsed && kindAt(kind, cells, x0, z0, minY, x, floor - 1, z) == DEEP
+                    && allowedAt(decorAllowed, cells, x0, z0, minY, x, floor - 1, z)) {
                 p.set(x, floor - 1, z);
                 BlockState s = level.getBlockState(p);
                 if (s.is(BlockTags.BASE_STONE_OVERWORLD)) {
@@ -1015,14 +1076,15 @@ public record CaveDecor() implements Feature {
 
     // ---- the lit floor of a collapse doline --------------------------------------------------------------------------
 
-    private static void dolineFloors(WorldGenLevel level, ChunkGenerator generator, int[] kind, int cells, HydroField field,
+    private static void dolineFloors(WorldGenLevel level, ChunkGenerator generator, int[] kind, boolean[] decorAllowed, int cells, HydroField field,
                                      int x0, int z0, int minY, long seed, int[] surfaces, BlockPos.MutableBlockPos p) {
         Feature tree = null;
         for (int z = z0; z < z0 + 16; z++) for (int x = x0; x < x0 + 16; x++) {
             int top = surfaces[(z - z0) << 4 | (x - x0)] - 1;
             // Deep under the general ground, open to the sky: the floor of a doline (or of a lava tube window).
             double ground = field.model().terrain().at(x, z);
-            if (top > ground - 16 || kindAt(kind, cells, x0, z0, minY, x, top + 1, z) != LUSH) continue;
+            if (top > ground - 16 || kindAt(kind, cells, x0, z0, minY, x, top + 1, z) != LUSH
+                    || !allowedAt(decorAllowed, cells, x0, z0, minY, x, top + 1, z)) continue;
             p.set(x, top, z);
             BlockState s = level.getBlockState(p);
             if (!s.is(BlockTags.BASE_STONE_OVERWORLD) && !s.is(Blocks.COBBLESTONE) && !s.is(Blocks.COBBLED_DEEPSLATE) && !s.is(Blocks.GRAVEL)) continue;

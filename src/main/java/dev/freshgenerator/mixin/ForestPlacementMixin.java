@@ -68,7 +68,9 @@ abstract class ForestPlacementMixin {
   double roll=dev.freshgenerator.core.GradientNoise.unit(level.getSeed(),at.getX()*31L+7,at.getZ());
   if(roll<survival)return false;
   // An active volcano burns the trees where they stand (charred trunks); a fresh impact felled them away from the centre.
-  if(roll<survival+(1-survival)*dev.freshgenerator.core.LandformMaterials.remains(sites,at.getX(),at.getZ()) && DynamicDeadwood.allTrees(candidate)){
+  if(roll<survival+(1-survival)*dev.freshgenerator.core.LandformMaterials.remains(sites,at.getX(),at.getZ())
+          && dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level,generator)
+          && DynamicDeadwood.allTrees(candidate)){
    var timber=DynamicDeadwood.timber(candidate,level,at);
    if(timber!=null){
     if(dev.freshgenerator.core.LandformMaterials.volcanicBurn(sites,at.getX(),at.getZ()))DynamicDeadwood.snag(level,at,timber);
@@ -90,6 +92,11 @@ abstract class ForestPlacementMixin {
  private boolean freshgenerator$ecologicalForest(Feature feature,WorldGenLevel level,ChunkGenerator generator,
    RandomSource random,BlockPos at,Operation<Boolean> original,PlacedFeature placed,RandomSource sourceRandom,BlockPos origin,boolean biomeCheck){
   if(biomeCheck){
+   // Guard vanilla mossy boulders (forest_rock) against breaking living tree trunks or leaving floating ferns across chunk borders.
+   if(feature instanceof net.minecraft.world.level.levelgen.feature.BlockBlobFeature
+           && dev.freshgenerator.underground.FreshWorld.is(generator)){
+    return freshgenerator$safeBoulder(feature,level,generator,random,at,original);
+   }
    String hint=freshgenerator$hint(placed);
    // 0.9.1: seagrass, kelp and warm reefs follow light (depth), ground and patches.
    if(OceanEnvironment.hint(hint)){
@@ -113,5 +120,51 @@ abstract class ForestPlacementMixin {
    }
   }
   return original.call(feature,level,generator,random,at);
+ }
+
+ /** Prevents vanilla mossy boulders (forest_rock) from severing living tree trunks/roots across chunk borders,
+  * and clears any fragile ground plants (ferns, grass, wildflowers) left stranded on placed mossy cobblestone. */
+ @Unique private boolean freshgenerator$safeBoulder(Feature feature,WorldGenLevel level,ChunkGenerator generator,
+   RandomSource random,BlockPos at,Operation<Boolean> original){
+  BlockPos.MutableBlockPos cursor=new BlockPos.MutableBlockPos(at.getX(),at.getY(),at.getZ());
+  int minScanY=Math.max(level.getMinY()+3,at.getY()-32);
+  while(cursor.getY()>minScanY){
+   var below=level.getBlockState(cursor.setY(cursor.getY()-1));
+   if(!below.isAir()&&below.getFluidState().isEmpty()&&below.isSolid())break;
+  }
+  int baseY=cursor.getY();
+  int yLo=Math.max(level.getMinY()+1,baseY-2),yHi=Math.min(level.getMaxY()-2,baseY+5);
+  for(int dz=-3;dz<=3;dz++)for(int dx=-3;dx<=3;dx++){
+   int x=at.getX()+dx,z=at.getZ()+dz;
+   for(int y=yLo;y<=yHi;y++){
+    var s=level.getBlockState(cursor.set(x,y,z));
+    if(s.getBlock() instanceof dev.freshgenerator.tree.DynamicBranchBlock
+      ||s.getBlock() instanceof dev.freshgenerator.tree.DynamicRootySoilBlock
+      ||s.is(net.minecraft.tags.BlockTags.LOGS))return false;
+   }
+  }
+  boolean placed=original.call(feature,level,generator,random,at);
+  if(placed){
+   for(int dz=-3;dz<=3;dz++)for(int dx=-3;dx<=3;dx++){
+    int x=at.getX()+dx,z=at.getZ()+dz;
+    for(int y=yLo;y<=yHi;y++){
+     cursor.set(x,y,z);
+     if(!level.getBlockState(cursor).is(net.minecraft.world.level.block.Blocks.MOSSY_COBBLESTONE))continue;
+     var upPos=cursor.above();
+     var up=level.getBlockState(upPos);
+     if(up.isAir()||!up.getFluidState().isEmpty()||up.isSolid())continue;
+     if(!up.canSurvive(level,upPos)){
+      if(up.getBlock() instanceof net.minecraft.world.level.block.DoublePlantBlock
+        &&up.getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
+        ==net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER){
+       var topPos=upPos.above();
+       if(level.getBlockState(topPos).is(up.getBlock()))level.setBlock(topPos,net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),2);
+      }
+      level.setBlock(upPos,net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),2);
+     }
+    }
+   }
+  }
+  return placed;
  }
 }

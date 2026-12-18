@@ -7,8 +7,11 @@ import dev.freshgenerator.client.FreshWorldUiBridge;
 import dev.freshgenerator.core.tree.FreshWorldConfig;
 import dev.freshgenerator.underground.FreshWorldSettings;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.worldselection.CreateWorldCallback;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
+import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.storage.LevelStorageSource;
 import org.spongepowered.asm.mixin.Final;
@@ -16,6 +19,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.nio.file.Path;
@@ -30,16 +34,35 @@ import java.util.Optional;
 public abstract class CreateWorldScreenMixin {
     @Shadow @Final private WorldCreationUiState uiState;
 
-    @Inject(method = "createTempDataPackDirFromExistingWorld", at = @At("HEAD"))
+    @Inject(method = "openFresh(Lnet/minecraft/client/Minecraft;Ljava/lang/Runnable;)V", at = @At("HEAD"))
+    private static void freshgenerator$clearPendingOnOpenFreshSimple(Minecraft minecraft, Runnable onClose, CallbackInfo ci) {
+        FreshWorldUiBridge.RecreateTransfer.clear();
+    }
+
+    @Inject(method = "openFresh(Lnet/minecraft/client/Minecraft;Ljava/lang/Runnable;Lnet/minecraft/client/gui/screens/worldselection/CreateWorldCallback;)V", at = @At("HEAD"))
+    private static void freshgenerator$clearPendingOnOpenFreshCallback(Minecraft minecraft, Runnable onClose,
+                                                                       CreateWorldCallback callback, CallbackInfo ci) {
+        FreshWorldUiBridge.RecreateTransfer.clear();
+    }
+
+    @Inject(method = "popScreen", at = @At("HEAD"))
+    private void freshgenerator$clearPendingOnPopScreen(CallbackInfo ci) {
+        FreshWorldUiBridge.RecreateTransfer.clear();
+    }
+
+    @Inject(method = "createTempDataPackDirFromExistingWorld", at = @At("RETURN"))
     private static void freshgenerator$captureExistingWorldConfigOnRecreate(
-            Path existingWorldDir, Minecraft minecraft, CallbackInfoReturnable<Path> cir) {
-        FreshWorldConfig existing = FreshWorldSettings.loadForWorld(existingWorldDir, false);
-        FreshWorldUiBridge.RecreateTransfer.setPending(existing);
+            Path existingDataPackDir, Minecraft minecraft, CallbackInfoReturnable<Path> cir) {
+        Path worldRoot = FreshWorldSettings.resolveWorldRootFromRecreatePath(existingDataPackDir);
+        FreshWorldConfig existing = FreshWorldSettings.loadForWorld(worldRoot, false);
+        FreshWorldUiBridge.RecreateTransfer.setPending(cir.getReturnValue(), existing);
     }
 
     @ModifyReturnValue(method = "createFromExisting", at = @At("RETURN"))
-    private static CreateWorldScreen freshgenerator$applyExistingWorldConfigOnRecreate(CreateWorldScreen screen) {
-        FreshWorldConfig pending = FreshWorldUiBridge.RecreateTransfer.consumePending();
+    private static CreateWorldScreen freshgenerator$applyExistingWorldConfigOnRecreate(
+            CreateWorldScreen screen, Minecraft minecraft, Runnable onClose, LevelSettings levelSettings,
+            WorldCreationContext context, Path tempDataPackDir) {
+        FreshWorldConfig pending = FreshWorldUiBridge.RecreateTransfer.consumeIfMatching(tempDataPackDir);
         if (pending != null && screen != null) {
             FreshWorldUiBridge.setConfig(screen.getUiState(), pending, pending.yieldTerrainToExternalMod());
         }

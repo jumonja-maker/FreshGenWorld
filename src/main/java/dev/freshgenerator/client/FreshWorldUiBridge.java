@@ -30,9 +30,6 @@ import java.util.Optional;
 public interface FreshWorldUiBridge {
     ResourceKey<DimensionType> FG_OVERWORLD_DIM_TYPE = ResourceKey.create(
             Registries.DIMENSION_TYPE, Identifier.fromNamespaceAndPath("freshgenerator", "overworld"));
-    ResourceKey<MultiNoiseBiomeSourceParameterList> FG_OVERWORLD_BIOMES = ResourceKey.create(
-            Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST,
-            Identifier.fromNamespaceAndPath("freshgenerator", "overworld"));
     ResourceKey<NoiseGeneratorSettings> LITHOSPHERE_OVERWORLD = ResourceKey.create(
             Registries.NOISE_SETTINGS, Identifier.fromNamespaceAndPath("lithosphere", "overworld"));
 
@@ -41,17 +38,33 @@ public interface FreshWorldUiBridge {
     void freshgenerator$setWorldConfig(FreshWorldConfig config, boolean syncDimensions);
 
     final class RecreateTransfer {
-        private static volatile FreshWorldConfig pending;
+        private record Entry(java.nio.file.Path tempDir, FreshWorldConfig config) { }
+        private static volatile Entry pending;
         private RecreateTransfer() { }
 
         public static void setPending(FreshWorldConfig cfg) {
-            pending = cfg;
+            setPending(null, cfg);
+        }
+
+        public static void setPending(java.nio.file.Path tempDir, FreshWorldConfig cfg) {
+            pending = cfg == null ? null : new Entry(tempDir, cfg);
+        }
+
+        public static void clear() {
+            pending = null;
         }
 
         public static FreshWorldConfig consumePending() {
-            FreshWorldConfig c = pending;
+            Entry e = pending;
             pending = null;
-            return c;
+            return e == null ? null : e.config;
+        }
+
+        public static FreshWorldConfig consumeIfMatching(java.nio.file.Path tempDir) {
+            Entry e = pending;
+            pending = null;
+            if (e == null) return null;
+            return java.util.Objects.equals(e.tempDir, tempDir) ? e.config : null;
         }
     }
 
@@ -107,7 +120,7 @@ public interface FreshWorldUiBridge {
                     Optional<Holder.Reference<DimensionType>> fgDimOpt = dimTypes.get(FG_OVERWORLD_DIM_TYPE);
                     Optional<Holder.Reference<NoiseGeneratorSettings>> fgNoiseOpt = noiseReg.get(FreshWorld.SETTINGS);
                     Optional<Holder.Reference<MultiNoiseBiomeSourceParameterList>> fgBiomeOpt =
-                            biomePresets.get(FG_OVERWORLD_BIOMES);
+                            biomePresets.get(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
                     if (fgDimOpt.isPresent() && fgNoiseOpt.isPresent() && fgBiomeOpt.isPresent()) {
                         ChunkGenerator fgGen = new NoiseBasedChunkGenerator(
                                 MultiNoiseBiomeSource.createFromPreset(fgBiomeOpt.get()), fgNoiseOpt.get());
@@ -116,7 +129,9 @@ public interface FreshWorldUiBridge {
                         return new WorldDimensions(map);
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                org.slf4j.LoggerFactory.getLogger("FreshGenerator")
+                        .warn("FreshGenerator: failed to sync Overworld dimension preset: {}", e.toString());
             }
             return currentDimensions;
         });

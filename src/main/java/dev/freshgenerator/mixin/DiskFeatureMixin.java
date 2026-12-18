@@ -20,6 +20,8 @@ abstract class DiskFeatureMixin {
     private boolean freshgenerator$bedOnly(DiskFeature disk, WorldGenLevel level, RandomSource random, int top, int bottom, BlockPos.MutableBlockPos pos,
                                            Operation<Boolean> original, @Local(argsOnly = true) ChunkGenerator generator, @Local(argsOnly = true) BlockPos origin) {
         if (!WaterDisks.allowed(level, generator, origin, pos.getX(), pos.getZ(), top, bottom)) return false;
-        return original.call(disk, level, random, top, bottom, pos);
+        boolean placed = original.call(disk, level, random, top, bottom, pos);
+        if (placed) WaterDisks.clearUnsurvivingAbove(level, pos.getX(), pos.getZ(), top, bottom);
+        return placed;
     }
 }

@@ -38,9 +38,10 @@ public final class TreeGrowthSolver {
     private final boolean decurrentCrown;
     private final int[] leaders = new int[TreeVoxelGraph.MAX_Y + 1];
     private double stemX, stemZ;
-    private int age, top, level;
+    private int age, top, level, maxRealizedHeight;
     private int[] remap = new int[64];
-    private boolean dirty = true, rootsGrown, stalled, crownDivided, slopeSwept;
+    private boolean dirty = true, stiltRootsGrown, groundRootsGrown, buttressRootsGrown, stalled, crownDivided, slopeSwept;
+    private TreeSiteForces.RootRay[] cachedRootRays;
     // One record per active shoot, never one per voxel. Reused through all pulses.
     private final Bud[] buds = new Bud[384];
     private int budCount;
@@ -213,9 +214,9 @@ public final class TreeGrowthSolver {
             }
         }
         // Stilt arches are primary load-bearing structures on mangroves.
-        if (!rootsGrown && type == TreeEcotype.STILT && level >= Math.min(site.stiltLaunch() + 1, leaderHeight)) {
-            rootsGrown = true;
-            growRoots();
+        if (!stiltRootsGrown && type == TreeEcotype.STILT && level >= Math.min(site.stiltLaunch() + 1, leaderHeight)) {
+            stiltRootsGrown = true;
+            growRoots(false, true, 6);
         }
         // Understory shrubs sprout 2-3 short woody forks near the ground so bushes have solid organic cores.
         if (type == TreeEcotype.UNDERSTORY && age == 3 && budCount == 0 && top >= 0) {
@@ -229,27 +230,78 @@ public final class TreeGrowthSolver {
         int n = budCount;
         for (int b = 0; b < n; b++) if (!buds[b].stopped && buds[b].steps < buds[b].length) advanceShoot(b);
         if (site.competition() > .55 && (age & 3) == 0) prune();
-        double heartwood = basalHeartwood();
+        int realizedH = updateRealizedHeight();
+        double heartwood = basalHeartwood(realizedH);
         int maxTrunkR = species == TreeSpecies.AZALEA ? 5
                 : (Math.min(height, Math.max(level, 1)) <= 7 && (type == TreeEcotype.UNDERSTORY
                         || site.stand().stratum() == dev.freshgenerator.core.ForestStandModel.CanopyStratum.UNDERSTORY)) ? 4 : 8;
-        graph.thicken(species.alpha(), site.exposure(), heartwood, height, maxTrunkR, buttressHeight);
-        if (!rootsGrown && type != TreeEcotype.STILT && age >= 8 && graph.radius(0) >= 3
-                && level >= Math.min(4, leaderHeight)) {
-            rootsGrown = true;
-            growRoots();
-            graph.thicken(species.alpha(), site.exposure(), heartwood, height, maxTrunkR, buttressHeight);
+        graph.thicken(species.alpha(), site.exposure(), heartwood, realizedH, height, maxTrunkR, buttressHeight);
+        if (type != TreeEcotype.STILT) {
+            TreeSiteForces.RootRay[] rays = rootRays();
+            if (rays.length > 0) {
+                boolean addedAny = false;
+                if (!groundRootsGrown && hasGroundRays(rays)) {
+                    boolean steep = site.slope() >= 0.38;
+                    if (steep
+                            ? (age >= 12 && level >= Math.min(6, leaderHeight) && graph.radius(0) >= 3)
+                            : (age >= 16 && level >= Math.min(8, leaderHeight) && graph.radius(0) >= 4)) {
+                        groundRootsGrown = true;
+                        growRoots(true, false, steep ? 3 : 6);
+                        addedAny = true;
+                    }
+                }
+                int maxReqRise = maxRequestedRise(rays);
+                if (!buttressRootsGrown && maxReqRise > 0
+                        && age >= 20 && level >= Math.max(12, maxReqRise * 4) && graph.radius(0) >= 5) {
+                    buttressRootsGrown = true;
+                    growRoots(false, true, 6);
+                    addedAny = true;
+                }
+                if (addedAny) {
+                    graph.thicken(species.alpha(), site.exposure(), heartwood, realizedH, height, maxTrunkR, buttressHeight);
+                }
+            }
         }
         return true;
     }
 
-    private double basalHeartwood() {
+    private TreeSiteForces.RootRay[] rootRays() {
+        if (cachedRootRays == null) cachedRootRays = site.roots(species);
+        return cachedRootRays;
+    }
+
+    private static boolean hasGroundRays(TreeSiteForces.RootRay[] rays) {
+        for (TreeSiteForces.RootRay r : rays) {
+            if (r.solidButtress() && r.startHeight() == 0) return true;
+        }
+        return false;
+    }
+
+    private static int maxRequestedRise(TreeSiteForces.RootRay[] rays) {
+        int m = 0;
+        for (TreeSiteForces.RootRay r : rays) {
+            if (r.solidButtress() && r.startHeight() > m) m = r.startHeight();
+        }
+        return m;
+    }
+
+    private int updateRealizedHeight() {
+        int maxY = 0;
+        for (int i = 0; i < graph.size(); i++) {
+            if (graph.kind(i) != Kind.ROOT) maxY = Math.max(maxY, graph.y(i));
+        }
+        int cur = Math.max(1, maxY + 1);
+        if (cur > maxRealizedHeight) maxRealizedHeight = cur;
+        return maxRealizedHeight;
+    }
+
+    private double basalHeartwood(int realizedH) {
         double mature = Math.clamp((age - 10) / 12.0, 0, 1) * Math.clamp((level - 2.0) / 5.0, 0.0, 1.0);
         if (mature <= 0) return 0;
         double c = site.site().cohort();
         double m = site.stand().maturity();
-        // Continuous allometric DBH scaling across all 12 species (fills r=2..8 smoothly with zero bimodal gap).
-        double hNorm = Math.clamp((height - 7.0) / 24.0, 0.0, 1.0);
+        // Continuous allometric DBH scaling across all 12 species based on realized trunk/crown height.
+        double hNorm = Math.clamp((realizedH - 7.0) / 24.0, 0.0, 1.0);
         double openBoost = type == TreeEcotype.OPEN_GROWN ? 0.55 : 0.0;
         double base = switch (species) {
             case PALE_OAK -> 3.6 + 2.4 * hNorm + 0.80 * c + 0.65 * m;
@@ -340,8 +392,9 @@ public final class TreeGrowthSolver {
             int gy = ground(tx, tz);
             if (gy < h - 1 && gy >= h - 3) {
                 int anchorParent = i;
+                int wedgeCap = Math.min(3, Math.max(2, graph.radius(0) - 1));
                 for (int wy = h - 1; wy >= gy + 1; wy--) {
-                    if (budSpace(tx, wy, tz)) anchorParent = graph.add(tx, wy, tz, anchorParent, Kind.ROOT, 4);
+                    if (budSpace(tx, wy, tz)) anchorParent = graph.addRootFill(tx, wy, tz, anchorParent, wedgeCap);
                     else break;
                 }
             }
@@ -711,29 +764,47 @@ public final class TreeGrowthSolver {
         }
     }
 
-    private void growRoots() {
+    private void growRoots(boolean groundPhase, boolean elevatedPhase, int maxRayR) {
         int[] px = new int[48], py = new int[48], pz = new int[48];
-        for (TreeSiteForces.RootRay r : site.roots(species)) {
+        for (TreeSiteForces.RootRay r : rootRays()) {
+            boolean isGround = r.solidButtress() && r.startHeight() == 0;
+            if (isGround && !groundPhase) continue;
+            if (!isGround && !elevatedPhase) continue;
             double a = Math.atan2(r.dz(), r.dx());
-            for (int j = 0; j < 24; j++) {
-                double bearing = a + switch (j / 4) {
+            int offsetsPerBearing = isGround ? 1 : (r.solidButtress() ? 3 : 4);
+            int attempts = 6 * offsetsPerBearing;
+            for (int j = 0; j < attempts; j++) {
+                double bearing = a + switch (j / offsetsPerBearing) {
                     case 1 -> .34; case 2 -> -.41; case 3 -> .73; case 4 -> -.81; case 5 -> 1.1; default -> 0;
                 };
-                int offset = r.solidButtress() && r.startHeight() == 0 ? 0 : switch (j % 4) {
-                    case 1 -> -1; case 2 -> 1; case 3 -> -2; default -> 0;
-                };
-                if (growRay(r, Math.cos(bearing), Math.sin(bearing), offset, px, py, pz)) break;
+                int offset = isGround ? 0
+                        : r.solidButtress() ? switch (j % 3) {
+                            case 1 -> -1; case 2 -> -2; default -> 0;
+                        }
+                        : switch (j % 4) {
+                            case 1 -> -1; case 2 -> 1; case 3 -> -2; default -> 0;
+                        };
+                if (growRay(r, Math.cos(bearing), Math.sin(bearing), offset, maxRayR, px, py, pz)) break;
             }
         }
     }
 
-    private boolean growRay(TreeSiteForces.RootRay r, double dirX, double dirZ, int offset,
+    private boolean growRay(TreeSiteForces.RootRay r, double dirX, double dirZ, int offset, int maxRayR,
                             int[] px, int[] py, int[] pz) {
         int firstGround = ground((int) Math.round(dirX), (int) Math.round(dirZ));
         int basalLimit = Math.max(0, level - 1);
-        int launch = r.solidButtress() && r.startHeight() == 0
-                ? Math.clamp(Math.max(0, firstGround + 1), 0, Math.min(basalLimit, 1))
-                : Math.clamp(Math.max(Math.min(basalLimit, r.startHeight()) + offset, firstGround + 1), 0, basalLimit);
+        int localBase = Math.max(0, firstGround + 1);
+        int launch;
+        if (r.solidButtress() && r.startHeight() == 0) {
+            if (localBase > basalLimit) return false;
+            launch = localBase;
+        } else if (r.solidButtress()) {
+            if (localBase > basalLimit) return false;
+            int upper = Math.min(basalLimit, Math.min(r.startHeight() + localBase, Math.max(localBase, level / 4)));
+            launch = Math.clamp(upper + offset, localBase, upper);
+        } else {
+            launch = Math.clamp(Math.max(Math.min(basalLimit, r.startHeight()) + offset, firstGround + 1), 0, basalLimit);
+        }
         int p = leaders[launch];
         if (p < 0 || (type == TreeEcotype.STILT && launch == 0)) return false;
 
@@ -793,21 +864,34 @@ public final class TreeGrowthSolver {
         }
 
         int[] rayNodes = new int[n];
+        int[] rayCaps = new int[n];
+        // Store the mature ray taper ceiling in rootRadii; TreeVoxelGraph Pass 2 clamps every solid root
+        // dynamically to min(rootRadii[i], trunkCollarRadius - 1) so young roots stay slim and thicken smoothly with age.
+        int capBase = r.solidButtress() ? Math.min(r.radius(), maxRayR) : r.radius();
         for (int i = 0; i < n; i++) {
-            int cap = Math.max(1, (int) Math.round(r.radius() * (1 - .64 * (i + 1) / (double) n)));
-            p = graph.add(px[i], py[i], pz[i], p, Kind.ROOT, cap);
+            int cap;
+            if (r.solidButtress()) {
+                cap = n == 1
+                        ? Math.max(1, capBase)
+                        : Math.max(1, (int) Math.round(capBase * (1.0 - 0.56 * i / (double) (n - 1))));
+                p = graph.addSolidRoot(px[i], py[i], pz[i], p, cap);
+            } else {
+                cap = Math.max(1, (int) Math.round(capBase * (1 - .64 * (i + 1) / (double) n)));
+                p = graph.add(px[i], py[i], pz[i], p, Kind.ROOT, cap);
+            }
             rayNodes[i] = p;
+            rayCaps[i] = cap;
         }
         // Fill vertical support voxels beneath any elevated non-mangrove buttress or downhill step.
         if (r.solidButtress()) {
             for (int i = 0; i < n; i++) {
                 int g = ground(px[i], pz[i]);
                 int fillParent = rayNodes[i];
-                int cap = Math.max(2, (int) Math.round(r.radius() * (1 - .50 * (i + 1) / (double) n)));
+                int cap = Math.max(1, Math.min(rayCaps[i], capBase));
                 for (int fy = py[i] - 1; fy >= g + 1; fy--) {
                     if (graph.indexAt(px[i], fy, pz[i]) >= 0) break;
                     if (!budSpace(px[i], fy, pz[i])) break;
-                    fillParent = graph.add(px[i], fy, pz[i], fillParent, Kind.ROOT, cap);
+                    fillParent = graph.addRootFill(px[i], fy, pz[i], fillParent, cap);
                 }
             }
         }

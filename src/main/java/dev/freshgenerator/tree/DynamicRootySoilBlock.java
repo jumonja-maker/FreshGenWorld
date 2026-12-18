@@ -84,7 +84,7 @@ public final class DynamicRootySoilBlock extends Block implements BonemealableBl
     @Override protected BlockState updateShape(BlockState state,LevelReader level,ScheduledTickAccess ticks,
             BlockPos pos,Direction side,BlockPos neighborPos,BlockState neighbor,RandomSource random) {
         if(side==Direction.UP && (!(neighbor.getBlock() instanceof DynamicBranchBlock b)
-                || b.family()!=WoodFamily.of(species(state))))return restore(state);
+                || !CharredWood.matchesRoot(level,neighborPos,b.family(),state)))return restore(state);
         if (level instanceof ServerLevel server && TreeDynamicsScheduler.liveChange(server, pos, neighborPos)
                 && (neighbor.getFluidState().is(FluidTags.WATER)
                 || side != Direction.UP && (neighbor.isAir() || (TreeVitality.hasRecord(server, pos)
@@ -97,9 +97,10 @@ public final class DynamicRootySoilBlock extends Block implements BonemealableBl
         return new ItemStack(restore(state).getBlock());
     }
     private static boolean hasStem(BlockGetter level,BlockPos soil,BlockState state) {
-        var top=level.getBlockState(soil.above());
+        BlockPos stem=soil.above();
+        var top=level.getBlockState(stem);
         return top.getBlock() instanceof DynamicBranchBlock b && !(b instanceof DynamicSurfaceRootBlock)
-                && b.family()==WoodFamily.of(species(state));
+                && CharredWood.matchesRoot(level,stem,b.family(),state);
     }
     @Override protected float getDestroyProgress(BlockState state,Player player,BlockGetter level,BlockPos pos) {
         float soil=super.getDestroyProgress(state,player,level,pos);

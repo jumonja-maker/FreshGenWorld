@@ -534,7 +534,10 @@ public final class HydroBiomes {
         s.wantsBeach = coast != null && source.possibleBiomes().stream().anyMatch(h -> h.is(net.minecraft.tags.BiomeTags.IS_BEACH) && wanted.test(h));
         s.caves = caves;
         s.wantsCave = caves != null && caves.places(wanted);
-        if (state != null) s.landforms = dev.freshgenerator.landform.LandformDensity.boundWorld(state);
+        if (state != null) {
+            s.landforms = dev.freshgenerator.landform.LandformDensity.boundWorld(state);
+            if (s.landforms == null && settings != null) s.landforms = dev.freshgenerator.landform.LandformDensity.world(state, settings);
+        }
         if (s.wantsCave && state != null) s.spots = dev.freshgenerator.underground.CaveSpot.of(state, settings, field, caves, original, s::land, s::landAbove);
         s.wantsLand = !s.wantsCave || s.unwanted == null || source.possibleBiomes().stream().anyMatch(h -> wanted.test(h) && !caves.isCave(h));
         s.onlyIce = s.spots != null && !s.wantsLand && source.possibleBiomes().stream().filter(wanted)

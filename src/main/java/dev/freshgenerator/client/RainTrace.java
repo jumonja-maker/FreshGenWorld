@@ -18,6 +18,12 @@ final class RainTrace {
                 CollisionContext.empty()));
     }
 
+    /** Clips against solid block colliders only (ignores water/lava so floating leaves never jam on water-level steps). */
+    static BlockHitResult clipSolid(BlockGetter blocks, Vec3 from, Vec3 to) {
+        return blocks.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE,
+                CollisionContext.empty()));
+    }
+
     /** ClientLevel.hasChunk in 26.4 always returns true. An empty fallback chunk is not a dry sky. */
     static boolean loaded(ClientLevel level, int x, int z) {
         return level.getChunkSource().getChunk(x >> 4, z >> 4, ChunkStatus.FULL, false) != null;

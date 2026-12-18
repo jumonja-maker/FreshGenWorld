@@ -83,6 +83,7 @@ public record CoastFormDensity(DensityFunction height, DensityFunction shore, De
         for (int guard = 0; guard < 16 && sampler != null; guard++) {
             switch (sampler) {
                 case Sampler s -> { return s.model; }
+                case dev.freshgenerator.climate.FreshDensityRewriter.UnwrappableSampler u -> sampler = u.input();
                 case CachingDensitySampler cache -> sampler = cache.input();
                 case net.minecraft.world.level.levelgen.densityfunction.op.SliceFunction.YSampler y -> sampler = y.input();
                 default -> { return null; }

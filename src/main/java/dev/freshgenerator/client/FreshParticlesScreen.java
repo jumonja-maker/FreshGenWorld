@@ -23,7 +23,7 @@ public final class FreshParticlesScreen extends Screen {
     private static final int ROW_HEIGHT = 20;
 
     private final Screen lastScreen;
-    private final HeaderAndFooterLayout layout = new HeaderAndFooterLayout(this);
+    private HeaderAndFooterLayout layout;
 
     public FreshParticlesScreen(Screen lastScreen) {
         super(Component.translatable("screen.freshgenerator.particles.title"));
@@ -32,6 +32,7 @@ public final class FreshParticlesScreen extends Screen {
 
     @Override
     protected void init() {
+        this.layout = new HeaderAndFooterLayout(this);
         this.layout.addTitleHeader(this.title, this.font);
 
         FreshParticleSettings cfg = FreshParticleSettings.get();
@@ -46,28 +47,31 @@ public final class FreshParticlesScreen extends Screen {
                         Component.translatable("options.freshgenerator.leaves.enabled"),
                         (btn, val) -> {
                             cfg.setLeavesEnabled(val);
-                            if (!val) LeafFallEngine.clear();
+                            ClientWindState.onSettingsChanged(this.minecraft);
                             cfg.save();
                         }));
         rows.addChild(new IntSlider(
                 "options.freshgenerator.leaves.amount", "%",
                 FreshParticleSettings.MIN_LEAF_AMOUNT, FreshParticleSettings.MAX_LEAF_AMOUNT, 10,
                 cfg::leafAmountPercent,
-                v -> { cfg.setLeafAmountPercent(v); cfg.save(); }));
+                v -> {
+                    cfg.setLeafAmountPercent(v);
+                    ClientWindState.onSettingsChanged(this.minecraft);
+                }));
 
         // Row 2: Leaf render distance + Physical rain toggle
         rows.addChild(new IntSlider(
                 "options.freshgenerator.leaves.distance", " " + Component.translatable("options.freshgenerator.blocks").getString(),
-                FreshParticleSettings.MIN_LEAF_DISTANCE, FreshParticleSettings.MAX_LEAF_DISTANCE, 16,
+                FreshParticleSettings.MIN_LEAF_DISTANCE, FreshParticleSettings.MAX_LEAF_DISTANCE, 32,
                 cfg::leafRenderDistance,
-                v -> { cfg.setLeafRenderDistance(v); cfg.save(); }));
+                cfg::setLeafRenderDistance));
         rows.addChild(CycleButton.onOffBuilder(cfg.physicalRainEnabled())
                 .withTooltip(v -> Tooltip.create(Component.translatable("options.freshgenerator.rain.enabled.tooltip")))
                 .create(0, 0, COL_WIDTH, ROW_HEIGHT,
                         Component.translatable("options.freshgenerator.rain.enabled"),
                         (btn, val) -> {
                             cfg.setPhysicalRainEnabled(val);
-                            if (!val) PhysicalRainEngine.clear();
+                            ClientWindState.onSettingsChanged(this.minecraft);
                             cfg.save();
                         }));
 
@@ -76,12 +80,15 @@ public final class FreshParticlesScreen extends Screen {
                 "options.freshgenerator.rain.density", "%",
                 FreshParticleSettings.MIN_RAIN_DENSITY, FreshParticleSettings.MAX_RAIN_DENSITY, 10,
                 cfg::rainDensityPercent,
-                v -> { cfg.setRainDensityPercent(v); cfg.save(); }));
+                v -> {
+                    cfg.setRainDensityPercent(v);
+                    ClientWindState.onSettingsChanged(this.minecraft);
+                }));
         rows.addChild(new IntSlider(
                 "options.freshgenerator.rain.distance", " " + Component.translatable("options.freshgenerator.blocks").getString(),
                 FreshParticleSettings.MIN_RAIN_DISTANCE, FreshParticleSettings.MAX_RAIN_DISTANCE, 2,
                 cfg::rainRenderDistance,
-                v -> { cfg.setRainRenderDistance(v); cfg.save(); }));
+                cfg::setRainRenderDistance));
 
         // Row 4: Rain splashes + Azalea fireflies toggle
         rows.addChild(CycleButton.onOffBuilder(cfg.rainSplashesEnabled())
@@ -93,7 +100,7 @@ public final class FreshParticlesScreen extends Screen {
                         Component.translatable("options.freshgenerator.fireflies.enabled"),
                         (btn, val) -> {
                             cfg.setFirefliesEnabled(val);
-                            if (!val) AzaleaFireflyEngine.clear();
+                            ClientWindState.onSettingsChanged(this.minecraft);
                             cfg.save();
                         }));
 
@@ -102,18 +109,22 @@ public final class FreshParticlesScreen extends Screen {
                 "options.freshgenerator.fireflies.amount", "%",
                 FreshParticleSettings.MIN_FIREFLY_AMOUNT, FreshParticleSettings.MAX_FIREFLY_AMOUNT, 10,
                 cfg::fireflyAmountPercent,
-                v -> { cfg.setFireflyAmountPercent(v); cfg.save(); }));
+                v -> {
+                    cfg.setFireflyAmountPercent(v);
+                    ClientWindState.onSettingsChanged(this.minecraft);
+                }));
         rows.addChild(new IntSlider(
                 "options.freshgenerator.fireflies.distance", " " + Component.translatable("options.freshgenerator.blocks").getString(),
                 FreshParticleSettings.MIN_FIREFLY_DISTANCE, FreshParticleSettings.MAX_FIREFLY_DISTANCE, 8,
                 cfg::fireflyRenderDistance,
-                v -> { cfg.setFireflyRenderDistance(v); cfg.save(); }));
+                cfg::setFireflyRenderDistance));
 
         this.layout.addToContents(grid);
 
         LinearLayout footer = this.layout.addToFooter(LinearLayout.horizontal().spacing(8));
         footer.addChild(Button.builder(Component.translatable("options.freshgenerator.reset"), btn -> {
             cfg.resetDefaults();
+            ClientWindState.onSettingsChanged(this.minecraft);
             cfg.save();
             this.rebuildWidgets();
         }).width(150).build());
@@ -125,12 +136,15 @@ public final class FreshParticlesScreen extends Screen {
 
     @Override
     protected void repositionElements() {
-        this.layout.arrangeElements();
+        if (this.layout != null) {
+            this.layout.arrangeElements();
+        }
     }
 
     @Override
     public void onClose() {
         FreshParticleSettings.get().save();
+        ClientWindState.onSettingsChanged(this.minecraft);
         if (this.minecraft != null) {
             this.minecraft.setScreenAndShow(this.lastScreen);
         }

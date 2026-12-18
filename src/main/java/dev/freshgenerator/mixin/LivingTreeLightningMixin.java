@@ -22,7 +22,8 @@ abstract class LivingTreeLightningMixin {
             target = "Lnet/minecraft/world/entity/LightningBolt;powerLightningRod()V"), require = 1)
     private void freshgenerator$breakCrown(CallbackInfo ci) {
         if (!visualOnly && ((LightningBolt)(Object)this).level() instanceof ServerLevel level
-                && level.dimension() == Level.OVERWORLD && FreshWorld.is(level.getChunkSource().getGenerator())) {
+                && dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(
+                        level, level.getChunkSource().getGenerator())) {
             TreeVitalityRuntime.lightning(level, getStrikePosition());
         }
     }

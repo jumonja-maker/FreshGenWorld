@@ -139,19 +139,21 @@ public final class AzaleaFireflyEngine {
         }
     }
 
+    static boolean hasEngineInstance() {
+        return current != null;
+    }
+
     static void tick(Minecraft mc) {
         ClientLevel level = mc.level;
         Entity camera = mc.getCameraEntity();
         var cfg = FreshParticleSettings.get();
         int baseCap = limit(mc.options.particles().get());
-        int cap = !cfg.firefliesEnabled() || cfg.fireflyAmountPercent() <= 0
-                ? 0
-                : Math.max(1, Math.round(baseCap * (cfg.fireflyAmountPercent() / 100.0f)));
-        if (level == null || camera == null || !ClientWindState.active(level)) {
+        int cap = FreshParticleSettings.effectiveParticleCap(baseCap, cfg.firefliesEnabled(), cfg.fireflyAmountPercent());
+        if (cap <= 0 || level == null || camera == null || !ClientWindState.active(level)) {
             clear();
             return;
         }
-        if (mc.isPaused()) return;
+        if (mc.isPaused() || !level.tickRateManager().runsNormally()) return;
         if (current == null || current.level != level || current.camera != camera) {
             clear();
             current = new AzaleaFireflyEngine(level, camera);
@@ -371,13 +373,23 @@ public final class AzaleaFireflyEngine {
         boolean anyFlowering = false;
         double sumX = 0, sumY = 0, sumZ = 0;
         int minY = level.getMinY(), maxY = level.getMaxY() - 1;
-        int yLow = Math.max(minY, ay - 6), yHigh = Math.min(maxY, ay + 6);
-        for (int dz = -6; dz <= 6; dz++) {
-            for (int dx = -6; dx <= 6; dx++) {
-                int wx = ax + dx, wz = az + dz;
-                if (!RainTrace.loaded(level, wx, wz)) continue;
+        int yLow = Math.max(minY, ay - 4), yHigh = Math.min(maxY, ay + 4);
+        int lastCx = Integer.MIN_VALUE, lastCz = Integer.MIN_VALUE;
+        LevelChunk cachedChunk = null;
+        for (int dz = -4; dz <= 4; dz++) {
+            int wz = az + dz;
+            int cz = wz >> 4;
+            for (int dx = -4; dx <= 4; dx++) {
+                int wx = ax + dx;
+                int cx = wx >> 4;
+                if (cx != lastCx || cz != lastCz) {
+                    lastCx = cx;
+                    lastCz = cz;
+                    cachedChunk = level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
+                }
+                if (cachedChunk == null) continue;
                 for (int wy = yLow; wy <= yHigh; wy++) {
-                    BlockState st = level.getBlockState(cursor.set(wx, wy, wz));
+                    BlockState st = cachedChunk.getBlockState(cursor.set(wx, wy, wz));
                     if (!AzaleaFireflyParticle.isNaturalAzaleaLeaves(st)) continue;
                     count++;
                     sumX += wx + 0.5;

@@ -191,8 +191,11 @@ public final class DynamicTreeWorldgen {
             if(!species.family().equals(recruited.family()))giant=false;
             species=recruited;
         }
-        if(!forced && !dev.freshgenerator.underground.FreshWorldSettings.of(level)
-                .retainsSpeciesAt(species,level.getSeed(),origin.getX(),origin.getZ())) {
+        var worldCfg=dev.freshgenerator.underground.FreshWorldSettings.of(level);
+        if(worldCfg.speciesPopulationPercent(species)<=0) {
+            return false;
+        }
+        if(!forced && !worldCfg.retainsSpeciesAt(species,level.getSeed(),origin.getX(),origin.getZ())) {
             return false;
         }
         bush=bush && species==TreeSpecies.JUNGLE;
@@ -392,7 +395,7 @@ public final class DynamicTreeWorldgen {
         cache.chunks.put(key,result);
         return result;
     }
-    private static final class TreeCorridor implements LocalTreeBuffer.Protection {
+    private static final class TreeCorridor implements LocalTreeBuffer.ReadOnlyProtection {
         final WorldGenLevel level; final NoiseBasedChunkGenerator gen; final BlockPos origin;
         final int[] ceiling=new int[SIDE*SIDE]; final int[][] tiles=new int[9][];
         final List<BoundingBox> buildings; final List<BoundingBox> streets;
@@ -453,8 +456,9 @@ public final class DynamicTreeWorldgen {
                     p.getY()+2));
             if(mask!=NONE && mask!=GROUND)return mask+4;
             int limit=Math.max(level.getMinY(),Math.max(origin.getY()-16,surface-58));
+            BlockPos.MutableBlockPos cursor=new BlockPos.MutableBlockPos();
             for(int y=surface;y>=limit;y--) {
-                BlockState s=level.getBlockState(new BlockPos(x,y,z));
+                BlockState s=level.getBlockState(cursor.set(x,y,z));
                 if(s.isAir() || s.getBlock() instanceof LeavesBlock || s.is(BlockTags.LOGS)
                         || s.canBeReplaced() || s.is(Blocks.WATER))continue;
                 if(mask==GROUND || onStreet || s.is(Blocks.DIRT_PATH) || s.is(Blocks.FARMLAND) || s.is(BlockTags.PLANKS)

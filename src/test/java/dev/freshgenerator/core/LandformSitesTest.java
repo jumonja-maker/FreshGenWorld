@@ -658,4 +658,39 @@ class LandformSitesTest {
         assertTrue(gorges >= 2, "long gorges: " + gorges);
         assertTrue(relays >= 2, "segments side by side across their overlaps: " + relays);
     }
+
+    @Test void riftGorgeWallsMeanderInsteadOfRunningRulerStraight() {
+        Landforms.Ground flat = (x, z) -> 90;
+        Landforms.Rift gorge = null;
+        for (long seed = 1; seed <= 40 && gorge == null; seed++) {
+            Landforms m = new Landforms(seed);
+            for (int j = -4; j < 4 && gorge == null; j++) for (int i = -4; i < 4 && gorge == null; i++) {
+                var rf = m.rift(i, j, flat, aridity(0));
+                if (rf != null && rf.kind == Landforms.RiftKind.GORGE && rf.length > 400) gorge = rf;
+            }
+        }
+        assertNotNull(gorge, "Should find a gorge rift");
+        double a = gorge.strands.a()[0], b = gorge.strands.b()[0];
+        double minOff = Double.POSITIVE_INFINITY, maxOff = Double.NEGATIVE_INFINITY;
+        double minEdge = Double.POSITIVE_INFINITY, maxEdge = Double.NEGATIVE_INFINITY;
+        for (double s = a + 30; s <= b - 30; s += 8) {
+            double o = gorge.strandOff(0, s);
+            double w = gorge.strandHalf(0, s, 1);
+            minOff = Math.min(minOff, o);
+            maxOff = Math.max(maxOff, o);
+            minEdge = Math.min(minEdge, o + w);
+            maxEdge = Math.max(maxEdge, o + w);
+        }
+        assertTrue(maxOff - minOff >= 3.0, "Gorge centerline must meander naturally: span=" + (maxOff - minOff));
+        assertTrue(maxEdge - minEdge >= 6.0, "Gorge wall outline must vary organically: span=" + (maxEdge - minEdge));
+        // Bounding box must fully encompass the meandered walls.
+        for (double s = a; s <= b; s += 16) {
+            double[] pt = gorge.pointAt(s), nrm = gorge.normalAt(s);
+            double o = gorge.strandOff(0, s);
+            double w = gorge.strandHalf(0, s, 1) + Landforms.WALL_BAND;
+            assertTrue(gorge.inBox(pt[0] + nrm[0] * (o + w), pt[1] + nrm[1] * (o + w)), "inBox covers +1 meandered wall");
+            double w2 = gorge.strandHalf(0, s, -1) + Landforms.WALL_BAND;
+            assertTrue(gorge.inBox(pt[0] + nrm[0] * (o - w2), pt[1] + nrm[1] * (o - w2)), "inBox covers -1 meandered wall");
+        }
+    }
 }

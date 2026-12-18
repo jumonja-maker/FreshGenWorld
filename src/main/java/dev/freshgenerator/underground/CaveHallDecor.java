@@ -33,16 +33,17 @@ final class CaveHallDecor {
     private static final CaveHalls.Kind[] HALL_KINDS = {CaveHalls.Kind.ICE, CaveHalls.Kind.DEEP_ICE, CaveHalls.Kind.DRIP};
 
     /** boxes: the structure pieces round the chunk (CaveWater.structures, 20 blocks out). */
-    static void dress(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, int minY, long seed, int[] kind, int cells,
+    static void dress(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, int minY, long seed, int[] kind, boolean[] decorAllowed, int cells,
                       CaveHallDensity.Model model, java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes,
                       IceDecor ice, BlockPos.MutableBlockPos p) {
         for (CaveHalls.Kind k : HALL_KINDS)
             for (CaveHalls.Hall h : CaveGardenDecor.here(model, x0, z0, k))
-                new Room(level, chunk, x0, z0, minY, seed, kind, cells, h, boxes, ice, p).dress();
+                new Room(level, chunk, x0, z0, minY, seed, kind, decorAllowed, cells, h, boxes, ice, p).dress();
     }
 
     private static final class Room {
         final WorldGenLevel level; final ChunkAccess chunk; final int x0, z0, minY, cells; final long seed; final int[] kind;
+        final boolean[] decorAllowed;
         final IceDecor iceDecor;
         final CaveHalls.Hall h; final BlockPos.MutableBlockPos p;
         final int yLo, yHi, biome;
@@ -51,9 +52,10 @@ final class CaveHallDecor {
         final java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes;
         final int[][] runs = new int[256][];
 
-        Room(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, int minY, long seed, int[] kind, int cells, CaveHalls.Hall h,
+        Room(WorldGenLevel level, ChunkAccess chunk, int x0, int z0, int minY, long seed, int[] kind, boolean[] decorAllowed, int cells, CaveHalls.Hall h,
              java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes, IceDecor iceDecor, BlockPos.MutableBlockPos p) {
-            this.level = level; this.chunk = chunk; this.x0 = x0; this.z0 = z0; this.minY = minY; this.seed = seed; this.kind = kind; this.cells = cells;
+            this.level = level; this.chunk = chunk; this.x0 = x0; this.z0 = z0; this.minY = minY; this.seed = seed; this.kind = kind;
+            this.decorAllowed = decorAllowed; this.cells = cells;
             this.iceDecor = iceDecor; this.h = h; this.p = p; this.boxes = boxes;
             yLo = Math.max(minY + 1, (int) Math.floor(h.floor0) - 12);
             yHi = Math.min(minY + chunk.getHeight() - 2, (int) Math.ceil(h.top) + 4);
@@ -80,8 +82,13 @@ final class CaveHallDecor {
             return level.getBlockState(p.set(x, y, z));
         }
         void set(int x, int y, int z, BlockState s) { if (inside(x, z)) level.setBlock(p.set(x, y, z), s, 2); }
-        boolean ours(int x, int y, int z) { if (biome == CaveDecor.ICE) return iceDecor != null && CaveDecor.isIce(iceDecor.kind(x, y, z));
-            return CaveDecor.kindAt(kind, cells, x0, z0, minY, x, y, z) == biome; }
+        boolean ours(int x, int y, int z) {
+            if (biome == CaveDecor.ICE) {
+                return iceDecor != null && CaveDecor.isIce(iceDecor.kind(x, y, z)) && iceDecor.decorAllowed(x, y, z);
+            }
+            return CaveDecor.kindAt(kind, cells, x0, z0, minY, x, y, z) == biome
+                    && CaveDecor.allowedAt(decorAllowed, cells, x0, z0, minY, x, y, z);
+        }
         /** Rock, earth and the ice the dressing laid: what a column may stand on and hang from. */
         static boolean firm(BlockState s) {
             return s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(Blocks.PACKED_ICE) || s.is(Blocks.BLUE_ICE) || s.is(Blocks.ICE) || s.is(Blocks.SNOW_BLOCK)

@@ -713,7 +713,7 @@ public final class Landforms {
             // the bends, 7-24 blocks from the walls (audit 01.12 B-4). Sideways it reaches the farthest segment or crack
             // and, for a graben, its shoulders.
             double side = width;
-            for (int k = 0; k < this.strands.a().length; k++) side = Math.max(side, this.strands.reach(k) + width * this.strands.wide()[k]);
+            for (int k = 0; k < this.strands.a().length; k++) side = Math.max(side, this.strands.reach(k) + GORGE_MEANDER + width * this.strands.wide()[k] + 4);
             for (int k = 0; k < cracks.count(); k++) side = Math.max(side, Math.abs(cracks.off()[k]) + CRACK_MEANDER + cracks.half()[k] + 4);
             side = Math.max(side, faults.half());
             double pad = side + 8 + RIFT_QUERY_PAD;
@@ -755,11 +755,20 @@ public final class Landforms {
          * widenings over hundreds of blocks. */
         double half0(double s, double side) {
             double n = wobble.value(s / 40.0 + (seed & 15), 0.5), m = wobble.value(s / 23.0, 7.5 + side);
-            // Spurs and recesses of a few blocks along the wall (joints and fallen slabs; a smooth curve read as cut).
-            double spur = 1.4 * wobble.value(s / 8.5 + 3.7 * salt, 11.3 + 2.9 * side);
+            // Multi-scale spurs and recesses large enough to survive 4-block horizontal noise-grid interpolation.
+            double spur = 2.6 * wobble.value(s / 19.0 + 3.7 * salt, 11.3 + 2.9 * side)
+                    + 1.2 * wobble.value(s / 8.5 - 1.9 * salt, -5.7 + 4.1 * side);
             // Narrows and widens over hundreds of blocks: one width from end to end read as a canal (audit 01.12).
             double broad = Math.max(0.8, Math.min(1.25, 1 + 0.3 * wobble.value(s / 300.0 + 5.3 * salt, -9.1)));
             return Math.max(0, 0.5 * width * broad * (0.8 + 0.35 * n) * (1 + 0.22 * side * m) + spur);
+        }
+        /** Lateral offset of gorge segment k at arc s: base en-echelon offset plus multi-scale natural meander that
+         * tapers smoothly to 0 at segment tips (so tip cracks remain aligned and gorge walls never run ruler-straight). */
+        double strandOff(int k, double s) {
+            double q = strandQ(k, s);
+            return strands.offAt(k, s) + GORGE_MEANDER * q * (
+                    0.68 * wobble.value(s / 92.0 + 4.1 * k + 1.7 * salt, 13.3 * k - 29.0)
+                    + 0.32 * wobble.value(s / 37.0 - 2.3 * k + 0.9 * salt, -7.1 * k + 41.0));
         }
         /** Share of a segment's full section at arc s: 0 at its ends, 1 beyond its tip zones. */
         double strandQ(int k, double s) {
@@ -792,7 +801,7 @@ public final class Landforms {
             double best = Double.POSITIVE_INFINITY;
             for (int k = 0; k < strands.a().length; k++) {
                 if (s <= strands.a()[k] || s >= strands.b()[k]) continue;
-                double o = delta - strands.offAt(k, s), w = strandHalf(k, s, o >= 0 ? 1 : -1);
+                double o = delta - strandOff(k, s), w = strandHalf(k, s, o >= 0 ? 1 : -1);
                 if (w > 0) best = Math.min(best, Math.abs(o) - w);
             }
             return best;
@@ -1595,6 +1604,8 @@ public final class Landforms {
     /** Deepest crack at the ends of a gorge (blocks under the ground): the wet caves set springs only in rock 12 blocks
      * and more under the ground (CaveWater), and the native springs keep off the walls of rifts (RoadLakeGuard). */
     static final double TIP_CRACK_DEPTH = 11;
+    /** Maximum lateral meander amplitude of a gorge segment's centerline (blocks). */
+    static final double GORGE_MEANDER = 9.0;
 
     /** Whether every segment of a gorge stepped aside from its line keeps the land test of the line (its axis on land,
      * the ground 4-60 blocks beyond its edge above the sea). */
@@ -1606,7 +1617,7 @@ public final class Landforms {
                 double off = st.offAt(k, s), cx = p[0] + nrm[0] * off, cz = p[1] + nrm[1] * off;
                 if (siteGround((int) Math.floor(cx), (int) Math.floor(cz), ground, cache) < RIFT_LAND) return false;
                 for (double o : RIFT_SIDES) {
-                    double side = width * st.wide()[k] / 2 + o;
+                    double side = width * st.wide()[k] / 2 + GORGE_MEANDER + o;
                     if (siteGround((int) Math.floor(cx + nrm[0] * side), (int) Math.floor(cz + nrm[1] * side), ground, cache) < SEA + 1
                             || siteGround((int) Math.floor(cx - nrm[0] * side), (int) Math.floor(cz - nrm[1] * side), ground, cache) < SEA + 1) return false;
                 }
@@ -2180,7 +2191,7 @@ public final class Landforms {
         double out = h;
         for (int k = 0; k < rf.strands.a().length; k++) {
             if (s <= rf.strands.a()[k] || s >= rf.strands.b()[k]) continue;
-            double o = delta - rf.strands.offAt(k, s), side = o >= 0 ? 1 : -1, d = Math.abs(o);
+            double o = delta - rf.strandOff(k, s), side = o >= 0 ? 1 : -1, d = Math.abs(o);
             double w = rf.strandHalf(k, s, side);
             if (w <= 0 || d >= w + WALL_BAND) continue;
             // The depth of a segment fades toward its tips more slowly than its width: it narrows into a deep notch.
@@ -2395,7 +2406,7 @@ public final class Landforms {
         int[] out = null;
         for (int k = 0; k < rf.strands.a().length; k++) {
             if (s <= rf.strands.a()[k] || s >= rf.strands.b()[k] || rf.strandHalf(k, s, 1) < 4 || rf.strandHalf(k, s, -1) < 4) continue;
-            double qx = p[0] + nrm[0] * rf.strands.offAt(k, s), qz = p[1] + nrm[1] * rf.strands.offAt(k, s);
+            double qx = p[0] + nrm[0] * rf.strandOff(k, s), qz = p[1] + nrm[1] * rf.strandOff(k, s);
             if (qx < x0 || qx > x1 || qz < z0 || qz > z1) continue;
             double d = Math.hypot(qx - cx, qz - cz);
             if (d < best) { best = d; out = new int[]{(int) Math.floor(qx), (int) Math.floor(qz)}; }
@@ -2409,7 +2420,7 @@ public final class Landforms {
                 double sa = Math.max(rf.ps[i], rf.strands.a()[k]), sb = Math.min(rf.ps[i + 1], rf.strands.b()[k]);
                 if (sb <= sa) continue;
                 double vx = rf.px[i + 1] - rf.px[i], vz = rf.pz[i + 1] - rf.pz[i], l = Math.max(1e-9, Math.hypot(vx, vz));
-                double offA = rf.strands.offAt(k, sa), offB = rf.strands.offAt(k, sb);
+                double offA = rf.strandOff(k, sa), offB = rf.strandOff(k, sb);
                 double ta = (sa - rf.ps[i]) / l, tb = (sb - rf.ps[i]) / l;
                 double ax = rf.px[i] + vx * ta - vz / l * offA, az = rf.pz[i] + vz * ta + vx / l * offA;
                 double dx = vx * (tb - ta) - vz / l * (offB - offA), dz = vz * (tb - ta) + vx / l * (offB - offA);
