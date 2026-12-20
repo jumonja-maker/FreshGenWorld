@@ -28,7 +28,7 @@ public final class RoadRouter {
     /** Hard grade between lattice readings (a knight's move still climbs a slope of 0.67 at it: a mountain gets a
      * winding road), and the grade of the finished line over 8 blocks, checked block by block (audit 25.11: the lattice
      * limit alone let finished roads reach 0.44; a path that needs a jump every third block looks built for goats). */
-    public static final double MAX_GRADE = 0.30, LINE_GRADE = 0.28;
+    public static final double MAX_GRADE = 0.28, LINE_GRADE = 0.28;
     /** Difference between the top blocks of two neighbouring points of the finished line a walker climbs (one jump).
      * The tops are counted as blocks (ceil(ground) - 1), not as heights: 64.0 and 65.1 differ by 1.1 but stand on Y63
      * and Y65 (code audit 25.11 OpenAI 2: a two-block step passed a 1.2 limit on the heights). */
@@ -40,7 +40,7 @@ public final class RoadRouter {
     static final double TURN_COST = 40;
     /** A road keeps BANK blocks off river and lake water, at BANK_COST per block of road and block of shortfall. */
     static final double BANK = 3, BANK_COST = 2;
-    static final int MAX_EXPANSIONS = 120_000, ATTEMPTS = 3;
+    static final int MAX_EXPANSIONS = 120_000, ATTEMPTS = 5;
     /** Points at each end of the line the line check leaves alone (the street end itself); beyond them the check skips
      * only the village's own pieces (code audits 25.11 OpenAI, Opus KO-04: 16 unchecked points let a ridge of eight
      * blocks or a lake at the exit of a village pass). */
@@ -201,7 +201,23 @@ public final class RoadRouter {
         double c1 = step(a, m, half);
         if (c1 == INF) return INF;
         double c2 = step(m, b, half);
-        return c2 == INF ? INF : c1 + c2;
+        if (c2 == INF) return INF;
+        if ((int)m[KIND] != RoadTerrain.DRY || (int)a[KIND] != RoadTerrain.DRY || (int)b[KIND] != RoadTerrain.DRY)
+            return c1 + c2;
+        // A cheap axis alone can track a cliff rim or repeatedly jump between
+        // descending and ascending grades. Price the fill needed on either
+        // shoulder of the approach. This is a soft cost, not a ban on passes.
+        int mx = (x0 + x1) >> 1, mz = (z0 + z1) >> 1;
+        int dx = (int)Math.round(2 * (z0-z1) / length);
+        int dz = (int)Math.round(2 * (x1-x0) / length);
+        double slopeBreak = Math.max(0, Math.abs(a[H] + b[H] - 2*m[H]) / half - .20);
+        double cross = Math.max(shoulder(m, at(mx+dx,mz+dz)), shoulder(m, at(mx-dx,mz-dz)));
+        return c1 + c2 + length * (3 * sq(slopeBreak) + .25 * cross);
+    }
+
+    private static double shoulder(double[] centre, double[] edge) {
+        if ((int)edge[KIND] != RoadTerrain.DRY) return 1;
+        return Math.clamp(Math.abs(centre[GROUND] - edge[GROUND]) - 1, 0, 4);
     }
 
     private static final class Node {
@@ -430,9 +446,9 @@ public final class RoadRouter {
                 outcome = attempts == 1 ? "no lattice path" : "no lattice path round the faults";
                 return null;
             }
-            List<double[]> pulled = pull(path), smooth = pulled;
+            List<double[]> pulled = pull(path), smooth = clear(pulled) ? pulled : path.points();
             for (int it = 3; it >= 1; it--) {
-                List<double[]> c = chaikin(pulled, it);
+                List<double[]> c = chaikin(smooth, it);
                 if (clear(c)) { smooth = c; break; }
             }
             double[][] base = resample(smooth);
@@ -465,10 +481,10 @@ public final class RoadRouter {
                 outcome = "water or a hole on the line after " + attempts + " attempts";
                 return null;
             }
-            // Route around the faults (each place once).
+            // Route around the faults (each place once; radius >= 6 > 4*sqrt(2) guarantees lattice deflection).
             for (int f : faults) {
                 int fxk = (int) Math.floor(line[0][f]), fzk = (int) Math.floor(line[1][f]);
-                if (!avoided(fxk, fzk)) avoid.add(new int[]{fxk, fzk, hard(line, f) ? 5 : 4});
+                if (!avoided(fxk, fzk)) avoid.add(new int[]{fxk, fzk, hard(line, f) ? 7 : 6});
             }
             version++;
         }
@@ -627,12 +643,27 @@ public final class RoadRouter {
             // Water without a bridge, a hole, or a place the road keeps off (another village, a structure beside the way).
             boolean bad = kind[k] != RoadTerrain.DRY || fixed[k] != 0;
             if (!bad && kind[k - 1] == RoadTerrain.DRY && !skip[k - 1] && Math.abs(top(g[k]) - top(g[k - 1])) > MAX_STEP) bad = true;
+            if (!bad && !skip[k - 1] && kind[k - 1] == RoadTerrain.DRY) {
+                int x0 = (int) Math.floor(x[k - 1]), z0 = (int) Math.floor(z[k - 1]);
+                int x1 = (int) Math.floor(x[k]), z1 = (int) Math.floor(z[k]);
+                // A corner touch alone does not join the two cells. Check both
+                // inside shoulders after rounding and displacement.
+                if (Math.abs(x1 - x0) == 1 && Math.abs(z1 - z0) == 1
+                        && !shoulder(x0, z1, g[k - 1], g[k]) && !shoulder(x1, z0, g[k - 1], g[k])) bad = true;
+            }
             if (!bad && k >= 8 && !skip[k - 8] && Math.abs(h[k] - h[k - 8]) > 8 * LINE_GRADE) bad = true;
             if (bad) out.add(k);
         }
         return out;
     }
     /** Whether a fault of the line can only be routed round: water or a hole in the ground. */
+    private boolean shoulder(int x, int z, double from, double to) {
+        double[] s = at(x,z);
+        int middle = top(s[GROUND]);
+        return s[RAW] == RoadTerrain.DRY && s[FIXED] == 0
+                && Math.abs(top(from) - middle) <= MAX_STEP && Math.abs(top(to) - middle) <= MAX_STEP;
+    }
+
     private boolean hard(double[][] line, int k) {
         double[] s = at((int) Math.floor(line[0][k]), (int) Math.floor(line[1][k]));
         return (int) s[RAW] != RoadTerrain.DRY || s[FIXED] == 2;
@@ -707,7 +738,7 @@ public final class RoadRouter {
             }
             density[k] = (float) (level[k] * (forced ? 1 : fade));
         }
-        return new RoadLine(id, x, z, half, density, surface, bridges, span, maxGrade);
+        return new RoadLine(id, x, z, half, density, surface, bridges, span, maxGrade, faults.isEmpty());
     }
     private static boolean overlap(Bridge a, Bridge b) {
         return a.maxX() + 2 >= b.minX() && a.minX() - 2 <= b.maxX() && a.maxZ() + 2 >= b.minZ() && a.minZ() - 2 <= b.maxZ();

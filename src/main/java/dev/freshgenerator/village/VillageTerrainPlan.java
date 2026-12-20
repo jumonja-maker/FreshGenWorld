@@ -183,6 +183,7 @@ public final class VillageTerrainPlan {
         ChunkPos origin=target.getPos();
         List<VillageTerrainModel.Site> sites=new ArrayList<>();
         Set<VillageTerrainModel.Site> desert=new HashSet<>();
+        Set<VillageTerrainModel.Site> streets=new HashSet<>();
         for(PoolElementStructurePiece pool:pieces) {
             if(!pool.isCloseToChunk(origin,24))continue;
             BoundingBox b=pool.getBoundingBox();
@@ -195,9 +196,15 @@ public final class VillageTerrainPlan {
             boolean rigid=pool.getElement().getProjection()==StructureTemplatePool.Projection.RIGID;
             var site=new VillageTerrainModel.Site(b.minX(),b.minZ(),b.maxX(),b.maxZ(),ground,rigid);
             sites.add(site);
+            if (!rigid) {
+                // A terminator is the final paved part of a cul-de-sac. Leaving
+                // its last rows on the ungraded slope breaks the approach.
+                String template = VillageExpansion.path(pool);
+                if (template.contains("/streets/") || template.contains("/terminators/")) streets.add(site);
+            }
             if(pool.getElement().toString().contains("village/desert/"))desert.add(site);
         }
-        return sites.isEmpty()?EMPTY:new VillageTerrainPlan(origin,new VillageTerrainModel(sites),settings,state,desert);
+        return sites.isEmpty()?EMPTY:new VillageTerrainPlan(origin,new VillageTerrainModel(sites,streets),settings,state,desert);
     }
     private VillageTerrainModel.Column column(int x,int z) {
         if(columns==null)return null;

@@ -177,11 +177,35 @@ public final class HydroBiomes {
      * Built means readable: with the tiles of its four neighbours and off the deep sea floor (code review 01.12). */
     static NoiseBiomeResolver wrapReady(NoiseBiomeResolver original, HydroField field, Holder<Biome>[] rivers, int maxQy,
                                    dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast,
-                                   dev.freshgenerator.underground.CaveBiomes caves) {
+                                   dev.freshgenerator.underground.CaveBiomes caves,
+                                   dev.freshgenerator.landform.LandformDensity.World forms) {
         if (rivers == null) return original;
         HydroField.Column c = new HydroField.Column();
-        return (qx, qy, qz) -> readable(field, (qx << 2) + 2, (qz << 2) + 2)
-                ? stored(original, field, c, qx, qy, qz, rivers, maxQy, islands, coast, caves) : original.getNoiseBiome(qx, qy, qz);
+        return (qx, qy, qz) -> {
+            if (readable(field, (qx << 2) + 2, (qz << 2) + 2, forms))
+                return stored(original, field, c, qx, qy, qz, rivers, maxQy, islands, coast, caves);
+            int x = (qx << 2) + 2, z = (qz << 2) + 2;
+            if (forms != null && field.ready(x, z) && forms.seaFree(x, z)) {
+                // A rift floor can lie below the deep-ocean threshold. Resolve
+                // its dry land label from prepared data instead of treating it
+                // as an unexplored seabed. The ready-only coast cannot explore.
+                double baseY = field.model().terrain().at(x,z);
+                Holder<Biome> land = landAbove(original, qx, qy, qz, baseY, true, islands, coast);
+                return caves == null ? land : caves.on(land, original, (a,b,d) ->
+                        landAbove(original, a, b, d, baseY, true, islands, coast), qx, qy, qz);
+            }
+            Holder<Biome> base = original.getNoiseBiome(qx, qy, qz);
+            // A prepared inland pocket may sit below the safe floor for field.column().
+            // Recover only its already settled biome, without exploring any drainage tile.
+            if (islands != null && field.ready(x, z)) {
+                Holder<Biome> pocket = islands.knownPocket(base, qx, qz);
+                if (pocket != null) base = pocket;
+            }
+            // The unprepared or submarine drainage column cannot be sampled on the
+            // server thread. READY caves have their own guarded ground fallback.
+            // Retain the deep rock layer even below the sea, without generating tiles.
+            return caves != null && qy < 0 ? caves.on(base, original, qx, qy, qz) : base;
+        };
     }
 
     /** Whether field.column(x, z) reads only what is built: the query tile of the column is built from the current model
@@ -192,14 +216,29 @@ public final class HydroBiomes {
      * where this holds (AGENTS.md: no model on the server thread; the tile of the point alone was checked before and the
      * neighbour's tile or the canyons were built there, code review 01.12). */
     public static boolean readable(HydroField field, int x, int z) {
+        return readable(field, x, z, null);
+    }
+
+    private static boolean readable(HydroField field, int x, int z,
+                                    dev.freshgenerator.landform.LandformDensity.World forms) {
         if (!field.ready(x, z)) return false;
         int tx = Math.floorMod(x, HydroField.QUERY), tz = Math.floorMod(z, HydroField.QUERY);
         if (tx == 0 && !field.ready(x - 1, z) || tx == HydroField.QUERY - 1 && !field.ready(x + 1, z)
                 || tz == 0 && !field.ready(x, z - 1) || tz == HydroField.QUERY - 1 && !field.ready(x, z + 1)) return false;
         dev.freshgenerator.core.hydro.BaseTerrain ground = field.model().terrain();
         double deep = HydroModel.SEA_LEVEL - dev.freshgenerator.core.hydro.SeaCanyons.FADE_NONE;
-        return ground.at(x, z) >= deep && ground.at(x + 1, z) >= deep && ground.at(x - 1, z) >= deep
-                && ground.at(x, z + 1) >= deep && ground.at(x, z - 1) >= deep;
+        // HydroField.raw never queries submarine terrain inside a closed bowl
+        // or a rift. All five cells must meet that condition independently.
+        // Using only the pre-incision height there mislabels the valley walls.
+        return dryOrShallow(ground, forms, deep, x, z)
+                && dryOrShallow(ground, forms, deep, x + 1, z) && dryOrShallow(ground, forms, deep, x - 1, z)
+                && dryOrShallow(ground, forms, deep, x, z + 1) && dryOrShallow(ground, forms, deep, x, z - 1);
+    }
+
+    private static boolean dryOrShallow(dev.freshgenerator.core.hydro.BaseTerrain ground,
+                                        dev.freshgenerator.landform.LandformDensity.World forms,
+                                        double deep, int x, int z) {
+        return ground.at(x, z) >= deep || forms != null && forms.seaFree(x, z);
     }
 
     /** The stored biome of a quart cell without the river layer and the incision of the valleys: the source biome with the
@@ -210,10 +249,12 @@ public final class HydroBiomes {
     public static Holder<Biome> landAbove(NoiseBiomeResolver original, int qx, int qy, int qz, double base, boolean seaFree,
                                           dev.freshgenerator.landform.IslandBiomes islands, CoastBiomes coast) {
         Holder<Biome> b = original.getNoiseBiome(qx, qy, qz);
-        if (islands != null) return islands.resolve(b, qx, qy, qz, base, base, seaFree, coast);
-        if (coast == null) return b;
-        coast.rules(null);
-        return coast.on(b, qx, qy, qz, base);
+        if (islands != null) b = islands.resolve(b, qx, qy, qz, base, base, seaFree, coast);
+        else if (coast != null) {
+            coast.rules(null);
+            b = coast.on(b, qx, qy, qz, base);
+        }
+        return coast == null || seaFree ? b : coast.dryEdge(b, qx, qy, qz);
     }
 
     /** {river, frozen_river (or river)} of a source, or null when it has no river (cached per BiomeSource). */
@@ -280,6 +321,8 @@ public final class HydroBiomes {
             coast.rules(null);
             base = coast.on(base, qx, qy, qz, c.base);
         }
+        if (coast != null && !c.seaFree && c.kind == HydroField.NONE)
+            base = coast.dryEdge(base, qx, qy, qz);
         // Without rivers (null): the land without the river layer (the cave layer reads the land above so, landAbove).
         if (rivers == null || (c.kind != HydroField.RIVER && c.kind != HydroField.POOL) || !c.wet() || c.width < RIVER_WIDTH) return base;
         // The river ends at the coast: where the ground before the river lies below the sea, the last reach runs on
@@ -412,7 +455,49 @@ public final class HydroBiomes {
                     .allMatch(h -> h.equals(rivers[0]) || h.equals(rivers[1]));
         }
 
+        private net.minecraft.world.level.biome.BiomeManager projected;
+        private dev.freshgenerator.landform.IslandBiomes exactIslands;
+        private CoastBiomes exactCoast;
+        private int originY;
+
+        /** Vanilla searches on quart candidates, but stores the zoomed block
+         * palette. Validate a possible hit before accepting it, so the spiral
+         * continues rather than reporting a different biome at the boundary. */
         @Override public Holder<Biome> getNoiseBiome(int qx, int qy, int qz) {
+            Holder<Biome> proposed = candidate(qx, qy, qz);
+            if (level == null || projected == null || unwanted == null || !wanted.test(proposed)) return proposed;
+            long k = key(qx, qz);
+            int[] moved = hits.remove(k);
+            int x = moved != null ? moved[0] : qx == QuartPos.fromBlock(ox) ? ox : (qx << 2) + 2;
+            int y = moved != null ? moved[1] : qy == QuartPos.fromBlock(originY) ? originY : (qy << 2) + 2;
+            int z = moved != null ? moved[2] : qz == QuartPos.fromBlock(oz) ? oz : (qz << 2) + 2;
+            if (moved == null) {
+                x = Math.clamp(x, ox - searchRadius, ox + searchRadius);
+                z = Math.clamp(z, oz - searchRadius, oz + searchRadius);
+                y = Math.clamp(y, level.getMinY() + 1, level.getMaxY());
+            }
+            Holder<Biome> actual;
+            BlockPos p = new BlockPos(x, y, z);
+            if (level instanceof net.minecraft.server.level.ServerLevel server
+                    && server.getServer().isSameThread() && server.hasChunkAt(p))
+                actual = server.getBiome(p);
+            else actual = projected.getBiome(x, y, z);
+            if (!wanted.test(actual)) return unwanted;
+            hits.put(k, new int[]{x,y,z});
+            return actual;
+        }
+
+        private Holder<Biome> projectedQuart(int qx, int qy, int qz) {
+            // The broad search deliberately uses known coasts only. A shortlisted
+            // hit in a basin also needs the shore vote for its actual land biome.
+            // This resolves shoreline geometry, never a new drainage tile or chunk.
+            HydroField.Column col = landColumn(qx, qz);
+            Holder<Biome> b = fromColumn(original, col, qx, qy, qz, rivers, Integer.MAX_VALUE, exactIslands, exactCoast);
+            return caves == null ? b : caves.on(b, original, (x, y, z) ->
+                    fromColumn(original, col, x, y, z, null, Integer.MAX_VALUE, exactIslands, exactCoast), qx, qy, qz);
+        }
+
+        private Holder<Biome> candidate(int qx, int qy, int qz) {
             int bx = (qx << 2) + 2, bz = (qz << 2) + 2;
             boolean near = (long) (bx - ox) * (bx - ox) + (long) (bz - oz) * (bz - oz) <= (long) RADIUS * RADIUS;
             if (!riverSearch) {
@@ -498,7 +583,9 @@ public final class HydroBiomes {
             done = true;
             if (result == null && onlyIce && level instanceof net.minecraft.server.level.ServerLevel server && server.getServer().isSameThread()) {
                 BlockPos floor = spots.iceHallSpot(server, ox, oz, searchRadius, wanted, REFINES - refines);
-                return floor == null ? null : com.mojang.datafixers.util.Pair.of(floor, server.getBiome(floor));
+                if (floor == null) return null;
+                Holder<Biome> actual = server.getBiome(floor);
+                return wanted.test(actual) ? com.mojang.datafixers.util.Pair.of(floor, actual) : null;
             }
             if (result == null) return null;
             BlockPos at = result.getFirst();
@@ -537,6 +624,11 @@ public final class HydroBiomes {
         if (state != null) {
             s.landforms = dev.freshgenerator.landform.LandformDensity.boundWorld(state);
             if (s.landforms == null && settings != null) s.landforms = dev.freshgenerator.landform.LandformDensity.world(state, settings);
+            s.originY = origin.getY();
+            s.exactIslands = islands == null ? null : dev.freshgenerator.landform.IslandBiomes.of(state, s.landforms, source, settings);
+            s.exactCoast = coast == null ? null : CoastBiomes.of(state, settings, source, field);
+            s.projected = new net.minecraft.world.level.biome.BiomeManager(s::projectedQuart,
+                    net.minecraft.world.level.biome.BiomeManager.obfuscateSeed(state.seed()));
         }
         if (s.wantsCave && state != null) s.spots = dev.freshgenerator.underground.CaveSpot.of(state, settings, field, caves, original, s::land, s::landAbove);
         s.wantsLand = !s.wantsCave || s.unwanted == null || source.possibleBiomes().stream().anyMatch(h -> wanted.test(h) && !caves.isCave(h));

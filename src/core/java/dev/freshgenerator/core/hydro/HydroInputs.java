@@ -14,6 +14,10 @@ public interface HydroInputs {
     double erosion(int x, int z);
     /** Requires the FG biome climate and a bound coastal connectivity sampler. */
     default boolean wetlandRelief() { return false; }
+    /** Open coast excluding offshore formations with their own profile. */
+    default boolean coastalBank(int x, int z) { return false; }
+    /** Submerged margin of an open coast, excluding enclosed sea-level pockets. */
+    default boolean openShelf(int x, int z) { return coastalBank(x, z); }
     /** A position inside a sink - a rift or an active lava crater: no lake fills its basin, the rivers that reach it end
      * on its floor. */
     default boolean sink(int x, int z) { return false; }

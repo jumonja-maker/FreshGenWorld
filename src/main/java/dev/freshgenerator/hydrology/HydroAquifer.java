@@ -27,6 +27,7 @@ public final class HydroAquifer implements Aquifer {
     public static net.minecraft.world.level.levelgen.NoiseGeneratorSettings activeSettings() { return ACTIVE_SETTINGS.get(); }
     private static final BlockState WATER = Blocks.WATER.defaultBlockState();
     private static final BlockState FLOWING = WATER.setValue(LiquidBlock.LEVEL, 1);
+    private static final BlockState RUNOFF = WATER.setValue(LiquidBlock.LEVEL, 2);
     private static final BlockState FALLING = WATER.setValue(LiquidBlock.LEVEL, 8);
     private static final BlockState LAVA = Blocks.LAVA.defaultBlockState(), CRUST = Blocks.MAGMA_BLOCK.defaultBlockState(),
             AIR = Blocks.AIR.defaultBlockState(), GRAVEL = Blocks.GRAVEL.defaultBlockState();
@@ -66,13 +67,14 @@ public final class HydroAquifer implements Aquifer {
     private int lavaTop = Integer.MIN_VALUE;
     private boolean crust, rift;
     private final HydroField.Column column = new HydroField.Column(), neighbour = new HydroField.Column(), tubeCol = new HydroField.Column();
+    private final HydroField.Column upstream = new HydroField.Column();
     private int lastX = Integer.MIN_VALUE, lastZ = Integer.MIN_VALUE;
     private int lastUnderX = Integer.MIN_VALUE, lastUnderZ = Integer.MIN_VALUE;
     private Under lastUnder;
-    private int ground, water, curtain, surfaceLevel;
+    private int ground, water, curtain, anchoredLip, surfaceLevel;
     /** Top of the waterfall a river or lake pours down the wall of a rift in this column, or NO_WATER. */
     private int riftFall = HydroModel.NO_WATER;
-    private boolean lowerNeighbour;
+    private boolean lowerNeighbour, thinCurtain;
     private boolean ours, schedule;
     private final dev.freshgenerator.underground.UnderLayers layers;
     /** The underground of each column of the chunk, computed once (a cache of the chunk's columns: the noise fill of 26.3
@@ -134,24 +136,42 @@ public final class HydroAquifer implements Aquifer {
         // water outside it carries a waterfall from that water down its wall (the river ended in a pool at the brink).
         riftFall = HydroModel.NO_WATER;
         boolean colWet = column.wet();
-        water = colWet ? column.water : HydroModel.NO_WATER;
+        water = colWet ? column.spillLip() : HydroModel.NO_WATER;
         // In and beside a rift, and in a crater bowl closed above the sea level, the ground below the sea level is no
         // sea (seaFree; rifts stay away from other low ground): a plunge pool at Y27 counted as sea water at Y62, and
         // the river at Y63 above it got no waterfall (seed 424242 X-7793 Z-1168). Each neighbour by its own rule.
-        int self = column.effectiveWater();
+        int self = column.effectiveLip();
         surfaceLevel = Math.max(water, self);
         curtain = HydroModel.NO_WATER;
+        anchoredLip = HydroModel.NO_WATER;
+        thinCurtain = false;
         lowerNeighbour = false;
         boolean needRiftFall = rift && !colWet;
         // Dry inland columns above sea level (not in a rift) cannot have riftFall, curtain or lowerNeighbour: skip the 4 neighbours.
         if (needRiftFall || self != HydroModel.NO_WATER || water != HydroModel.NO_WATER) {
             for (int d = 0; d < 4; d++) {
                 field.column(x + DX[d], z + DZ[d], neighbour);
-                if (needRiftFall && neighbour.wet() && neighbour.water >= ground + 3 && neighbour.water > riftFall)
-                    riftFall = neighbour.water;
-                int w = neighbour.effectiveWater();
+                int lip = neighbour.spillLip();
+                // A cascade column only describes a potential landing, not a spring.
+                // Let the water which actually reaches it choose the next lower face.
+                if (needRiftFall && neighbour.wet() && !neighbour.fallingRun() && lip >= ground + 3 && lip > riftFall)
+                    riftFall = lip;
+                int w = neighbour.effectiveLip();
                 if (w != HydroModel.NO_WATER && neighbour.wetIncludingSea()) {
-                    if (self != HydroModel.NO_WATER && w >= self + 2 && w > curtain) curtain = w;
+                    // Inside the same bed a stream can leave a ledge at its rock
+                    // contact, never at the design elevation high above that ledge.
+                    if (!neighbour.fallingRun() || colWet && w > ground) {
+                        if (w > anchoredLip) anchoredLip = w;
+                        if (self != HydroModel.NO_WATER && w > self && w >= curtain && (w >= self + 2
+                                || column.seaFree && neighbour.seaFree && neighbour.terrain > self)) {
+                            // A lateral flow on the rock is already at level 1. Its
+                            // next horizontal step loses another level. At a tie,
+                            // a source or a jet landing on the lip takes priority.
+                            if (w > curtain || thinCurtain)
+                                thinCurtain = neighbour.fallingRun() && !receivesFall(x + DX[d], z + DZ[d], w);
+                            curtain = w;
+                        }
+                    }
                     if (water != HydroModel.NO_WATER && w < water) lowerNeighbour = true;
                 } else if (water != HydroModel.NO_WATER && !lowerNeighbour && neighbour.terrain <= water) {
                     // a dry neighbour lower than our surface: water will run over the edge (lip)
@@ -170,6 +190,18 @@ public final class HydroAquifer implements Aquifer {
             }
         }
         colSafeAirY = safe;
+    }
+
+    // At a landing the incoming jet restores full depth. Read elevations only,
+    // without entering the aquifer or depending on generated neighbours.
+    private boolean receivesFall(int x, int z, int lip) {
+        for (int d = 0; d < 4; d++) {
+            field.column(x + DX[d], z + DZ[d], upstream);
+            int higher = upstream.effectiveLip();
+            if (upstream.wetIncludingSea() && higher > lip &&
+                    (higher >= lip + 2 || upstream.seaFree && upstream.terrain > lip)) return true;
+        }
+        return false;
     }
 
     @Override
@@ -262,20 +294,37 @@ public final class HydroAquifer implements Aquifer {
                     ours = true; schedule = false;
                     return nativeFluidPicker.computeFluid(x, y, z).at(y);
                 }
-                return nativeAquifer.computeSubstance(x, y, z, density);
+                BlockState state = nativeAquifer.computeSubstance(x, y, z, density);
+                // Native pressure can leave a barrier (null) in open air above a carved river.
+                // The surface pass would coat it in grass while the river fills the block below.
+                if (state == null && water != HydroModel.NO_WATER && column.kind == HydroField.RIVER && y >= seaLevel) {
+                    ours = true;
+                    return AIR;
+                }
+                return state;
             }
             if (y >= ground - 1) {
                 // The lava lake of an active summit crater (a sink of the drainage network: no water there).
                 // Its surface is partly crusted over: magma plates between glowing cracks.
                 if (y <= lavaTop) { ours = true; schedule = false; return y == lavaTop && crust ? CRUST : LAVA; }
                 if (water != HydroModel.NO_WATER && y <= water) {
-                    ours = true; schedule = y == water && lowerNeighbour;
+                    ours = true;
+                    if (column.fallingRun()) {
+                        if (y > Math.max(ground, anchoredLip)) {
+                            schedule = false;
+                            return AIR;
+                        }
+                        schedule = true;
+                        return y < anchoredLip ? FALLING : FLOWING;
+                    }
+                    schedule = y == water && lowerNeighbour;
                     return WATER;
                 }
                 int surface = surfaceLevel;
                 if (curtain != HydroModel.NO_WATER && surface != HydroModel.NO_WATER && y > surface && y <= curtain) {
                     ours = true; schedule = true;
-                    return y == curtain ? FLOWING : FALLING;
+                    if (y < curtain) return FALLING;
+                    return thinCurtain ? RUNOFF : FLOWING;
                 }
             }
             // A rift is dry inside: its floor may lie far below the sea level, where the native aquifer filled it with

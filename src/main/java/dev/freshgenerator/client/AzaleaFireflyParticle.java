@@ -271,6 +271,13 @@ final class AzaleaFireflyParticle extends SingleQuadParticle implements FreshMan
         return !state.getValue(LeavesBlock.PERSISTENT);
     }
 
+    // Spawn range and the visible horizon must use the same setting. The extra eight
+    // blocks in tick() are only hysteresis to keep orbits alive at the range boundary.
+    static float distanceFade(float distance, int range) {
+        float remaining = Math.clamp((range - distance) / Math.min(12f, range * 0.2f), 0f, 1f);
+        return remaining * remaining * (3f - 2f * remaining);
+    }
+
     @Override
     public void extract(QuadParticleRenderState state, Camera camera, float partial) {
         if (removed || alpha <= 0.004f) return;
@@ -280,16 +287,17 @@ final class AzaleaFireflyParticle extends SingleQuadParticle implements FreshMan
         double pz = Mth.lerp(partial, zo, z) - eye.z;
         float dist = (float) Math.sqrt(px * px + py * py + pz * pz);
 
+        float opacity = alpha * distanceFade(dist, FreshParticleSettings.get().fireflyRenderDistance());
+        if (opacity <= 0.004f) return;
         float savedSize = this.quadSize;
         float savedAlpha = this.alpha;
         if (dist > 32.0f) {
             float scale = Math.clamp(1.0f + (dist - 32.0f) * 0.010f, 1.0f, 1.45f);
             this.quadSize = visualSize * scale;
-            float distFade = dist > 72.0f ? Math.clamp(1.0f - (dist - 72.0f) / 18.0f, 0.0f, 1.0f) : 1.0f;
-            this.alpha = savedAlpha * distFade;
         } else {
             this.quadSize = visualSize;
         }
+        this.alpha = opacity;
         super.extract(state, camera, partial);
         this.quadSize = savedSize;
         this.alpha = savedAlpha;

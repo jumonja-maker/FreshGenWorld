@@ -206,17 +206,14 @@ final class BiomeMicroDecor {
         if (!ctx.get(x, g + 1, z).isAir()) return false;
         BlockState top = ctx.get(x, g, z);
         if (!DecorClearance.isSoil(top)) return false;
-        // Classify real overhead foliage directly above this floor cell.
-        boolean coniferOver = false, broadleafOver = false;
-        for (int dy = 2; dy <= 36; dy++) {
-            BlockState s = ctx.get(x, g + dy, z);
-            if (s.is(BlockTags.LEAVES)) {
-                if (s.is(Blocks.SPRUCE_LEAVES) || s.is(Blocks.PALE_OAK_LEAVES)) coniferOver = true;
-                else broadleafOver = true;
-                break;
-            }
-        }
+        // Classify canopy shade vs sunlit light-well from the deterministic stand-gap field and biome family,
+        // avoiding live cross-chunk leaf scans whose outcome flips with chunk decoration order.
         double gap = ForestStandModel.canopyGap(ctx.seed ^ 0x6F7265737445434FL, x, z, 0.72);
+        boolean dense = isDenseForestId(bid);
+        boolean openLightWell = dense && gap >= 0.62;
+        boolean shaded = !openLightWell && (dense ? gap < 0.62 : gap < 0.55);
+        boolean coniferOver = shaded && isConiferUnderstoryBiome(bid);
+        boolean broadleafOver = shaded && !coniferOver;
         BlockState flora = null;
         boolean tall = false;
         if (coniferOver) {
@@ -226,9 +223,9 @@ final class BiomeMicroDecor {
             else if (u < 0.036) flora = Blocks.BROWN_MUSHROOM.defaultBlockState();
             else if (u < 0.044) flora = Blocks.RED_MUSHROOM.defaultBlockState();
             else flora = Blocks.FERN.defaultBlockState();
-        } else if (!broadleafOver && gap >= 0.62 && isDenseForestId(bid)) {
+        } else if (openLightWell) {
             // Sunlit canopy light-well inside a closed forest: burst of ferns, berries, bushes & wildflowers.
-            if (u >= 0.12 || !hasNearbyCanopy(ctx, x, g, z)) return false;
+            if (u >= 0.12) return false;
             boolean cool = bid.contains("taiga") || bid.equals("minecraft:grove") || ctx.zoneTemperature(x, z) < 0.05;
             boolean humid = bid.equals(LandBiomeRules.CLOUD_FOREST) || bid.equals(LandBiomeRules.MONSOON_FOREST)
                     || bid.equals("minecraft:jungle") || bid.equals("minecraft:sparse_jungle");
@@ -618,6 +615,11 @@ final class BiomeMicroDecor {
                 || id.equals("minecraft:taiga") || id.equals("minecraft:jungle")
                 || id.equals("minecraft:dappled_forest") || id.equals(LandBiomeRules.CLOUD_FOREST)
                 || id.equals(LandBiomeRules.MONSOON_FOREST);
+    }
+
+    private static boolean isConiferUnderstoryBiome(String id) {
+        return id.equals("minecraft:taiga") || id.equals("minecraft:old_growth_spruce_taiga")
+                || id.equals("minecraft:old_growth_pine_taiga") || id.equals("minecraft:grove");
     }
 
     private static boolean isUnderstoryForestBiome(String id) {

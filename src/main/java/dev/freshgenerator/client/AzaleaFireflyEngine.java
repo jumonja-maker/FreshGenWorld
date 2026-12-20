@@ -25,26 +25,30 @@ import java.util.SplittableRandom;
 /**
  * Client-only manager for persistent nocturnal firefly swarms around natural azalea crowns.
  *
- * <p>Combines a lazy per-chunk surface scan (radius 5 chunks = 80 blocks, at most 2 chunks/tick)
+ * <p>Combines a lazy per-chunk surface scan (configured range rounded up to chunks, at most 2 chunks/tick)
  * with low-cost local 3D probes to also find azalea crowns tucked beneath jungle canopies,
  * overhangs, and underground lush caves. Maintains 4-10 living fireflies per crown all night long
  * until dawn, with zero server load and strict particle-status budgets.
  */
 public final class AzaleaFireflyEngine {
     private static final Identifier SPRITE_ID = Identifier.fromNamespaceAndPath("freshgenerator", "azalea_firefly");
-    private static final int CHUNK_RADIUS = 5; // 80 blocks
+    static int scanRadius(int distance) {
+        // Camera and anchor can be at opposite local edges of adjacent chunks.
+        return (distance + 15) >> 4;
+    }
     private static final int MAX_CHUNKS_SCAN_PER_TICK = 2;
     private static final int CHUNK_REFRESH_TICKS = 320;
-    private static final double CROWN_MERGE_DIST_SQ = 14.0 * 14.0;
-    private static final double MAX_ANCHOR_DIST_SQ = 84.0 * 84.0;
+    private static final double CROWN_MERGE_DIST_SQ = 7.0 * 7.0;
     private static final int CAVE_ANCHOR_TTL = 20 * 25;
+    private static final int CAVE_RECLASSIFY_TICKS = 40;
+    private static final int MAX_CAVE_ANCHORS = 32;
 
     private static AzaleaFireflyEngine current;
 
     private final ClientLevel level;
     private final Entity camera;
     private final Long2ObjectOpenHashMap<ChunkAnchors> chunkCache = new Long2ObjectOpenHashMap<>(256);
-    private final ArrayList<CrownAnchor> caveAnchors = new ArrayList<>(16);
+    private final ArrayList<CrownAnchor> caveAnchors = new ArrayList<>(32);
     private final ArrayList<CrownAnchor> activeCrowns = new ArrayList<>(32);
     private final ArrayList<FireflyEntry> entries = new ArrayList<>(280);
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
@@ -61,12 +65,14 @@ public final class AzaleaFireflyEngine {
         final boolean flowering;
         final int targetCount;
         final double orbitRadius;
+        final int classifiedTick;
         int lastSeenTick;
         int activeCount;
 
         CrownAnchor(int anchorX, int anchorY, int anchorZ,
                     double homeX, double homeY, double homeZ,
-                    boolean surface, boolean flowering, int targetCount, double orbitRadius, int tick) {
+                    boolean surface, boolean flowering, int targetCount, double orbitRadius,
+                    int classifiedTick, int seenTick) {
             this.key = BlockPos.asLong(anchorX, anchorY, anchorZ);
             this.anchorX = anchorX;
             this.anchorY = anchorY;
@@ -78,7 +84,8 @@ public final class AzaleaFireflyEngine {
             this.flowering = flowering;
             this.targetCount = targetCount;
             this.orbitRadius = orbitRadius;
-            this.lastSeenTick = tick;
+            this.classifiedTick = classifiedTick;
+            this.lastSeenTick = seenTick;
         }
     }
 
@@ -174,21 +181,24 @@ public final class AzaleaFireflyEngine {
             entries.removeLast().particle.remove();
         }
 
+        var cameraPosition = mc.gameRenderer.mainCamera().position();
         var camBlock = mc.gameRenderer.mainCamera().blockPosition();
         int camX = camBlock.getX(), camY = camBlock.getY(), camZ = camBlock.getZ();
         int camCx = camX >> 4, camCz = camZ >> 4;
         boolean night = AzaleaNocturnalCycle.isFireflyNight(
                 level.getOverworldClockTime(), level.dimensionType().hasFixedTime());
 
-        // 1. Lazy per-chunk surface azalea crown scan (2 chunks/tick across 11x11 chunk neighborhood)
-        int side = CHUNK_RADIUS * 2 + 1;
+        // 1. Lazy per-chunk surface azalea crown scan (same coverage as the cached crown pass below)
+        int radius = scanRadius(cfg.fireflyRenderDistance());
+        int side = radius * 2 + 1;
         int totalChunks = side * side;
+        scanIndex %= totalChunks;
         int scanned = 0;
         for (int tries = 0; tries < 10 && scanned < MAX_CHUNKS_SCAN_PER_TICK; tries++) {
             int idx = scanIndex;
             scanIndex = (scanIndex + 1) % totalChunks;
-            int cx = camCx + (idx % side) - CHUNK_RADIUS;
-            int cz = camCz + (idx / side) - CHUNK_RADIUS;
+            int cx = camCx + (idx % side) - radius;
+            int cz = camCz + (idx / side) - radius;
             long ckey = ChunkPos.pack(cx, cz);
             ChunkAnchors cached = chunkCache.get(ckey);
             if (cached != null && ticks - cached.builtTick < CHUNK_REFRESH_TICKS) continue;
@@ -204,14 +214,22 @@ public final class AzaleaFireflyEngine {
         // 2. Local 3D probes to discover underground lush-cave azaleas and under-canopy azaleas
         boolean underground = level.getBrightness(LightLayer.SKY, camBlock) < 12;
         int probes = underground ? 44 : 10;
+        int nearProbes = underground ? 12 : 0;
         int hRad = underground ? 38 : 26;
         int vDown = underground ? 16 : 8;
         int vUp = underground ? 22 : 14;
         for (int i = 0; i < probes; i++) {
-            int px = camX + rng.nextInt(-hRad, hRad + 1);
-            int py = camY + rng.nextInt(-vDown, vUp + 1);
-            int pz = camZ + rng.nextInt(-hRad, hRad + 1);
-            if (py < level.getMinY() || py >= level.getMaxY()) continue;
+            int px, py, pz;
+            if (i < nearProbes) {
+                px = camX + rng.nextInt(-16, 17);
+                py = camY + rng.nextInt(-8, 11);
+                pz = camZ + rng.nextInt(-16, 17);
+            } else {
+                px = camX + rng.nextInt(-hRad, hRad + 1);
+                py = camY + rng.nextInt(-vDown, vUp + 1);
+                pz = camZ + rng.nextInt(-hRad, hRad + 1);
+            }
+            if (py < level.getMinY() || py > level.getMaxY()) continue;
             LevelChunk ch = level.getChunkSource().getChunk(px >> 4, pz >> 4, ChunkStatus.FULL, false);
             if (ch == null) continue;
             BlockState st = ch.getBlockState(cursor.set(px, py, pz));
@@ -226,23 +244,32 @@ public final class AzaleaFireflyEngine {
         Iterator<CrownAnchor> it = caveAnchors.iterator();
         while (it.hasNext()) {
             CrownAnchor a = it.next();
-            double dx = a.homeX - camX, dy = a.homeY - camY, dz = a.homeZ - camZ;
+            double dx = a.homeX - cameraPosition.x, dy = a.homeY - cameraPosition.y, dz = a.homeZ - cameraPosition.z;
             if (ticks - a.lastSeenTick > CAVE_ANCHOR_TTL || dx * dx + dy * dy + dz * dz > maxAnchorDistSq) {
                 it.remove();
             }
         }
 
-        // Every 6 ticks, gather nearby eligible crowns and gently top up any under-populated swarms
-        if ((ticks % 6) != 0 || entries.size() >= cap) return;
+        // Every 6 ticks, refresh stale cave classifications and top up under-populated swarms
+        if ((ticks % 6) != 0) return;
+
+        for (int i = caveAnchors.size() - 1; i >= 0; i--) {
+            CrownAnchor a = caveAnchors.get(i);
+            if (!shouldReclassifyCaveAnchor(ticks, a.classifiedTick)) continue;
+            if (!RainTrace.loaded(level, a.anchorX, a.anchorZ)) continue;
+            reclassifyCaveAnchor(i, a, night);
+        }
+
+        if (entries.size() >= cap) return;
 
         activeCrowns.clear();
-        for (int dcz = -CHUNK_RADIUS; dcz <= CHUNK_RADIUS; dcz++) {
-            for (int dcx = -CHUNK_RADIUS; dcx <= CHUNK_RADIUS; dcx++) {
+        for (int dcz = -radius; dcz <= radius; dcz++) {
+            for (int dcx = -radius; dcx <= radius; dcx++) {
                 ChunkAnchors ca = chunkCache.get(ChunkPos.pack(camCx + dcx, camCz + dcz));
                 if (ca == null || ca.anchors.length == 0) continue;
                 for (CrownAnchor a : ca.anchors) {
                     if (a.surface && !night) continue;
-                    double dx = a.homeX - camX, dy = a.homeY - camY, dz = a.homeZ - camZ;
+                    double dx = a.homeX - cameraPosition.x, dy = a.homeY - cameraPosition.y, dz = a.homeZ - cameraPosition.z;
                     if (dx * dx + dy * dy + dz * dz <= maxAnchorDistSq
                             && !nearAny(activeCrowns, a.homeX, a.homeY, a.homeZ)) {
                         a.activeCount = 0;
@@ -252,7 +279,7 @@ public final class AzaleaFireflyEngine {
             }
         }
         for (CrownAnchor a : caveAnchors) {
-            if (a.surface && !night) continue;
+            if ((a.surface || nearCachedSurfaceCrown(a.homeX, a.homeY, a.homeZ)) && !night) continue;
             if (!nearAny(activeCrowns, a.homeX, a.homeY, a.homeZ)) {
                 a.activeCount = 0;
                 activeCrowns.add(a);
@@ -326,53 +353,167 @@ public final class AzaleaFireflyEngine {
                 }
                 if (found == null) found = new ArrayList<>(2);
                 if (nearAny(found, x + 0.5, leafY - 1.0, z + 0.5)) continue;
-                CrownShape shape = measureCrown(x, leafY, z);
+                CrownShape shape = measureCrownCentered(x, leafY, z, false);
+                if (shape.leafCount <= 0) continue;
+                if (nearAny(found, shape.centerX, shape.centerY, shape.centerZ)) continue;
                 int target = AzaleaNocturnalCycle.firefliesForCrownSize(shape.leafCount, shape.flowering);
                 if (target <= 0) continue;
                 // Anchor swarm around the measured crown center so fireflies stay close to the tree
                 found.add(new CrownAnchor(
-                        x, leafY, z,
+                        shape.anchorX, shape.anchorY, shape.anchorZ,
                         shape.centerX, shape.centerY, shape.centerZ,
-                        true, shape.flowering, target, shape.orbitRadius, ticks));
+                        true, shape.flowering, target, shape.orbitRadius, ticks, ticks));
             }
         }
         if (found == null || found.isEmpty()) return new ChunkAnchors(EMPTY_CHUNK.anchors, ticks);
         return new ChunkAnchors(found.toArray(new CrownAnchor[0]), ticks);
     }
 
+    static boolean classifySurfaceCrown(boolean anyLeafOpenToSky, int maxSkyBrightness, boolean nearCachedSurfaceCrown) {
+        return anyLeafOpenToSky || nearCachedSurfaceCrown || maxSkyBrightness >= 4;
+    }
+
+    static boolean shouldReclassifyCaveAnchor(int currentTicks, int classifiedTick) {
+        return currentTicks - classifiedTick >= CAVE_RECLASSIFY_TICKS;
+    }
+
+    static double crownMergeRadius() {
+        return Math.sqrt(CROWN_MERGE_DIST_SQ);
+    }
+
+    private boolean nearCachedSurfaceCrown(double x, double y, double z) {
+        int cx = ((int) Math.floor(x)) >> 4;
+        int cz = ((int) Math.floor(z)) >> 4;
+        for (int dcz = -1; dcz <= 1; dcz++) {
+            for (int dcx = -1; dcx <= 1; dcx++) {
+                long ckey = ChunkPos.pack(cx + dcx, cz + dcz);
+                ChunkAnchors ca = chunkCache.get(ckey);
+                if (ca == null || ca.anchors.length == 0) continue;
+                for (CrownAnchor a : ca.anchors) {
+                    if (a.surface && withinCrownMerge(a, x, y, z)) {
+                        LevelChunk ch = level.getChunkSource().getChunk(a.anchorX >> 4, a.anchorZ >> 4, ChunkStatus.FULL, false);
+                        if (ch != null && ch.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, a.anchorX & 15, a.anchorZ & 15) > a.anchorY) {
+                            // Solid roof now covers this previously-surface crown; drop stale cache entry immediately.
+                            chunkCache.remove(ckey);
+                            break;
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private int skyIfNonOpaque(int x, int y, int z) {
+        if (y < level.getMinY() || y > level.getMaxY()) return 0;
+        cursor.set(x, y, z);
+        if (level.getBlockState(cursor).isCollisionShapeFullBlock(level, cursor)) return 0;
+        return level.getBrightness(LightLayer.SKY, cursor);
+    }
+
+    private void fadeCrownFireflies(CrownAnchor anchor) {
+        for (FireflyEntry e : entries) {
+            if (!e.particle.isFading() && (anchor.key == e.crownKey || withinCrownMerge(anchor, e.homeX, e.homeY, e.homeZ))) {
+                e.particle.beginFadeOut();
+            }
+        }
+    }
+
+    private void reclassifyCaveAnchor(int index, CrownAnchor existing, boolean night) {
+        CrownShape shape = measureCrownCentered(existing.anchorX, existing.anchorY, existing.anchorZ, true);
+        int target = AzaleaNocturnalCycle.firefliesForCrownSize(shape.leafCount, shape.flowering);
+        if (shape.leafCount <= 0 || target <= 0) {
+            caveAnchors.remove(index);
+            return;
+        }
+        double homeY = resolvedHomeY(shape);
+        boolean nearSurface = nearCachedSurfaceCrown(shape.centerX, homeY, shape.centerZ);
+        boolean surface = classifySurfaceCrown(shape.anyOpenSky, shape.maxSky, nearSurface);
+        if (!existing.surface && surface && !night) {
+            fadeCrownFireflies(existing);
+        }
+        if (nearSurface) {
+            caveAnchors.remove(index);
+            return;
+        }
+        caveAnchors.set(index, new CrownAnchor(
+                shape.anchorX, shape.anchorY, shape.anchorZ,
+                shape.centerX, homeY, shape.centerZ,
+                surface, shape.flowering, target, shape.orbitRadius, ticks, existing.lastSeenTick));
+    }
+
+    private double resolvedHomeY(CrownShape shape) {
+        double homeY = shape.centerY;
+        int ay = shape.anchorY;
+        if (ay - 1 >= level.getMinY()) {
+            LevelChunk ch = level.getChunkSource().getChunk(shape.anchorX >> 4, shape.anchorZ >> 4, ChunkStatus.FULL, false);
+            if (ch != null && ch.getBlockState(cursor.set(shape.anchorX, ay - 1, shape.anchorZ)).isCollisionShapeFullBlock(level, cursor)) {
+                homeY = ay + 1.0;
+            }
+        }
+        return homeY;
+    }
+
     private void registerCaveOrUnderCanopyAnchor(LevelChunk chunk, int x, int y, int z, boolean flowering) {
-        for (CrownAnchor a : caveAnchors) {
+        for (int i = 0; i < caveAnchors.size(); i++) {
+            CrownAnchor a = caveAnchors.get(i);
             if (withinCrownMerge(a, x + 0.5, y - 0.8, z + 0.5)) {
                 a.lastSeenTick = ticks;
                 return;
             }
         }
-        // Check if this crown is under open/filtered sky (under-canopy surface tree) vs a sealed dark cave
-        int skyAbove = level.getBrightness(LightLayer.SKY, cursor.set(x, Math.min(level.getMaxY() - 1, y + 1), z));
-        int skyBelow = level.getBrightness(LightLayer.SKY, cursor.set(x, Math.max(level.getMinY(), y - 2), z));
-        boolean surface = Math.max(skyAbove, skyBelow) >= 4;
-        CrownShape shape = measureCrown(x, y, z);
+        CrownShape shape = measureCrownCentered(x, y, z, true);
         int target = AzaleaNocturnalCycle.firefliesForCrownSize(shape.leafCount, shape.flowering || flowering);
-        if (target <= 0) return;
-        double homeY = shape.centerY;
-        if (y - 1 >= chunk.getMinY() && chunk.getBlockState(cursor.set(x, y - 1, z)).isCollisionShapeFullBlock(level, cursor)) {
-            homeY = y + 1.0;
+        if (shape.leafCount <= 0 || target <= 0) return;
+        double homeY = resolvedHomeY(shape);
+        for (int i = 0; i < caveAnchors.size(); i++) {
+            CrownAnchor a = caveAnchors.get(i);
+            if (withinCrownMerge(a, shape.centerX, homeY, shape.centerZ)) {
+                a.lastSeenTick = ticks;
+                return;
+            }
         }
-        if (caveAnchors.size() >= 24) {
+        boolean nearSurface = nearCachedSurfaceCrown(shape.centerX, homeY, shape.centerZ);
+        if (nearSurface) return;
+        // Classify surface vs dark cave deterministically over the re-centered crown's full
+        // non-opaque air envelope so classification never depends on which leaf the random probe hit.
+        boolean surface = classifySurfaceCrown(shape.anyOpenSky, shape.maxSky, false);
+        if (caveAnchors.size() >= MAX_CAVE_ANCHORS) {
             caveAnchors.removeFirst();
         }
         caveAnchors.add(new CrownAnchor(
-                x, y, z, shape.centerX, homeY, shape.centerZ,
-                surface, shape.flowering || flowering, target, shape.orbitRadius, ticks));
+                shape.anchorX, shape.anchorY, shape.anchorZ, shape.centerX, homeY, shape.centerZ,
+                surface, shape.flowering || flowering, target, shape.orbitRadius, ticks, ticks));
     }
 
-    private record CrownShape(int leafCount, boolean flowering, double centerX, double centerY, double centerZ, double orbitRadius) {}
+    private record CrownShape(int leafCount, boolean flowering, double centerX, double centerY, double centerZ,
+                              double meanY, double orbitRadius, boolean anyOpenSky, int maxLeafY, int maxSky,
+                              int anchorX, int anchorY, int anchorZ) {}
 
-    private CrownShape measureCrown(int ax, int ay, int az) {
+    private CrownShape measureCrownCentered(int ax, int ay, int az, boolean sampleSky) {
+        CrownShape first = measureCrown(ax, ay, az, false);
+        if (first.leafCount <= 0) return first;
+        int rcx = (int) Math.floor(first.centerX);
+        int rcy = (int) Math.floor(first.meanY);
+        int rcz = (int) Math.floor(first.centerZ);
+        if (rcx != ax || rcy != ay || rcz != az) {
+            CrownShape recentered = measureCrown(rcx, rcy, rcz, sampleSky);
+            if (recentered.leafCount >= first.leafCount) return recentered;
+        }
+        return sampleSky ? measureCrown(ax, ay, az, true) : first;
+    }
+
+    private CrownShape measureCrown(int ax, int ay, int az, boolean sampleSky) {
         int count = 0;
         boolean anyFlowering = false;
+        boolean anyOpenSky = false;
+        int maxLeafY = ay;
+        int maxSky = 0;
         double sumX = 0, sumY = 0, sumZ = 0;
-        int minY = level.getMinY(), maxY = level.getMaxY() - 1;
+        int bestAnchorX = ax, bestAnchorY = ay, bestAnchorZ = az;
+        int bestDistSq = Integer.MAX_VALUE;
+        int minY = level.getMinY(), maxY = level.getMaxY();
         int yLow = Math.max(minY, ay - 4), yHigh = Math.min(maxY, ay + 4);
         int lastCx = Integer.MIN_VALUE, lastCz = Integer.MIN_VALUE;
         LevelChunk cachedChunk = null;
@@ -388,23 +529,48 @@ public final class AzaleaFireflyEngine {
                     cachedChunk = level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
                 }
                 if (cachedChunk == null) continue;
+                int solidTop = cachedChunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, wx & 15, wz & 15);
+                int colMinY = Integer.MAX_VALUE, colMaxY = Integer.MIN_VALUE;
                 for (int wy = yLow; wy <= yHigh; wy++) {
                     BlockState st = cachedChunk.getBlockState(cursor.set(wx, wy, wz));
                     if (!AzaleaFireflyParticle.isNaturalAzaleaLeaves(st)) continue;
                     count++;
                     sumX += wx + 0.5;
-                    sumY += wy + 0.2;
+                    sumY += wy + 0.5;
                     sumZ += wz + 0.5;
+                    if (wy < colMinY) colMinY = wy;
+                    if (wy > colMaxY) colMaxY = wy;
+                    if (wy > maxLeafY) maxLeafY = wy;
+                    if (solidTop <= wy) anyOpenSky = true;
                     if (st.is(Blocks.FLOWERING_AZALEA_LEAVES)) anyFlowering = true;
+                    int dsq = (wx - ax) * (wx - ax) + (wy - ay) * (wy - ay) + (wz - az) * (wz - az);
+                    if (dsq < bestDistSq) {
+                        bestDistSq = dsq;
+                        bestAnchorX = wx;
+                        bestAnchorY = wy;
+                        bestAnchorZ = wz;
+                    }
+                    if (sampleSky && !anyOpenSky && maxSky < 15) {
+                        maxSky = Math.max(maxSky, skyIfNonOpaque(wx + 1, wy, wz));
+                        maxSky = Math.max(maxSky, skyIfNonOpaque(wx - 1, wy, wz));
+                        maxSky = Math.max(maxSky, skyIfNonOpaque(wx, wy, wz + 1));
+                        maxSky = Math.max(maxSky, skyIfNonOpaque(wx, wy, wz - 1));
+                    }
+                }
+                if (sampleSky && !anyOpenSky && colMaxY != Integer.MIN_VALUE && maxSky < 15) {
+                    maxSky = Math.max(maxSky, skyIfNonOpaque(wx, colMaxY + 1, wz));
+                    maxSky = Math.max(maxSky, skyIfNonOpaque(wx, colMinY - 1, wz));
                 }
             }
         }
         if (count == 0) {
-            return new CrownShape(0, false, ax + 0.5, ay - 0.5, az + 0.5, 1.5);
+            return new CrownShape(0, false, ax + 0.5, ay - 0.5, az + 0.5, ay + 0.5, 1.5, false, ay, 0, ax, ay, az);
         }
-        double cx = sumX / count, cy = sumY / count - 0.35, cz = sumZ / count;
+        double cx = sumX / count, meanY = sumY / count, cy = meanY - 0.65, cz = sumZ / count;
         double orbit = Math.clamp(1.25 + Math.sqrt(count) * 0.14, 1.35, 3.3);
-        return new CrownShape(count, anyFlowering, cx, cy, cz, orbit);
+        int finalSky = anyOpenSky ? 15 : maxSky;
+        return new CrownShape(count, anyFlowering, cx, cy, cz, meanY, orbit, anyOpenSky, maxLeafY, finalSky,
+                bestAnchorX, bestAnchorY, bestAnchorZ);
     }
 
     private static boolean withinCrownMerge(CrownAnchor a, double x, double y, double z) {

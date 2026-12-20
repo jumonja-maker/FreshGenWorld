@@ -28,6 +28,7 @@ final class HabitatDecor {
     private final DecorClearance ctx;
     private final NoiseGeneratorSettings settings;
     private MountainRelief terrain;
+    private BiomeMargins margins;
     private LandformDensity.World volcanoWorld;
     private boolean volcanoWorldLoaded;
     private int x, g, z;
@@ -209,8 +210,7 @@ final class HabitatDecor {
             case ALPINE_HEATH -> heath();
             case TUNDRA -> tundra();
             case PARAMO -> paramo();
-            case DRY_WOODLAND -> woodland();
-            case MONSOON_FOREST -> monsoon();
+            case DRY_WOODLAND, MONSOON_FOREST -> seasonalForest(id.equals(MONSOON_FOREST));
             case FEN -> fen();
             case MIRE -> mire();
             case VOLCANIC_FIELD -> volcanic();
@@ -439,6 +439,28 @@ final class HabitatDecor {
             if (block.is(BlockTags.LEAVES)) return !oak || block.is(OAK_LEAVES) || block.is(ACACIA_LEAVES);
         }
         return false;
+    }
+
+    // A shared understorey along the contact. Leave the canopy, wet hollows,
+    // native plant restrictions and the biome's own decoration switches intact.
+    private boolean seasonalForest(boolean humid) {
+        if (wet >= 6 && roll < .62 && DecorClearance.isSoil(ctx.get(x,g,z))) {
+            if (margins == null) margins = BiomeMargins.sample(ctx.state, settings,
+                    ctx.generator.getBiomeSource(), ctx.field, ctx.x0, ctx.z0);
+            double other = (humid ? margins.woodland : margins.monsoon).at(x-ctx.x0, z-ctx.z0);
+            if (other > 0 && ctx.unit(0x7813C4L,x,z) < smooth(.02,.53,other)) {
+                relief();
+                if (hollow <= .10 && top != MUD && !nextToWater()) {
+                    // Keep the shared grasses present in gaps without doubling
+                    // their density on the sunny side of an otherwise thin stand.
+                    if (roll >= .15 + .08 * clump(16,.015)) return false;
+                    double sp = species();
+                    if (canopy(false)) return plant(sp < .33 ? LEAF_LITTER : sp < .63 ? FERN : SHORT_GRASS);
+                    return plant(sp < .17 ? SHORT_DRY_GRASS : sp > .76 ? BUSH : SHORT_GRASS);
+                }
+            }
+        }
+        return humid ? monsoon() : woodland();
     }
 
     private boolean woodland() {

@@ -25,7 +25,13 @@ public final class RoadLine {
     /** Straight distance between the ends and the largest grade over 16 blocks (statistics, audits). */
     public final double span, maxGrade;
 
-    RoadLine(long id, double[] x, double[] z, float[] half, float[] density, byte[] surface, List<Bridge> bridges, double span, double maxGrade) {
+    /** True only when the terrain plan joins both ends. Ordinary worn paint
+     * gaps do not break a link. An unavoidable physical fault or a ruin does. */
+    public final boolean continuous;
+
+    RoadLine(long id, double[] x, double[] z, float[] half, float[] density, byte[] surface, List<Bridge> bridges,
+             double span, double maxGrade, boolean clearTerrain) {
+        continuous = clearTerrain && bridges.stream().noneMatch(b -> b.state == Bridge.State.RUINED);
         this.id = id; this.x = x; this.z = z; this.half = half; this.density = density; this.surface = surface; this.bridges = List.copyOf(bridges);
         this.span = span; this.maxGrade = maxGrade;
         int x0 = Integer.MAX_VALUE, z0 = Integer.MAX_VALUE, x1 = Integer.MIN_VALUE, z1 = Integer.MIN_VALUE;
@@ -103,6 +109,37 @@ public final class RoadLine {
             boolean onBridge = false;
             for (Bridge b : bridges) if (b.contains(cx, cz)) { onBridge = true; break; }
             if (!onBridge) out.column(cx, cz, chance, i, best[k]);
+        }
+    }
+
+    /** Full walkable road corridor in chunk (x0, z0) including worn/unpainted gaps, bridge footprints excluded.
+     * Used by tree worldgen so trunks and roots never spawn across unpainted gaps in the road axis. */
+    public void corridor(int x0, int z0, ColumnSink out) {
+        if (!touches(x0, z0, x0 + 15, z0 + 15)) return;
+        float[] best = new float[256];
+        int[] near = new int[256];
+        java.util.Arrays.fill(best, Float.POSITIVE_INFINITY);
+        for (int i = 0; i < x.length; i++) {
+            double px = x[i], pz = z[i];
+            double width = Math.max(AXIS, half[i]);
+            int r = (int) Math.ceil(width + 0.5);
+            if (px < x0 - r - 1 || px > x0 + 16 + r || pz < z0 - r - 1 || pz > z0 + 16 + r) continue;
+            int bx = (int) Math.floor(px), bz = (int) Math.floor(pz);
+            for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
+                int cx = bx + dx, cz = bz + dz;
+                if (cx < x0 || cx > x0 + 15 || cz < z0 || cz > z0 + 15) continue;
+                float d = (float) Math.hypot(cx + 0.5 - px, cz + 0.5 - pz);
+                int k = (cz - z0) * 16 + (cx - x0);
+                if (d < best[k]) { best[k] = d; near[k] = i; }
+            }
+        }
+        for (int k = 0; k < 256; k++) {
+            if (best[k] == Float.POSITIVE_INFINITY) continue;
+            int i = near[k], cx = x0 + (k & 15), cz = z0 + (k >> 4);
+            if (best[k] > Math.max(AXIS, half[i]) + 0.5) continue;
+            boolean onBridge = false;
+            for (Bridge b : bridges) if (b.contains(cx, cz)) { onBridge = true; break; }
+            if (!onBridge) out.column(cx, cz, 1.0, i, best[k]);
         }
     }
 }

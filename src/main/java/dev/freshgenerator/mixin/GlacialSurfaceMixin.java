@@ -54,10 +54,11 @@ abstract class GlacialSurfaceMixin {
                 }
                 GlacialSurface.apply(chunk,state,state.materialSystem(),chunk,possibleBiomes,this.settings.value());
                 dev.freshgenerator.hydrology.CloudForestSoil.apply(chunk, state, this.settings.value(), possibleBiomes);
-                dev.freshgenerator.hydrology.AridHighlandsSoil.apply(chunk, state, this.settings.value(), possibleBiomes);
-                dev.freshgenerator.hydrology.SemiDesertSoil.apply(chunk, state, this.settings.value(),
-                        ((NoiseBasedChunkGenerator)(Object)this).getBiomeSource(), possibleBiomes);
-                dev.freshgenerator.hydrology.BiomeSoil.apply(chunk, state, this.settings.value(), world, possibleBiomes);
+                var source = ((NoiseBasedChunkGenerator)(Object)this).getBiomeSource();
+                dev.freshgenerator.hydrology.AridHighlandsSoil.apply(chunk, state, this.settings.value(), source, possibleBiomes);
+                dev.freshgenerator.hydrology.SemiDesertSoil.apply(chunk, state, this.settings.value(), source, possibleBiomes);
+                dev.freshgenerator.hydrology.BiomeSoil.apply(chunk, state, this.settings.value(), world, source, possibleBiomes);
+                dev.freshgenerator.hydrology.BeachHollows.apply(chunk, state, this.settings.value(), possibleBiomes);
             } finally {
                 dev.freshgenerator.landform.LandformSurfaceScope.exit(landforms);
             }

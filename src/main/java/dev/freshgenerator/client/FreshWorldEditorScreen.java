@@ -6,7 +6,9 @@ import dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory;
 import dev.freshgenerator.core.tree.FreshWorldConfig.VillageSizeMode;
 import dev.freshgenerator.core.tree.TreeSpecies;
 import dev.freshgenerator.underground.CaveBiomes;
+import net.minecraft.client.gui.ComponentPath;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
@@ -58,15 +60,14 @@ public final class FreshWorldEditorScreen extends Screen {
     private static final int ROW_H = 20;
     private static final int ROW_GAP = 4;
     private static final int HEADER_TOP = 6;
-    private static final int TAB_Y = 22;
     private static final int TAB_H = 18;
-    private static final int PREVIEW_Y = 44;
-    private static final int PREVIEW_H = 54;
-    private static final int VIEWPORT_TOP = PREVIEW_Y + PREVIEW_H + 6;
+    private int previewY, previewH, viewportTop;
+    private int panelWidth, columnWidth, extraRows;
+    private boolean singleColumn;
     private static final int FOOTER_H = 30;
 
     private record ScrollWidget(AbstractWidget widget, int baseY) { }
-    private record SectionLabel(Component text, int baseY, int color) { }
+    private record SectionLabel(FormattedCharSequence text, int baseY, int color) { }
     private record BiomeChoice(String id, String displayLabel, String searchKey) { }
 
     private final CreateWorldScreen parent;
@@ -167,11 +168,11 @@ public final class FreshWorldEditorScreen extends Screen {
     }
 
     private int viewportBottom() {
-        return Math.max(VIEWPORT_TOP + 40, this.height - FOOTER_H);
+        return Math.clamp(this.height - FOOTER_H, 0, this.height);
     }
 
     private int maxScroll() {
-        int vh = Math.max(1, viewportBottom() - VIEWPORT_TOP);
+        int vh = Math.max(1, viewportBottom() - viewportTop);
         return Math.max(0, this.contentHeight - vh);
     }
 
@@ -194,26 +195,37 @@ public final class FreshWorldEditorScreen extends Screen {
 
         // 1. Top 7 Tab Buttons
         EditorTab[] tabs = EditorTab.values();
-        int totalW = Math.min(this.width - 12, 650);
-        int tabGap = 2;
-        int tabW = Math.max(54, (totalW - tabGap * (tabs.length - 1)) / tabs.length);
-        int actualRowW = tabW * tabs.length + tabGap * (tabs.length - 1);
-        int tabStartX = (this.width - actualRowW) / 2;
-
+        int totalW = Math.max(1, Math.min(this.width - 12, 650));
+        int gap = 2;
+        int widest = 0;
+        for (EditorTab tab : tabs) widest = Math.max(widest, this.font.width(tab.title()));
+        int perRow = tabColumns(totalW, widest, this.height, tabs.length);
+        int startY = 22;
         for (int i = 0; i < tabs.length; i++) {
             EditorTab t = tabs[i];
+            int column = i % perRow;
+            int rowSize = Math.min(perRow, tabs.length - (i - column));
+            int tabW = Math.max(1, (totalW - gap * (rowSize - 1)) / rowSize);
+            int startX = (this.width - (tabW + gap) * rowSize + gap) / 2;
             Button tb = Button.builder(t.title(), btn -> switchTab(t))
-                    .bounds(tabStartX + i * (tabW + tabGap), TAB_Y, tabW, TAB_H)
+                    .bounds(startX + column * (tabW + gap), startY + i / perRow * (TAB_H + gap), tabW, TAB_H)
+                    .tooltip(Tooltip.create(t.title()))
                     .build();
             tb.active = (t != this.activeTab);
             this.addRenderableWidget(tb);
             this.pinnedWidgets.add(tb);
         }
+        previewY = startY + Math.ceilDiv(tabs.length, perRow) * (TAB_H + gap) + 2;
+        previewH = Math.min(54, viewportBottom() - previewY - 68);
+        if (previewH < 36) previewH = 0;
+        viewportTop = Math.min(viewportBottom(), previewY + previewH + 6);
+        extraRows = 0;
 
         // 2. Build Active Tab Scrollable Controls
-        int panelW = Math.min(this.width - 28, 440);
+        int panelW = panelWidth = Math.clamp(this.width - 28, 1, 440);
         int leftX = (this.width - panelW) / 2;
-        int colW = (panelW - 8) / 2;
+        int colW = columnWidth = Math.max(1, (panelW - 8) / 2);
+        singleColumn = colW < 166;
         int rightX = leftX + colW + 8;
 
         int cursorY = 4;
@@ -226,24 +238,26 @@ public final class FreshWorldEditorScreen extends Screen {
             case BIOMES -> buildBiomesTab(leftX, rightX, colW, panelW, cursorY);
             case COMPAT -> buildCompatTab(leftX, rightX, colW, panelW, cursorY);
         };
-        this.contentHeight = cursorY + 6;
+        this.contentHeight = cursorY + extraRows + 6;
         this.scrollOffset = Math.clamp(this.scrollOffset, 0, maxScroll());
         applyScrollPositions();
 
         // 3. Footer Buttons (Reset "Задумано", Cancel, Done)
         int footerY = this.height - 25;
-        int btnW = Math.min(144, (this.width - 28) / 3);
-        int footerTotal = btnW * 3 + 12;
-        int fx = (this.width - footerTotal) / 2;
+        Component reset = Component.translatable("worldeditor.freshgenerator.reset_intended");
+        int totalButtons = Math.clamp(this.width - 28, 3, 432);
+        int btnW = Math.clamp((totalButtons - this.font.width(reset) - 10) / 2,
+                Math.max(1, totalButtons / 5), totalButtons / 3);
+        int resetW = totalButtons - 2 * btnW;
+        int fx = (this.width - totalButtons - 12) / 2;
 
-        this.resetFooterBtn = Button.builder(
-                        Component.translatable("worldeditor.freshgenerator.reset_intended"),
-                        btn -> {
+        this.resetFooterBtn = Button.builder(reset, btn -> {
                             this.builder.resetToIntended();
+                            this.compatFeedback = null;
                             this.scrollOffset = 0;
                             this.rebuildWidgets();
                         })
-                .bounds(fx, footerY, btnW, 20)
+                .bounds(fx, footerY, resetW, 20)
                 .tooltip(Tooltip.create(Component.translatable("worldeditor.freshgenerator.reset_intended.tooltip")))
                 .build();
         this.resetFooterBtn.active = !this.liveSnapshot.isIntendedDefault();
@@ -251,31 +265,64 @@ public final class FreshWorldEditorScreen extends Screen {
         this.pinnedWidgets.add(this.resetFooterBtn);
 
         Button cancelBtn = Button.builder(CommonComponents.GUI_CANCEL, btn -> this.cancelAndClose())
-                .bounds(fx + btnW + 6, footerY, btnW, 20)
+                .bounds(fx + resetW + 6, footerY, btnW, 20)
                 .build();
         this.addRenderableWidget(cancelBtn);
         this.pinnedWidgets.add(cancelBtn);
 
         Button doneBtn = Button.builder(CommonComponents.GUI_DONE, btn -> this.saveAndClose())
-                .bounds(fx + (btnW + 6) * 2, footerY, btnW, 20)
+                .bounds(fx + resetW + btnW + 12, footerY, btnW, 20)
                 .build();
         this.addRenderableWidget(doneBtn);
         this.pinnedWidgets.add(doneBtn);
     }
 
     private <T extends AbstractWidget> T addScrolled(T widget, int baseY) {
-        this.scrolledWidgets.add(new ScrollWidget(widget, baseY));
+        // Preserve the full-width search field and the three-part biome navigator.
+        if (singleColumn && widget.getWidth() == columnWidth) {
+            int left = (this.width - panelWidth) / 2;
+            if (widget.getX() != left) extraRows += ROW_H + ROW_GAP;
+            widget.setX(left);
+            widget.setWidth(panelWidth);
+        }
+        this.scrolledWidgets.add(new ScrollWidget(widget, baseY + extraRows));
         this.addWidget(widget);
         return widget;
     }
 
     private void addLabel(Component text, int baseY, int color) {
-        this.sectionLabels.add(new SectionLabel(text, baseY, color));
+        boolean first = true;
+        for (FormattedCharSequence line : font.split(text, panelWidth)) {
+            if (!first) extraRows += font.lineHeight + 2;
+            this.sectionLabels.add(new SectionLabel(line, baseY + extraRows, color));
+            first = false;
+        }
+    }
+
+    static int tabColumns(int available, int labelWidth, int height, int count) {
+        int fit = Math.max(1, (available + 2) / Math.max(56, labelWidth + 10));
+        // Reserve room for keyboard focus, scrolling and the footer even with a large font.
+        int maxRows = Math.max(1, (height - FOOTER_H - 90) / (TAB_H + 2));
+        int rows = Math.min(maxRows, Math.ceilDiv(count, fit));
+        return Math.ceilDiv(count, rows);
+    }
+
+    @Override
+    protected void changeFocus(ComponentPath path) {
+        super.changeFocus(path);
+        for (ScrollWidget sw : this.scrolledWidgets) {
+            if (sw.widget() != getFocused()) continue;
+            int dy = sw.widget().getY() < viewportTop ? sw.widget().getY() - viewportTop
+                    : Math.max(0, sw.widget().getBottom() - viewportBottom());
+            scrollOffset = Math.clamp(scrollOffset + dy, 0, maxScroll());
+            applyScrollPositions();
+            break;
+        }
     }
 
     private void applyScrollPositions() {
         for (ScrollWidget sw : this.scrolledWidgets) {
-            sw.widget().setY(VIEWPORT_TOP + sw.baseY() - this.scrollOffset);
+            sw.widget().setY(viewportTop + sw.baseY() - this.scrollOffset);
         }
     }
 
@@ -334,6 +381,7 @@ public final class FreshWorldEditorScreen extends Screen {
                         Component.translatable("worldeditor.freshgenerator.intended.apply_btn"),
                         btn -> {
                             this.builder.resetToIntended();
+                            this.compatFeedback = null;
                             this.rebuildWidgets();
                         })
                 .bounds(leftX, 0, panelW, ROW_H)
@@ -799,24 +847,24 @@ public final class FreshWorldEditorScreen extends Screen {
                 "worldeditor.freshgenerator.compat.yield_terrain",
                 "worldeditor.freshgenerator.compat.yield_terrain.tooltip",
                 c.yieldTerrainToExternalMod(),
-                v -> { builder.yieldTerrainToExternalMod(v); refreshSnapshot(); }), y);
+                v -> { builder.yieldTerrainToExternalMod(v); compatFeedback = null; rebuildWidgets(); }), y);
         addScrolled(onOffButton(rightX, colW,
                 "worldeditor.freshgenerator.compat.living_on_foreign",
                 "worldeditor.freshgenerator.compat.living_on_foreign.tooltip",
                 c.allowLivingSystemsOnForeignTerrain(),
-                v -> { builder.allowLivingSystemsOnForeignTerrain(v); refreshSnapshot(); }), y);
+                v -> { builder.allowLivingSystemsOnForeignTerrain(v); compatFeedback = null; rebuildWidgets(); }), y);
         y += ROW_H + ROW_GAP;
 
         addScrolled(onOffButton(leftX, colW,
                 "worldeditor.freshgenerator.compat.terrablender",
                 "worldeditor.freshgenerator.compat.terrablender.tooltip",
                 c.terraBlenderCompatEnabled(),
-                v -> { builder.terraBlenderCompatEnabled(v); refreshSnapshot(); }), y);
+                v -> { builder.terraBlenderCompatEnabled(v); compatFeedback = null; rebuildWidgets(); }), y);
         addScrolled(onOffButton(rightX, colW,
                 "worldeditor.freshgenerator.compat.yield_structures",
                 "worldeditor.freshgenerator.compat.yield_structures.tooltip",
                 c.yieldStructureSets(),
-                v -> { builder.yieldStructureSets(v); refreshSnapshot(); }), y);
+                v -> { builder.yieldStructureSets(v); compatFeedback = null; rebuildWidgets(); }), y);
         y += ROW_H + ROW_GAP + 4;
 
         addLabel(Component.translatable("worldeditor.freshgenerator.compat.list_header"), y, 0xFFAEC6DE);
@@ -827,14 +875,12 @@ public final class FreshWorldEditorScreen extends Screen {
             y += 14;
         } else {
             for (ModCompatDetector.DetectedMod dm : detectedMods) {
+                String status = ModCompatDetector.status(dm, c, detectedMods);
                 String line = "• " + dm.displayName() + " (" + dm.version() + ") — "
-                        + Component.translatable(dm.noteKey()).getString();
-                int color = switch (dm.group()) {
-                    case TERRAIN_GENERATOR -> 0xFFFFCC66;
-                    case BIOME_MOD -> 0xFF88EEAA;
-                    case TREE_MOD, SEASON_SNOW_MOD -> 0xFFFFAA88;
-                    case STRUCTURE_MOD -> 0xFF99D6FF;
-                    case PERFORMANCE_MOD -> 0xFFB8E994;
+                        + Component.translatable("worldeditor.freshgenerator.compat.status." + status).getString();
+                int color = switch (status) {
+                    case "tb_missing", "tb_off", "tree_overlap", "snow_overlap" -> 0xFFFFCC66;
+                    default -> 0xFFD8E6F3;
                 };
                 addLabel(Component.literal(line), y, color);
                 y += 13;
@@ -881,7 +927,7 @@ public final class FreshWorldEditorScreen extends Screen {
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         int max = maxScroll();
-        if (max > 0 && mouseY >= VIEWPORT_TOP && mouseY <= viewportBottom()) {
+        if (max > 0 && mouseY >= viewportTop && mouseY <= viewportBottom()) {
             this.scrollOffset = Math.clamp(this.scrollOffset - (int) Math.round(scrollY * 22.0), 0, max);
             applyScrollPositions();
             return true;
@@ -895,13 +941,13 @@ public final class FreshWorldEditorScreen extends Screen {
         int max = maxScroll();
         if (max > 0 && event.isLeftMouse()) {
             int barX = scrollbarX();
-            if (event.x() >= barX - 2 && event.x() <= barX + 8 && event.y() >= VIEWPORT_TOP && event.y() <= vBottom) {
+            if (event.x() >= barX - 2 && event.x() <= barX + 8 && event.y() >= viewportTop && event.y() <= vBottom) {
                 this.draggingScrollbar = true;
                 updateScrollFromMouseY(event.y());
                 return true;
             }
         }
-        if (event.y() < VIEWPORT_TOP || event.y() > vBottom) {
+        if (event.y() < viewportTop || event.y() > vBottom) {
             for (AbstractWidget pinned : this.pinnedWidgets) {
                 if (pinned.mouseClicked(event, doubleClick)) {
                     this.setFocused(pinned);
@@ -937,8 +983,8 @@ public final class FreshWorldEditorScreen extends Screen {
     private void updateScrollFromMouseY(double mouseY) {
         int max = maxScroll();
         if (max <= 0) return;
-        int vh = Math.max(1, viewportBottom() - VIEWPORT_TOP);
-        double norm = Math.clamp((mouseY - VIEWPORT_TOP) / (double) vh, 0.0, 1.0);
+        int vh = Math.max(1, viewportBottom() - viewportTop);
+        double norm = Math.clamp((mouseY - viewportTop) / (double) vh, 0.0, 1.0);
         this.scrollOffset = (int) Math.round(norm * max);
         applyScrollPositions();
     }
@@ -950,12 +996,13 @@ public final class FreshWorldEditorScreen extends Screen {
         super.extractRenderState(g);
 
         // Title & Preset Status Badge
-        g.text(this.font, this.title, 12, HEADER_TOP, 0xFFFFFFFF);
         boolean intended = this.liveSnapshot.isIntendedDefault();
         Component badge = intended
                 ? Component.translatable("worldeditor.freshgenerator.badge.intended")
                 : Component.translatable("worldeditor.freshgenerator.badge.custom", this.liveSnapshot.countOverrides());
         int badgeW = this.font.width(badge);
+        int titleSpace = Math.max(0, this.width - badgeW - 30);
+        g.text(font, font.plainSubstrByWidth(title.getString(), titleSpace), 12, HEADER_TOP, 0xFFFFFFFF);
         g.text(this.font, badge, this.width - badgeW - 12, HEADER_TOP, intended ? 0xFF55FF99 : 0xFFFFCC55);
 
         // Active Tab Accent Line
@@ -968,23 +1015,24 @@ public final class FreshWorldEditorScreen extends Screen {
         }
 
         // Live 2D Cross-Section Preview
-        drawCrossSectionPreview(g);
+        if (previewH > 0) drawCrossSectionPreview(g);
 
         // Scissor-clipped Scrollable Controls & Section Labels
         int vBottom = viewportBottom();
-        g.fill(0, VIEWPORT_TOP - 1, this.width, VIEWPORT_TOP, 0x44FFFFFF);
+        if (vBottom <= viewportTop || width <= 0) return;
+        g.fill(0, viewportTop - 1, this.width, viewportTop, 0x44FFFFFF);
         g.fill(0, vBottom, this.width, vBottom + 1, 0x44FFFFFF);
 
-        g.enableScissor(0, VIEWPORT_TOP, this.width, vBottom);
+        g.enableScissor(0, viewportTop, this.width, vBottom);
         for (SectionLabel lbl : this.sectionLabels) {
-            int ly = VIEWPORT_TOP + lbl.baseY() - this.scrollOffset;
-            if (ly + 10 >= VIEWPORT_TOP && ly <= vBottom) {
+            int ly = viewportTop + lbl.baseY() - this.scrollOffset;
+            if (ly + 10 >= viewportTop && ly <= vBottom) {
                 int panelW = Math.min(this.width - 28, 440);
                 int leftX = (this.width - panelW) / 2;
                 g.text(this.font, lbl.text(), leftX, ly, lbl.color());
             }
         }
-        boolean mouseInsideViewport = g.mouseY() >= VIEWPORT_TOP && g.mouseY() <= vBottom;
+        boolean mouseInsideViewport = g.mouseY() >= viewportTop && g.mouseY() <= vBottom;
         if (mouseInsideViewport) {
             renderScrolledWidgets(g);
         } else {
@@ -995,11 +1043,11 @@ public final class FreshWorldEditorScreen extends Screen {
         // Scrollbar Track & Thumb
         int max = maxScroll();
         if (max > 0) {
-            int vh = vBottom - VIEWPORT_TOP;
+            int vh = vBottom - viewportTop;
             int bx = scrollbarX();
-            g.fill(bx, VIEWPORT_TOP, bx + 4, vBottom, 0x55000000);
+            g.fill(bx, viewportTop, bx + 4, vBottom, 0x55000000);
             int thumbH = Math.max(18, (int) Math.round(vh * (vh / (double) this.contentHeight)));
-            int thumbY = VIEWPORT_TOP + (int) Math.round((vh - thumbH) * (this.scrollOffset / (double) max));
+            int thumbY = viewportTop + (int) Math.round((vh - thumbH) * (this.scrollOffset / (double) max));
             g.fill(bx, thumbY, bx + 4, thumbY + thumbH, 0xCC99BBDD);
         }
     }
@@ -1008,7 +1056,7 @@ public final class FreshWorldEditorScreen extends Screen {
         int vBottom = viewportBottom();
         for (ScrollWidget sw : this.scrolledWidgets) {
             AbstractWidget w = sw.widget();
-            if (w.getBottom() >= VIEWPORT_TOP && w.getY() <= vBottom) {
+            if (w.getBottom() > viewportTop && w.getY() < vBottom) {
                 w.extractRenderState(g);
             }
         }
@@ -1023,8 +1071,8 @@ public final class FreshWorldEditorScreen extends Screen {
     private void drawCrossSectionPreview(GuiGraphicsExtractor g) {
         int pw = Math.min(this.width - 24, 620);
         int px = (this.width - pw) / 2;
-        int py = PREVIEW_Y;
-        int ph = PREVIEW_H;
+        int py = previewY;
+        int ph = previewH;
 
         FreshWorldConfig c = this.liveSnapshot;
         // Sky gradient driven subtly by global temperature offset
@@ -1054,12 +1102,17 @@ public final class FreshWorldEditorScreen extends Screen {
 
         if (c.yieldTerrainToExternalMod()) {
             g.fill(px + 1, py + 1, px + pw - 1, py + ph - 1, 0x88101822);
-            g.centeredText(this.font,
-                    Component.translatable("worldeditor.freshgenerator.preview.external_terrain"),
-                    px + pw / 2, py + ph / 2 - 9, 0xFFFFCC66);
-            g.centeredText(this.font,
-                    Component.translatable(externalPreviewSubtitleKey(c)),
-                    px + pw / 2, py + ph / 2 + 3, 0xFF88EEAA);
+            var title = font.split(Component.translatable("worldeditor.freshgenerator.preview.external_terrain"), pw - 8);
+            var subtitle = font.split(Component.translatable(externalPreviewSubtitleKey(c)), pw - 8);
+            int lineY = py + (ph - (title.size() + subtitle.size()) * font.lineHeight) / 2;
+            for (var line : title) {
+                g.text(font, line, px + (pw - font.width(line)) / 2, lineY, 0xFFFFCC66);
+                lineY += font.lineHeight;
+            }
+            for (var line : subtitle) {
+                g.text(font, line, px + (pw - font.width(line)) / 2, lineY, 0xFF88EEAA);
+                lineY += font.lineHeight;
+            }
             g.outline(px, py, pw, ph, 0xFF5A738E);
             return;
         }

@@ -26,6 +26,10 @@ public final class BaseTerrain {
     private static final int TAG_MIN = -(1 << (TAG_BITS - 1)), TAG_MAX = (1 << (TAG_BITS - 1)) - 1, VALID = 1 << 30;
     private static final VarHandle SLOT = MethodHandles.arrayElementVarHandle(long[].class);
     private final long[] grid = new long[1 << (2 * SLOT_BITS)];
+    /** Fine 1-block cache strictly for seaFree columns (rifts and closed crater bowls), removing 4x4 grid-aligned
+     * cliff corners (R-ANGLE) without adding cost or changing heights anywhere outside seaFree terrain. */
+    private static final int FINE_BITS = 7, FINE_MASK = (1 << FINE_BITS) - 1;
+    private final long[] fineGrid = new long[1 << (2 * FINE_BITS)];
 
     public BaseTerrain(HydroInputs inputs) { this.inputs = Objects.requireNonNull(inputs); }
 
@@ -79,16 +83,40 @@ public final class BaseTerrain {
         return h;
     }
 
+    /** Exact 1-block input height cached for steep seaFree columns (rifts / closed crater walls). */
+    private double exact(int x, int z) {
+        if (((x | z) & (CELL - 1)) == 0) return corner(x, z);
+        int ti = x >> FINE_BITS, tj = z >> FINE_BITS;
+        if (ti >= TAG_MIN && ti <= TAG_MAX && tj >= TAG_MIN && tj <= TAG_MAX) {
+            int slot = (x & FINE_MASK) | ((z & FINE_MASK) << FINE_BITS);
+            int tag = VALID | (ti & TAG_MASK) << TAG_BITS | (tj & TAG_MASK);
+            long e = (long) SLOT.getOpaque(fineGrid, slot);
+            if ((int) (e >>> 32) == tag) return Float.intBitsToFloat((int) e);
+            double h = hashed(x, z);
+            float f = (float) h;
+            if ((double) f == h) SLOT.setOpaque(fineGrid, slot, (long) tag << 32 | (Float.floatToRawIntBits(f) & 0xffffffffL));
+            return h;
+        }
+        return hashed(x, z);
+    }
+
     /** Height at a block column. */
     public double at(int x, int z) {
+        if (((x | z) & (CELL - 1)) != 0 && inputs.seaFree(x, z)) return exact(x, z);
         int x0 = x & ~3, z0 = z & ~3;
         double tx = (x & 3) * 0.25, tz = (z & 3) * 0.25;
         double a = corner(x0, z0), b = corner(x0 + CELL, z0), c = corner(x0, z0 + CELL), d = corner(x0 + CELL, z0 + CELL);
         return (a + (b - a) * tx) * (1 - tz) + (c + (d - c) * tx) * tz;
     }
 
-    /** Height at an arbitrary point (bilinear in the same grid). */
+    /** Height at an arbitrary point (bilinear in the same grid, 1-block bilinear inside seaFree walls). */
     public double at(double x, double z) {
+        int ix = (int) Math.floor(x), iz = (int) Math.floor(z);
+        if (inputs.seaFree(ix, iz)) {
+            double tx = x - ix, tz = z - iz;
+            double a = at(ix, iz), b = at(ix + 1, iz), c = at(ix, iz + 1), d = at(ix + 1, iz + 1);
+            return (a + (b - a) * tx) * (1 - tz) + (c + (d - c) * tx) * tz;
+        }
         int x0 = (int) Math.floor(x * 0.25) << 2, z0 = (int) Math.floor(z * 0.25) << 2;
         double tx = (x - x0) * 0.25, tz = (z - z0) * 0.25;
         double a = corner(x0, z0), b = corner(x0 + CELL, z0), c = corner(x0, z0 + CELL), d = corner(x0 + CELL, z0 + CELL);
@@ -125,6 +153,7 @@ public final class BaseTerrain {
         /** Height of the column (x0 + a, z0 + b): the value of at(x0 + a, z0 + b). */
         double at(int a, int b) {
             int x = x0 + a, z = z0 + b;
+            if (((x | z) & (CELL - 1)) != 0 && inputs.seaFree(x, z)) return exact(x, z);
             int i = ((x >> 2) - gx0) + gw * ((z >> 2) - gz0);
             if (i != lastCell) {
                 lastCell = i;

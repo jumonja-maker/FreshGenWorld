@@ -80,6 +80,7 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
       p=EcotonePolicy.BIOMES.contains(biome)?ALPINE:0;
       if(landscape){
        if(EcotonePolicy.COASTS.contains(biome))p|=SHORE;
+       if(biome.equals("minecraft:stony_shore"))p|=STONY;
        if(EcotonePolicy.FOREST_FLOORS.contains(biome))p|=FOREST;
        if(EcotonePolicy.WOODED_MESAS.contains(biome))p|=MESA;
        if(EcotonePolicy.CLIFFS.contains(biome))p|=CLIFF;
@@ -100,8 +101,13 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
    // column (shared across surface/subsurface copies via Column) and only when a branch actually needs it.
    double slope(int x,int z){
     if(!landscape)return 0.5*Math.hypot(c.surfaceGradientX(),c.surfaceGradientZ());
-    if(!column.slopeReady){column.slope=LandscapeMaterials.continuousSlope(
-        groundAt(x-4,z),groundAt(x+4,z),groundAt(x,z-4),groundAt(x,z+4),4);column.slopeReady=true;}
+    if(!column.slopeReady){
+     double west=groundAt(x-4,z),east=groundAt(x+4,z),north=groundAt(x,z-4),south=groundAt(x,z+4);
+     column.slope=LandscapeMaterials.continuousSlope(west,east,north,south,4);
+     column.low=Math.min(Math.min(west,east),Math.min(north,south));
+     column.high=Math.max(Math.max(west,east),Math.max(north,south));
+     column.slopeReady=true;
+    }
     return column.slope;
    }
    // Direct-mapped 8x8 table of 4-block grid nodes (covers 32x32 blocks conflict-free: a chunk + 4-block slope ring
@@ -163,7 +169,10 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
     // native forest an actual beach. The old C<-0.12 shortcut repainted low
     // taiga rooting ground as sand even when its biome remained forest.
     if(shore){
-     var cover=LandscapeMaterials.coast(elevation,c.getSeaLevel(),slope(x,z),fields.patch());
+     double grade=slope(x,z);
+     var cover=(sets&STONY)!=0
+         ?LandscapeMaterials.coast(elevation,c.getSeaLevel(),grade,fields.patch())
+         :LandscapeMaterials.foreshore(elevation,c.getSeaLevel(),grade,fields.patch(),fields.rockPatch(),column.low,column.high);
      if(cover!=LandscapeMaterials.Cover.NATIVE)return material(cover);
     }
     // 0.9.1: below the shoreline reach, the open seabed gets its own regime: a sediment
@@ -216,7 +225,7 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
    * weakly so clearing CONTEXTS on server stop immediately releases closed-world biome holders on every worker thread). */
   private static final ThreadLocal<java.lang.ref.WeakReference<?>[]> LAST_CTX=new ThreadLocal<>();
   static void clearOnStop(){ synchronized(CONTEXTS){ CONTEXTS.clear(); } }
-  int x=Integer.MIN_VALUE,z=Integer.MIN_VALUE;float elevation,climate,eroded,wetness;double slope,relief;EcotoneModel.Fields fields;
+  int x=Integer.MIN_VALUE,z=Integer.MIN_VALUE;float elevation,climate,eroded,wetness;double slope,low,high,relief;EcotoneModel.Fields fields;
   DensityFunction reliefFor;
   /** Whether the temperature, erosion, moisture, slope and relief of this column have been read (each on first use). */
   boolean climateReady,erodedReady,wetnessReady,slopeReady,reliefReady;
@@ -252,7 +261,7 @@ public record EcotoneSurfaceRule(DensityFunction height,DensityFunction temperat
   return 0;
  }
  /** Bits of the policy sets a biome belongs to (EcotonePolicy). */
- private static final int ALPINE=1,SHORE=2,FOREST=4,MESA=8,CLIFF=16,SEABED=32;
+ private static final int ALPINE=1,SHORE=2,FOREST=4,MESA=8,CLIFF=16,SEABED=32,STONY=64;
  /** Whether the compiled field does not depend on Y: the compiler slices such a function at Y 0. */
  private static boolean flat(net.minecraft.world.level.levelgen.RandomState state,DensityFunction field){
   return state.getSampler(field) instanceof net.minecraft.world.level.levelgen.densityfunction.op.SliceFunction.YSampler;

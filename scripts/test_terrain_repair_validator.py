@@ -92,3 +92,55 @@ class ArchivedReleaseIdentityTest(unittest.TestCase):
             os.environ.update(GITHUB_SERVER_URL='https://github.com', GITHUB_REPOSITORY='example/repo',
                               GITHUB_RUN_ID='13')
             self.assertEqual('a' * 40, release_sha())
+
+
+@unittest.skipUnless(validator.CANDIDATE.is_file(), 'Requires the current Gradle build')
+class RuntimeClassManifestTest(unittest.TestCase):
+    target = 'dev/freshgenerator/mixin/client/WeatherEffectRendererMixin.class'
+
+    @classmethod
+    def setUpClass(cls):
+        with validator.ZipFile(validator.CANDIDATE) as jar:
+            cls.entries = {n: jar.read(n) for n in jar.namelist() if not n.endswith('/')}
+
+    def check_runtime(self, entries):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'candidate.jar'
+            with validator.ZipFile(path, 'w') as archive:
+                for name, body in entries.items():
+                    archive.writestr(name, body)
+            with validator.ZipFile(path) as archive:
+                digests = {name: hashlib.sha256(archive.read(name)).hexdigest() for name in entries}
+                return validator.validate_runtime(archive, digests, validator.ROOT / 'build')
+
+    def test_unmodified_classes_survive_repack(self):
+        manifest = self.check_runtime(self.entries)
+        self.assertIn(self.target, manifest)
+
+    def test_missing_class(self):
+        entries = self.entries.copy()
+        del entries[self.target]
+        with self.assertRaisesRegex(AssertionError, 'inventory mismatch.*WeatherEffectRendererMixin'):
+            self.check_runtime(entries)
+
+    def test_other_class_under_same_path(self):
+        entries = self.entries.copy()
+        entries[self.target] = entries['dev/freshgenerator/FreshGenerator.class']
+        with self.assertRaisesRegex(AssertionError, 'Wrong this_class.*WeatherEffectRendererMixin'):
+            self.check_runtime(entries)
+
+    def test_body_changed_with_original_name(self):
+        entries = self.entries.copy()
+        # In extractPhysicalRain, change the first setRainQuads(state, 0) to 1.
+        old = entries[self.target]
+        offset = old.index(b'\x19\x04\x03\xb8') + 2
+        entries[self.target] = old[:offset] + b'\x04' + old[offset + 1:]
+        validator.check_class_name(self.target, entries[self.target])
+        with self.assertRaisesRegex(AssertionError, 'bytecode mismatch.*WeatherEffectRendererMixin'):
+            self.check_runtime(entries)
+
+    def test_format_and_truncation(self):
+        body = self.entries[self.target]
+        for broken in (b'', b'\0' + body[1:], body[:6] + b'\0\x44' + body[8:], body[:10], body[:28]):
+            with self.subTest(length=len(broken)), self.assertRaises(AssertionError):
+                validator.check_class_name(self.target, broken)

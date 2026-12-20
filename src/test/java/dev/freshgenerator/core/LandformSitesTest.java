@@ -288,6 +288,27 @@ class LandformSitesTest {
     /** Audit 01.12 B-1: on a hill steeper than the scarp of its age the cut of a crater ran out to its reach (3R) and ended
      * there in a ring wall of up to 96 blocks. The cut now fades out by two radii beyond the rim: no cut there, and no step
      * of the surface beyond the slope's own anywhere past the rim zone, for every age and slope. */
+    @Test void largeAncientBasinRetainsLowSedimentReliefWithoutInteriorCliffs() {
+        var c = new Landforms.Crater(19, -31, 160, 13, 5, Landforms.Age.ANCIENT, false);
+        for (long seed : new long[]{111, 733, 1741, -9927}) {
+            var land = new Landforms(seed);
+            double min = Double.POSITIVE_INFINITY, max = Double.NEGATIVE_INFINITY;
+            for (int z = -60; z <= 60; z++) {
+                double prior = Double.NaN;
+                for (int x = -60; x <= 60; x++) {
+                    if (Math.hypot(x, z) > 60) continue;
+                    double bed = land.crater(c, c.x + x, c.z + z, 120, 100);
+                    assertTrue(bed < 99, "a filled basin still lies below the shoulder");
+                    if (Double.isFinite(prior)) assertTrue(Math.abs(bed - prior) < .5);
+                    prior = bed;
+                    min = Math.min(min, bed);
+                    max = Math.max(max, bed);
+                }
+            }
+            assertTrue(max - min > 1.5, "a single flat layer across the sediment floor");
+        }
+    }
+
     @Test void aCraterCutFadesOutOnAnySlope() {
         Landforms m = new Landforms(11);
         Landforms.Ground flat = (x, z) -> 120;

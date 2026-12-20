@@ -1,5 +1,7 @@
 package dev.freshgenerator.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import dev.freshgenerator.core.tree.FreshWorldConfig;
 import dev.freshgenerator.underground.FreshWorldSettings;
 import net.minecraft.core.Holder;
@@ -26,14 +28,16 @@ public abstract class TerraBlenderCompatMixin {
     @Unique
     private static final ThreadLocal<FreshWorldConfig> freshgenerator$initializingConfig = new ThreadLocal<>();
 
-    @Inject(method = "initializeOnServerStart", at = @At("HEAD"), require = 0)
-    private static void freshgenerator$captureServerConfig(MinecraftServer server, CallbackInfo ci) {
-        freshgenerator$initializingConfig.set(FreshWorldSettings.of(server));
-    }
-
-    @Inject(method = "initializeOnServerStart", at = @At("RETURN"), require = 0)
-    private static void freshgenerator$releaseServerConfig(MinecraftServer server, CallbackInfo ci) {
-        freshgenerator$initializingConfig.remove();
+    @WrapMethod(method = "initializeOnServerStart", require = 0)
+    private static void freshgenerator$withServerConfig(MinecraftServer server, Operation<Void> original) {
+        FreshWorldConfig previous = freshgenerator$initializingConfig.get();
+        try {
+            freshgenerator$initializingConfig.set(FreshWorldSettings.of(server));
+            original.call(server);
+        } finally {
+            if (previous == null) freshgenerator$initializingConfig.remove();
+            else freshgenerator$initializingConfig.set(previous);
+        }
     }
 
     @Inject(method = "initializeBiomes", at = @At("HEAD"), cancellable = true, require = 0)

@@ -159,7 +159,9 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
         }
         boolean old=state.getValue(connection(side));
         boolean deadwoodTip=old && !surfaceRoot() && radius(state)<=3 && !state.getValue(LINKS[Direction.UP.ordinal()]);
-        boolean grounded=side==Direction.DOWN && (surfaceRoot() || deadwoodTip)
+        // A stripped stump uses the branch palette, which has a stripped variant.
+        // Preserve an existing bearing even on a thick or two-high stump, never add one.
+        boolean grounded=side==Direction.DOWN && (surfaceRoot() || deadwoodTip || stripped && old)
                 && !(neighbor.getBlock() instanceof DynamicBranchBlock)
                 && !(neighbor.getBlock() instanceof DynamicRootySoilBlock)
                 && neighbor.isFaceSturdy(level,neighborPos,Direction.UP);

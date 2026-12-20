@@ -117,6 +117,13 @@ public record HydrologyDensity(DensityFunction base, DensityFunction continents,
         }
         @Override public boolean wetlandRelief() { return true; }
         void bindSea(SeaReach sea) { this.sea = sea; }
+        @Override public boolean coastalBank(int x, int z) {
+            SeaReach s = sea;
+            return s != null && s.open(x, z) && (landforms == null || !landforms.oceanIsland(x, z));
+        }
+        @Override public boolean openShelf(int x, int z) {
+            return coastalBank(x, z) && !sea.finePocket(x, z);
+        }
         @Override public boolean seaNear(int x, int z) {
             SeaReach s = this.sea;
             if (s == null) return true;

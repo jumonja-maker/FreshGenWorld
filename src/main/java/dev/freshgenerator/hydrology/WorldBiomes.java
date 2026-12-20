@@ -38,7 +38,8 @@ public final class WorldBiomes {
                 NoiseBiomeResolver r = spare.getAndSet(null);
                 if (r == null) r = HydroBiomes.wrapReady(source.createCachingResolver(state), field, rivers, maxQy,
                         dev.freshgenerator.landform.IslandBiomes.forFallback(state, settings, source), CoastBiomes.of(state, settings, source, field, true),
-                        dev.freshgenerator.underground.CaveBiomes.of(state, settings, source, field, true));
+                        dev.freshgenerator.underground.CaveBiomes.of(state, settings, source, field, true),
+                        dev.freshgenerator.landform.LandformDensity.boundWorld(state));
                 try { return r.getNoiseBiome(qx, qy, qz); }
                 finally { spare.set(r); }
             }

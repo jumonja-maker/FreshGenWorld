@@ -32,7 +32,7 @@ import java.util.Map;
 public final class IceSprings {
     private static final Direction[] SPRING_SIDES = {Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
     static final int K_SNOW_OR_CRYSTAL = 1, K_ICICLE_CLUSTER = 2, K_ICE_CREVASSE = 3, K_LARGE_ICICLE = 4,
-            K_LAVA_LAKE = 5, K_SPRING_WATER = 6, K_SPRING_LAVA = 7, K_GLOW_LICHEN = 8;
+            K_LAVA_LAKE = 5, K_SPRING_WATER = 6, K_SPRING_LAVA = 7, K_GLOW_LICHEN = 8, K_ORE_CLAY = 9;
 
     private static final Map<RegistryAccess, IdentityHashMap<PlacedFeature, Integer>> LOOKUPS = new java.util.WeakHashMap<>();
     private record LookupSlot(WeakReference<RegistryAccess> access, WeakReference<IdentityHashMap<PlacedFeature, Integer>> map) { }
@@ -61,6 +61,7 @@ public final class IceSprings {
                     put(reg, map, "spring_lava", K_SPRING_LAVA);
                     put(reg, map, "spring_lava_frozen", K_SPRING_LAVA);
                     put(reg, map, "glow_lichen", K_GLOW_LICHEN);
+                    put(reg, map, "ore_clay", K_ORE_CLAY);
                     LOOKUPS.put(access, map);
                 }
             }
@@ -78,7 +79,8 @@ public final class IceSprings {
                                   WorldGenLevel level, BlockPos at) {
         if (!(feature instanceof SpringFeature || feature instanceof LakeFeature || feature instanceof SimpleBlockFeature
                 || feature instanceof SpeleothemClusterFeature || feature instanceof LargeSpeleothemFeature
-                || feature instanceof CrevasseFeature || feature instanceof MultifaceGrowthFeature)) return false;
+                || feature instanceof CrevasseFeature || feature instanceof MultifaceGrowthFeature
+                || feature instanceof OreFeature)) return false;
         if (!(level instanceof WorldGenRegion region) || !FreshWorld.is(generator)) return false;
         int kind = kindOf(level.registryAccess(), placement);
         if (kind == 0) return false;
@@ -111,8 +113,17 @@ public final class IceSprings {
             case K_SPRING_LAVA -> feature instanceof SpringFeature spring
                     && springBlocked(spring, noise, region, at, true);
             case K_GLOW_LICHEN -> glowLichenBlocked(region, noise, at);
+            case K_ORE_CLAY -> oreClayInGardenHall(region, noise, at);
             default -> false;
         };
+    }
+
+    private static boolean oreClayInGardenHall(WorldGenRegion region, NoiseBasedChunkGenerator noise, BlockPos at) {
+        var state = region.getLevel().getChunkSource().randomState();
+        if (!FreshWorldSettings.of(state).isDecorEnabled("minecraft:lush_caves",
+                dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.CAVE_DECOR)) return false;
+        var halls = CaveHallDensity.model(state, noise.generatorSettings().value());
+        return halls != null && CaveGardenDecor.nearGardenHall(halls, at.getX(), at.getY(), at.getZ());
     }
 
     /** Deep ice cathedrals stay dark except for rare ice_crystal floes; glow_lichen also keeps >= 6 blocks from

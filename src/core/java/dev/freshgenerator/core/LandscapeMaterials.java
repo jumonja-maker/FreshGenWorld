@@ -27,6 +27,25 @@ public final class LandscapeMaterials {
         return Cover.SAND;
     }
 
+    /** A low beach can carry its sand across the waterline even when the seaward
+     * half of the slope sample drops away. Use the same four ground samples as
+     * continuousSlope. No extra sand under a high bluff or on an isolated reef. */
+    public static Cover foreshore(double height,double seaLevel,double slope,double patch,double rockPatch,
+                                  double low,double high) {
+        double depth=seaLevel-height;
+        if(depth<=-3 || depth>=5 || slope<=0 || slope>=1.15 || high>=seaLevel+5 || high<=seaLevel-2 || low>=seaLevel+1)
+            return coast(height,seaLevel,slope,patch);
+        double supply=EcotoneModel.smooth(-2,-.25,high-seaLevel)
+                *(1-EcotoneModel.smooth(2,5,high-seaLevel))
+                *(1-EcotoneModel.smooth(-1,1,low-seaLevel));
+        // The length and width of sandy patches vary together. Gravel takes
+        // over on the outer slope before the ordinary rock threshold is reached.
+        double reach=EcotoneModel.smooth(-3,-1,depth)*(1-EcotoneModel.smooth(1+rockPatch*.6,5,depth))
+                *(1-EcotoneModel.smooth(.65,1.15,slope));
+        double allowance=supply*reach*(.39+.22*rockPatch);
+        return coast(height,seaLevel,Math.max(0,slope-allowance),patch);
+    }
+
     public static Cover forest(double height,double seaLevel,double slope,double temperature,double moisture,double patch) {
         check(height,seaLevel,slope,patch);
         if(!Double.isFinite(temperature)||!Double.isFinite(moisture))throw new IllegalArgumentException("Non-finite climate");

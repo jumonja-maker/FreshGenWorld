@@ -4,7 +4,9 @@ import dev.freshgenerator.core.GlacialIce;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.Blocks;
@@ -64,7 +66,10 @@ public final class GlacialSurface {
             }else if(h>=115){
                 if(landforms!=null&&landforms.hot(x,z))continue;
                 var ice=environment.land(x,z);
-                if(ice.thickness()==0)continue;
+                if(ice.thickness()==0){
+                    if(h>=128) thawFringe(chunk,environment,x,z,at);
+                    continue;
+                }
                 // Own audit 21.11: the bed is the real top of the column, not the model height. On slopes
                 // the mountain surface detail lifts the real ground several blocks above the model, and ice
                 // written from the model height up replaced rock and soil inside the slope (snow and ice lenses
@@ -88,6 +93,22 @@ public final class GlacialSurface {
         }
         if(changed)Heightmap.primeHeightmaps(chunk,EnumSet.of(Heightmap.Types.WORLD_SURFACE_WG,Heightmap.Types.OCEAN_FLOOR_WG));
     }
+    // The native grove surface can leave a single solid snow block on dirt
+    // well into the rain belt. Use the same local snow line as precipitation.
+    // Never cut a glacier, deep snow, powder snow, exposed rock or a buried layer.
+    private static void thawFringe(ChunkAccess chunk,Environment environment,int x,int z,BlockPos.MutableBlockPos at){
+        int y=chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG,x&15,z&15);
+        if(y<128||!chunk.getBlockState(at.set(x,y,z)).is(Blocks.SNOW_BLOCK)
+                ||!chunk.getBlockState(at.set(x,y-1,z)).is(Blocks.DIRT))return;
+        var biome=chunk.getBiome(x,y,z);
+        if(!biome.is(BiomeTags.IS_TAIGA)&&!biome.is(Biomes.GROVE)&&!biome.is(Biomes.SNOWY_SLOPES))return;
+        var snow=environment.snow();
+        if(snow==null)return;
+        double t=snow.temperature(x,z);
+        if(Double.isFinite(t)&&!snow.isCold(t,x,y+1,z))
+            chunk.setBlockState(at.set(x,y,z),Blocks.GRASS_BLOCK.defaultBlockState());
+    }
+
     private static boolean oceanReplaceable(BlockState s){return s.isAir()||s.getFluidState().is(FluidTags.WATER)
         ||s.is(Blocks.ICE)||s.is(Blocks.PACKED_ICE)||s.is(Blocks.BLUE_ICE)||s.is(Blocks.SNOW_BLOCK)||s.is(Blocks.SNOW);}
     /** Highest basal-solid block of the column within [model-3, model+8], or MIN_VALUE (cave mouth, no ground). */

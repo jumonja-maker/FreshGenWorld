@@ -14,6 +14,42 @@ class LandscapeMaterialsTest {
   assertEquals(LandscapeMaterials.Cover.GRAVEL,LandscapeMaterials.coast(64,63,.4,0));
   assertEquals(LandscapeMaterials.Cover.STONE,LandscapeMaterials.coast(64,63,1.2,0));
  }
+ @Test void lowForeshoreContinuesSandAcrossWaterAndGradesIntoGravel(){
+  var sand=LandscapeMaterials.Cover.SAND;
+  var gravel=LandscapeMaterials.Cover.GRAVEL;
+  // The mean slope sees the submerged drop even on the last dry block.
+  assertEquals(gravel,LandscapeMaterials.coast(63.3,63,.55,0));
+  assertEquals(sand,LandscapeMaterials.foreshore(63.3,63,.55,0,0,60.6,65));
+  assertEquals(sand,LandscapeMaterials.foreshore(62,63,.5,0,0,60,64));
+  assertEquals(sand,LandscapeMaterials.foreshore(61,63,.5,0,0,59,63));
+  assertEquals(gravel,LandscapeMaterials.foreshore(59,63,.5,0,0,57,61));
+  assertEquals(sand,LandscapeMaterials.foreshore(61,63,.6,0,.7,58.6,63.4));
+  assertEquals(gravel,LandscapeMaterials.foreshore(61,63,.6,0,-.7,58.6,63.4));
+ }
+ @Test void bluffsReefsAndOffshoreGroundKeepExistingCover(){
+  for(double patch:new double[]{-1,-.3,0,.5,1}){
+   for(double[] site:new double[][]{{64,.8,61.6,68},{62,1.15,57.4,66.6},{59,.5,57,61},
+       {58,.75,55,61},{64,.45,64,67.6},{48,.4,46,50}}){
+    double h=site[0],s=site[1];
+    assertEquals(LandscapeMaterials.coast(h,63,s,patch),
+        LandscapeMaterials.foreshore(h,63,s,patch,.85,site[2],site[3]));
+   }
+  }
+ }
+ @Test void sandAndGravelFormContinuousPatchesAtTheOuterBeach(){
+  int transitions=0,sand=0,gravel=0;
+  LandscapeMaterials.Cover last=null;
+  for(int x=-512;x<512;x++){
+   var fields=EcotoneModel.sample(42,x,31,61,0);
+   var cover=LandscapeMaterials.foreshore(61,63,.65,fields.patch(),fields.rockPatch(),58.4,63.6);
+   if(cover==LandscapeMaterials.Cover.SAND)sand++;
+   if(cover==LandscapeMaterials.Cover.GRAVEL)gravel++;
+   if(last!=null&&cover!=last)transitions++;
+   last=cover;
+  }
+  assertTrue(sand>25&&gravel>25);
+  assertTrue(transitions>1&&transitions<100);
+ }
  @Test void inlandAndDeepOceanRemainNative(){
   for(double height:new double[]{-48,30,50,84,120,280})for(double patch:new double[]{-1,0,1})
    assertEquals(LandscapeMaterials.Cover.NATIVE,LandscapeMaterials.coast(height,63,2,patch));

@@ -35,7 +35,8 @@ import net.minecraft.world.level.levelgen.Heightmap;
  *     are (the path seems to break off there).</li>
  * <li>The path breaks off where its ground climbs two blocks or more from one point of the line to the next or from the
  *     axis to the edge (audit 01.12, seed 1691630830430811 X-4543..-4532 Z-2630..-2604: six steps of two blocks where
- *     the line crossed a glacier, whose ice the planner's terrain does not have).</li>
+ *     the line crossed a glacier, whose ice the planner's terrain does not have). At the village lip
+ *     a single extra block of earth can ease the climb where both approaches still fit.</li>
  * <li>Bridges in the wood of the place (spruce in the taiga, acacia in the savanna, ...) or in cobblestone, stone bricks
  *     or sandstone, aged (mossy, cracked) when worn or ruined.</li>
  * </ul>
@@ -73,12 +74,24 @@ final class RoadPainter {
         boolean[] placed = {false};
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         java.util.HashMap<Integer, Integer> tops = new java.util.HashMap<>();
+        int lineLength = line.length();
         line.cover(x0, z0, (x, z, chance, point, distance) -> {
-            if (RoadHash.unit(line.id, x, z) >= chance || road.inVillage(x, z)) return;
+            if (RoadHash.unit(line.id, x, z) >= chance) return;
+            if (road.inVillage(x, z)) {
+                // Close narrow unpainted grass seams inside tapered village street/terminator footprints
+                // without ever touching buildings or non-soil village blocks (path() requires natural soil).
+                boolean exitSeam = (point < 6 || point >= lineLength - 6) && distance <= RoadLine.AXIS
+                        && !road.a().building(x, z, 1) && !road.b().building(x, z, 1);
+                if (!exitSeam) return;
+            }
             if (!even(level, line, point, x, z, distance, tops, at)) return;
             int role = distance <= RoadLine.AXIS ? AXIS : distance <= line.half[point] ? INNER : EDGE;
             if (path(level, x, z, role, line.surface[point], line.id, at)) placed[0] = true;
         });
+        // The village can grade its street after the route was planned.
+        // Recheck the two short approaches against actual walking surfaces.
+        if (joinExit(level, road, cx, cz, false, at)) placed[0] = true;
+        if (joinExit(level, road, cx, cz, true, at)) placed[0] = true;
         java.util.ArrayList<int[]> bridgeRails = null;
         for (int k = 0; k < line.bridges.size(); k++) {
             Bridge br = line.bridges.get(k);
@@ -106,6 +119,94 @@ final class RoadPainter {
         // Module F1: humble 2-block trail cairn ONLY at rare high rocky mountain passes (Y > 125, >= 480 blocks apart).
         if (mountainPassCairn(level, road, line, x0, z0, at)) placed[0] = true;
         return placed[0];
+    }
+
+    /** Fit only the painted lip outside the street. Preserve the route, village,
+     * intentional gaps, rock faces and bridge approaches. Both columns belong
+     * to this chunk, so a partially built neighbour cannot receive half a ramp. */
+    private static boolean joinExit(WorldGenLevel level, RoadNetwork.Road road, int cx, int cz,
+                                    boolean reverse, BlockPos.MutableBlockPos at) {
+        RoadLine line = road.line();
+        int n = line.length(), step = reverse ? -1 : 1, start = reverse ? n - 1 : 0;
+        if (n < 4) return false;
+        int sx = (int) Math.floor(line.x[start]), sz = (int) Math.floor(line.z[start]);
+        if (Math.abs((sx >> 4) - cx) > 1 || Math.abs((sz >> 4) - cz) > 1 || !road.inVillage(sx, sz)) return false;
+        int previous = -1, first = -1, second = -1;
+        for (int k = 0; k < Math.min(n, 9); k++) {
+            int i = start + step * k;
+            if (line.density[i] < 0.75f || (line.surface[i] & RoadLine.WET) != 0) break;
+            int x = (int) Math.floor(line.x[i]), z = (int) Math.floor(line.z[i]);
+            for (Bridge bridge : line.bridges) {
+                if (x >= bridge.minX() - 8 && x <= bridge.maxX() + 8
+                        && z >= bridge.minZ() - 8 && z <= bridge.maxZ() + 8) return false;
+            }
+            if (second >= 0 && x == (int) Math.floor(line.x[second]) && z == (int) Math.floor(line.z[second])) continue;
+            if (previous >= 0) {
+                int ax = (int) Math.floor(line.x[first]), az = (int) Math.floor(line.z[first]);
+                int bx = (int) Math.floor(line.x[second]), bz = (int) Math.floor(line.z[second]);
+                if (ax >> 4 == cx && az >> 4 == cz && bx >> 4 == cx && bz >> 4 == cz
+                        && Math.abs(ax - bx) + Math.abs(az - bz) == 1
+                        && !road.inVillage(ax, az) && !road.inVillage(bx, bz)
+                        && joinStep(level,
+                            ground(level, (int) Math.floor(line.x[previous]), (int) Math.floor(line.z[previous]), at),
+                            ground(level, ax, az, at), ground(level, bx, bz, at), ground(level, x, z, at), at)) return true;
+            }
+            previous = first;
+            first = second;
+            second = i;
+        }
+        return false;
+    }
+
+    private static BlockPos ground(WorldGenLevel level, int x, int z, BlockPos.MutableBlockPos at) {
+        return new BlockPos(x, groundTop(level, x, z, at), z);
+    }
+
+    private static boolean earth(BlockState state) {
+        return state.is(Blocks.DIRT) || state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.COARSE_DIRT)
+                || state.is(Blocks.PODZOL) || state.is(Blocks.DIRT_PATH);
+    }
+
+    private static boolean clearStep(WorldGenLevel level, BlockPos p) {
+        BlockState s = level.getBlockState(p);
+        return s.isAir() || s.is(Blocks.SHORT_GRASS) || s.is(BlockTags.SMALL_FLOWERS);
+    }
+
+    /** Heights in sixteenths include the recessed surface of dirt paths. */
+    private static int walkHeight(WorldGenLevel level, BlockPos p) {
+        BlockState s = level.getBlockState(p);
+        if ((!earth(s) && !s.is(Blocks.GRAVEL)) || !clearStep(level, p.above()) || !clearStep(level, p.above(2))) return NONE;
+        return p.getY() * 16 + (s.is(Blocks.DIRT_PATH) ? 15 : 16);
+    }
+
+    private static boolean approach(WorldGenLevel level, BlockPos outer, BlockPos inner, BlockPos.MutableBlockPos at) {
+        int a = walkHeight(level, outer), b = inner.getY() * 16 + 15;
+        if (a == NONE) return false;
+        int dx = Math.abs(outer.getX() - inner.getX()), dz = Math.abs(outer.getZ() - inner.getZ());
+        if (dx + dz == 1) return Math.abs(a - b) <= 16;
+        if (dx != 1 || dz != 1) return false;
+        // A diagonal road still needs a walkable inside corner.
+        int u = walkHeight(level, ground(level, outer.getX(), inner.getZ(), at));
+        int v = walkHeight(level, ground(level, inner.getX(), outer.getZ(), at));
+        return u != NONE && Math.abs(a - u) <= 16 && Math.abs(b - u) <= 16
+                || v != NONE && Math.abs(a - v) <= 16 && Math.abs(b - v) <= 16;
+    }
+
+    static boolean joinStep(WorldGenLevel level, BlockPos before, BlockPos a, BlockPos b, BlockPos after,
+                            BlockPos.MutableBlockPos at) {
+        if (Math.abs(a.getY() - b.getY()) != 2) return false;
+        boolean uphill = a.getY() < b.getY();
+        BlockPos low = uphill ? a : b, high = uphill ? b : a;
+        if (!earth(level.getBlockState(low)) || !earth(level.getBlockState(high))
+                || !clearStep(level, low.above()) || !clearStep(level, low.above(2)) || !clearStep(level, low.above(3))
+                || !clearStep(level, high.above()) || !clearStep(level, high.above(2))) return false;
+        if (!approach(level, uphill ? before : after, low.above(), at)
+                || !approach(level, uphill ? after : before, high, at)) return false;
+        level.setBlock(low, Blocks.DIRT.defaultBlockState(), 2);
+        level.setBlock(low.above(), Blocks.DIRT_PATH.defaultBlockState(), 2);
+        if (!level.getBlockState(high.above()).isAir()) level.setBlock(high.above(), Blocks.AIR.defaultBlockState(), 2);
+        level.setBlock(high, Blocks.DIRT_PATH.defaultBlockState(), 2);
+        return true;
     }
 
     /** Spacing along a road between candidate mountain-pass cairns (blocks) and minimum altitude. */
@@ -301,9 +402,17 @@ final class RoadPainter {
     /** Whether a bridge block may go where this block is: air, water, plants, leaves and other replaceable blocks (a
      * neighbour's decoration put leaves and flowers there when it came first: code audit 01.12 V-4); never lava. */
     private static boolean open(BlockState s) {
-        if (s.getFluidState().is(FluidTags.LAVA)) return false;
-        return s.isAir() || s.getFluidState().is(FluidTags.WATER) || s.canBeReplaced() || s.is(BlockTags.LEAVES)
+        if (s.is(Blocks.LAVA) || s.getFluidState().is(FluidTags.LAVA)) return false;
+        return s.isAir() || s.is(Blocks.WATER)
+                || (!s.hasProperty(BlockStateProperties.WATERLOGGED) && s.getFluidState().is(FluidTags.WATER))
+                || s.canBeReplaced() || s.is(BlockTags.LEAVES)
                 || s.is(BlockTags.REPLACEABLE_BY_TREES) || s.is(BlockTags.FLOWERS) || s.is(BlockTags.SAPLINGS) || s.is(Blocks.SNOW);
+    }
+    static boolean pierVoid(BlockState state) {
+        return state.is(Blocks.ICE) || state.is(Blocks.FROSTED_ICE)
+                || state.is(Blocks.PACKED_ICE) || state.is(Blocks.BLUE_ICE)
+                || state.is(BlockTags.LEAVES) || state.is(BlockTags.REPLACEABLE_BY_TREES)
+                || !state.hasProperty(BlockStateProperties.WATERLOGGED) && open(state);
     }
     private static Direction along(Bridge br, int dir) {
         return br.alongX ? (dir > 0 ? Direction.EAST : Direction.WEST) : (dir > 0 ? Direction.SOUTH : Direction.NORTH);
@@ -321,10 +430,15 @@ final class RoadPainter {
                         : stone ? (aged ? m.agedStone() : m.stone()).defaultBlockState()
                         : m.log().defaultBlockState().setValue(RotatedPillarBlock.AXIS, Direction.Axis.Y);
                 boolean any = false;
-                for (int yy = y, n = 0; yy > level.getMinY() && n < 48; yy--, n++) {
+                // Only commit a continuous pier. A frozen surface is not the bed:
+                // follow the column through the ice and water to a load-bearing face.
+                int bed = y;
+                while (bed > level.getMinY() && pierVoid(level.getBlockState(at.set(x,bed,z)))) bed--;
+                var foundation = level.getBlockState(at.set(x,bed,z));
+                if (pierVoid(foundation) || !foundation.isFaceSturdy(level, at, Direction.UP)) return false;
+                for (int yy = y; yy > bed; yy--) {
                     at.set(x, yy, z);
                     BlockState here = level.getBlockState(at);
-                    if (!open(here)) break;
                     BlockState put = s;
                     if (put.hasProperty(BlockStateProperties.WATERLOGGED)) put = put.setValue(BlockStateProperties.WATERLOGGED, here.getFluidState().is(FluidTags.WATER));
                     level.setBlock(at, put, 2);

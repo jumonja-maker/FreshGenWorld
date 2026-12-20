@@ -7,6 +7,15 @@ import dev.freshgenerator.core.ForestGrowth;
 import dev.freshgenerator.core.ForestHabitat;
 import dev.freshgenerator.core.ForestEcotone;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.levelgen.placement.PlacementContext;
+import dev.freshgenerator.core.GradientNoise;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.levelgen.GenerationStep;
+import net.minecraft.world.level.levelgen.WorldgenRandom;
+import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
+import net.minecraft.world.level.levelgen.feature.RandomSelectorFeature;
+import net.minecraft.world.level.levelgen.feature.TreeFeature;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
@@ -71,7 +80,9 @@ public final class ForestEnvironment {
     private final Long2ObjectOpenHashMap<ForestEcology.Site> sites=new Long2ObjectOpenHashMap<>();
     private final Long2ObjectOpenHashMap<String[]> neighbours=new Long2ObjectOpenHashMap<>();
     private final Long2ObjectOpenHashMap<double[]> proximity=new Long2ObjectOpenHashMap<>();
-    private final Long2ObjectOpenHashMap<dev.freshgenerator.core.ForestStandModel.State> standStates=new Long2ObjectOpenHashMap<>();
+    // A quart is shared by candidates with different height, slope, convexity and even
+    // different biome. Cache by the actual terrain column and biome used to build the sample.
+    private final Map<MixKey,dev.freshgenerator.core.ForestStandModel.State> standStates=new HashMap<>();
     private final WorldGenRegion region;
     private final NoiseBasedChunkGenerator generator;
     private final RandomState randomState;
@@ -136,14 +147,170 @@ public final class ForestEnvironment {
         }
         if(!transition)return original;
         int budget=(int)Math.ceil(maximum);proposalBudgets.put(feature,budget);
-        ForestTelemetry.edgeBudget(budget);
+        if(!projecting)ForestTelemetry.edgeBudget(budget);
         return count.proposals(original,budget);
+    }
+    private boolean projecting;
+
+    /** Only the first two modifiers of an understood native layout are replayed.
+     * Keep all other layouts and non-forest palettes on their original path. */
+    public boolean projectsTree(PlacedFeature placed, BlockPos at) {
+        if (!features.contains(placed)) return false;
+        ensureMetadata();
+        int x = at.getX(), z = at.getZ();
+        return nativeCounts.containsKey(placed) && featureOwners.containsKey(placed)
+                && biomeFeatures.containsKey(biomeId(x, height(x,z), z));
+    }
+
+    public static RandomSource anchorRandom(long seed, BlockPos origin, String hint, BlockPos at, int attempt) {
+        long key = GradientNoise.mix(seed ^ origin.asLong() ^ ((long)hint.hashCode() << 32));
+        return RandomSource.create(GradientNoise.mix(key ^ at.asLong() ^ (attempt * 0x9E3779B97F4A7C15L)));
+    }
+
+    public boolean placeTree(PlacedFeature placed, BlockPos at, java.util.function.BooleanSupplier grow) {
+        if (!projectsTree(placed, at)) return grow.getAsBoolean();
+        int x = at.getX(), z = at.getZ();
+        for (var root : competition(x >> 4,z >> 4)) {
+            if (root.x() == x && root.z() == z) {
+                return new CrownCompetition(region,root,this::competition,this::guide).place(grow);
+            }
+        }
+        // A mixed biome column or an opaque nested selector can produce a real tree
+        // absent from the estimate. Still protect planned neighbours and use the same
+        // surface and light rules. Never publish this local fallback in the world memo.
+        var root = CrownCompetition.Anchor.of(x,z,seed,at.getY(),13,null,null);
+        return new CrownCompetition(region,root,this::competition,this::guide).place(grow);
+    }
+
+    private List<CrownCompetition.Anchor> competition(int cx,int cz) {
+        long key = packed(cx,cz);
+        var prior = memo.competition.get(key);
+        if (prior != null) return prior;
+        var result = project(cx << 4,cz << 4);
+        if (memo.competition.size() >= 8192) memo.competition.clear();
+        memo.competition.putIfAbsent(key,result);
+        return result;
+    }
+
+    /** Reproduce feature placement seeds from ChunkGenerator.applyBiomeDecoration.
+     * Only the count/rarity and in-square modifiers use this RNG. Each actual tree
+     * has an independent per-position stream. Projection may only read immutable
+     * environmental fields, even where an outer neighbour happens to be loaded. */
+    private List<CrownCompetition.Anchor> project(int x,int z) {
+        var order = memo.canopyOrder(generator);
+        Set<PlacedFeature> possible = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (int dx=1; dx<16; dx+=4) for (int dz=1; dz<16; dz+=4) {
+            var f = biomeFeatures.get(biomeId(x+dx,height(x+dx,z+dz),z+dz));
+            if (f != null && order.containsKey(f)) possible.add(f);
+        }
+        if (possible.isEmpty()) return List.of();
+        var proposals = new ArrayList<CrownCompetition.Anchor>();
+        var random = new WorldgenRandom(new XoroshiroRandomSource(0L));
+        long decoration = random.setDecorationSeed(region.getSeed(),x,z);
+        var origin = new BlockPos(x,region.getMinY(),z);
+        for (var f : possible) {
+            Integer saved = proposalBudgets.get(f);
+            projecting = true;
+            try {
+                var rules = modifiers(f,f.placement(),origin);
+                random.setFeatureSeed(decoration,order.get(f),GenerationStep.Decoration.VEGETAL_DECORATION.ordinal());
+                var context = new PlacementContext(region,generator,Optional.of(f));
+                rules.get(0).modify(context,random,origin,base ->
+                    rules.get(1).modify(context,random,base,pos -> projectAt(f,origin,pos,proposals)));
+            } finally {
+                projecting = false;
+                if (saved == null) proposalBudgets.remove(f);
+                else proposalBudgets.put(f,saved);
+            }
+        }
+        return List.copyOf(proposals);
+    }
+
+    private void projectAt(PlacedFeature f, BlockPos origin, BlockPos pos, List<CrownCompetition.Anchor> proposals) {
+        int x = pos.getX(), z = pos.getZ();
+        float h = height(x,z);
+        String id = biomeId(x,h,z);
+        if (biomeFeatures.get(id) != f) return;
+        var cell = new BlockPos(x,(int)Math.ceil(h),z);
+        if (!retain(f,cell)) return;
+        var nativeTree = ecotoneFeature(f,cell);
+        if (nativeTree == null) nativeTree = replacement(f,cell);
+        var tree = (nativeTree == null ? f : nativeTree).feature().value();
+        if (tree instanceof RandomSelectorFeature selector) {
+            String name = f.feature().unwrapKey().map(k -> k.identifier().toString()).orElse("");
+            var rng = anchorRandom(region.getSeed(),origin,name,cell,0);
+            tree = selector.defaultFeature().value().feature().value();
+            for (var choice : selector.features()) {
+                if (rng.nextFloat() < choice.chance()) {
+                    tree = choice.feature().value().feature().value();
+                    break;
+                }
+            }
+        }
+        // Preserve the stem reservation even when the native selector cannot be
+        // reduced to one TreeFeature ahead of its actual survival checks.
+        var t = tree instanceof TreeFeature known ? known : null;
+        // Competition is between viable native proposals, not a population cap.
+        // Tight cohorts of understory trees can occupy smaller gaps than emergents.
+        int spacing = 13;
+        if (ForestHabitat.forBiome(id) == ForestHabitat.TROPICAL_CANOPY) {
+            var layer = standAt(x,z,h,id,cachedSite(x,z,h)).stratum();
+            spacing = layer == dev.freshgenerator.core.ForestStandModel.CanopyStratum.EMERGENT ? 18 : 17;
+        }
+        proposals.add(CrownCompetition.Anchor.of(x,z,seed,cell.getY(),spacing,id,t));
+    }
+
+    private CrownCompetition.Guide guide(CrownCompetition.Anchor a) {
+        if (a.feature() == null) return CrownCompetition.Guide.forecast(null,a.x(),a.y(),a.z());
+        long key = packed(a.x(),a.z());
+        var previous = memo.guides.get(key);
+        if (previous != null) return previous;
+        var graph = dev.freshgenerator.tree.DynamicTreeWorldgen.proposal(
+                region,new BlockPos(a.x(),a.y(),a.z()),a.biome(),a.feature());
+        var guide = CrownCompetition.Guide.forecast(graph,a.x(),a.y(),a.z());
+        if (memo.guides.size() >= 32768) memo.guides.clear();
+        memo.guides.putIfAbsent(key,guide);
+        return guide;
+    }
+
+
+    /** Project through a generated canopy. Read one column in the already checked terrain radius. */
+ public static int seedbedY(PlacementContext context,BlockPos at,Heightmap.Types type){
+  int x=at.getX(),z=at.getZ(),min=context.getMinY();
+  int y=context.getHeight(type,x,z);
+  if(y<=min)return y;
+  var cursor=new BlockPos.MutableBlockPos(x,y-1,z);
+  var opaque=type.isOpaque();
+  while(y>min){
+   var s=context.level().getBlockState(cursor);
+   // Preserve the actual water surface, snow, buildings, logs, persistent
+   // decorative leaves, and all other blocks covered by this native predicate.
+   // Do not collapse a second attempt onto an existing stem. A natural soil
+   // root is a hard stop, also for the other three stems of a planted giant.
+   if(s.getBlock() instanceof dev.freshgenerator.tree.DynamicBranchBlock && y>min+1
+      && context.level().getBlockState(cursor.below()).getBlock() instanceof dev.freshgenerator.tree.DynamicRootySoilBlock)break;
+   if(!s.getFluidState().isEmpty() && opaque.test(s.getFluidState().createLegacyBlock()))break;
+   // A dry wildflower mat has zero water depth. This only changes the query.
+   // Native survival and the growth solver still decide which plants are replaceable.
+   boolean dryMat=CrownCompetition.cover(s);
+   if(!dryMat && opaque.test(s) && !(s.getBlock() instanceof dev.freshgenerator.tree.DynamicBranchBlock)
+       && !(s.hasProperty(net.minecraft.world.level.block.LeavesBlock.PERSISTENT)
+        && s.is(BlockTags.LEAVES) && !s.getValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT)))break;
+   y--;
+   cursor.setY(y-1);
+  }
+  return y;
+ }
+    /** Restrict independent per-anchor random streams to the registered forest features.
+     * Vanilla commands, third-party features and underground palettes keep their own RNG. */
+    public boolean owns(PlacedFeature feature) {
+        return features.contains(feature) || understory.containsKey(feature);
     }
     public boolean retain(PlacedFeature feature,BlockPos at) {
         if(!features.contains(feature)&&!understory.containsKey(feature))return true;
         // Own audit 21.11: snowy-biome trees ("on snow" placements put soil on snow) grew on glacier ice.
         // Glaciers exist only where the model height is at least 115, so lower candidates skip the block reads.
-        if(at.getY()>GLACIER_MIN_Y&&features.contains(feature)&&onGlacier(at))return false;
+        if(!projecting && at.getY()>GLACIER_MIN_Y&&features.contains(feature)&&onGlacier(at))return false;
         String id=memo.biomeId(biomes.getBiome(at.getX(),at.getY(),at.getZ()));
         var family=family(id);int x=at.getX(),z=at.getZ();float h=height(x,z);
         boolean budget=proposalBudgets.containsKey(feature);
@@ -164,23 +331,10 @@ public final class ForestEnvironment {
                 p=Math.min(1.0,p*dev.freshgenerator.core.ForestStandModel.understoryEnrichment(stand.maturity()));
             }
             if(hab==ForestHabitat.WOODLAND||hab==ForestHabitat.CLOSED_FOREST||hab==ForestHabitat.TROPICAL_CANOPY){
-                double coniferShade=0.0, broadleafShade=0.0;
-                int topY=Math.min(region.getMaxY()-1,at.getY()+32);
-                var scan=new BlockPos.MutableBlockPos(x,at.getY()+2,z);
-                for(int sy=at.getY()+2;sy<=topY;sy++){
-                    scan.setY(sy);
-                    var bs=region.getBlockState(scan);
-                    if(bs.is(net.minecraft.tags.BlockTags.LEAVES)){
-                        if(bs.is(net.minecraft.world.level.block.Blocks.SPRUCE_LEAVES)
-                                ||bs.is(net.minecraft.world.level.block.Blocks.PALE_OAK_LEAVES)){
-                            coniferShade=1.0;
-                        }else{
-                            broadleafShade=1.0;
-                        }
-                        break;
-                    }
-                }
                 double gap=dev.freshgenerator.core.ForestStandModel.canopyGap(seed,x,z,stand.interiority());
+                double cover=Math.clamp((0.68-gap)/0.38,0.0,1.0);
+                double coniferShade=family==ForestEcology.Family.CONIFER?cover:0.0;
+                double broadleafShade=family==ForestEcology.Family.CONIFER?0.0:cover;
                 p=Math.clamp(p*dev.freshgenerator.core.ForestStandModel.canopyUnderstoryFactor(
                         coniferShade,broadleafShade,gap,stand.maturity(),fern),0.0,1.0);
             }
@@ -212,15 +366,14 @@ public final class ForestEnvironment {
         }
         boolean retain=ForestEcology.retain(seed,x,z,fields);
         if(budget&&!biomePools.containsKey(id))retain=retain&&compensate(feature,x,z);
-        ForestTelemetry.record(family,retain,fields.opening());return retain;
+        if(!projecting)ForestTelemetry.record(family,retain,fields.opening());return retain;
     }
     private dev.freshgenerator.core.ForestStandModel.State standAt(int x,int z,float h,String id,ForestEcology.Site site) {
-        int qx=x>>2, qz=z>>2;
-        long key=((long)qx<<32)^(qz&0xffffffffL);
+        var key=new MixKey(packed(x,z),id);
         var cached=standStates.get(key);
         if(cached!=null)return cached;
         var st=dev.freshgenerator.tree.TreeSiteSampler.sampleStand(
-                region.getLevel(),(qx<<2)+2,(int)Math.round(h),(qz<<2)+2,id,site.slope(),site.convexity());
+                region.getLevel(),x,Math.round(h),z,id,site.slope(),site.convexity(),true);
         if(standStates.size()>=512)standStates.clear();
         standStates.put(key,st);
         return st;
@@ -255,7 +408,7 @@ public final class ForestEnvironment {
             donor=variants.get(variant==null?"jungle_tree":variant);
         }else donor=biomeFeatures.get(chosen);
         var palette=donor==null?null:NativeForestPalette.atSourcePosition(donor);
-        if(palette!=null)ForestTelemetry.edgeBorrowed();
+        if(!projecting && palette!=null)ForestTelemetry.edgeBorrowed();
         return palette;
     }
     /** Same environmental profile for both selected variants and the retained native

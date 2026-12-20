@@ -497,7 +497,11 @@ public final class Landforms {
         /** Lowest point of the rim crest on the ground with the volcanoes and craters (NaN until measured; a pure value,
          * a race only measures it twice). */
         volatile double rimLow = Double.NaN;
+        private final double rimReference, apronX, apronZ;
         Crater(int x, int z, double radius, double depth, double rim, Age age, boolean complex) {
+            this(x, z, radius, depth, rim, age, complex, null);
+        }
+        private Crater(int x, int z, double radius, double depth, double rim, Age age, boolean complex, Ground ground) {
             this.x = x; this.z = z; this.radius = radius; this.depth = depth; this.rim = rim; this.age = age; this.complex = complex;
             long s = GradientNoise.mix(((long) x << 32) ^ (z & 0xffffffffL) ^ Double.doubleToLongBits(radius));
             for (int k = 0; k < phase.length; k++) phase[k] = GradientNoise.unit(s, 200 + k, 9) * 2 * Math.PI;
@@ -506,6 +510,28 @@ public final class Landforms {
             impact = phase[0];
             notches = age == Age.FRESH ? 0 : age == Age.OLD ? 1 + (int) (GradientNoise.unit(s, 211, 9) * 3) : 3 + (int) (GradientNoise.unit(s, 211, 9) * 4);
             notchW = 0.12 + 0.16 * GradientNoise.unit(s, 212, 9);
+            // Measure the outline before impact. One surviving shoulder or
+            // an incised outlet cannot dictate the entire sediment floor.
+            double sx = 0, sz = 0;
+            if (ground == null || complex) rimReference = Double.POSITIVE_INFINITY;
+            else {
+                double[] ring = new double[32];
+                for (int i = 0; i < ring.length; i++) {
+                    double angle = 2 * Math.PI * i / ring.length, r = radius * outline(angle);
+                    ring[i] = ground.at(x + (int)Math.round(r * Math.cos(angle)),
+                            z + (int)Math.round(r * Math.sin(angle)));
+                    sx += ring[i] * Math.cos(angle);
+                    sz += ring[i] * Math.sin(angle);
+                }
+                java.util.Arrays.sort(ring);
+                rimReference = ring[ring.length / 4];
+            }
+            // The higher side feeds longer fans of sediment. Retain the broad
+            // direction of the rim, but bound its effect even on a mountainside.
+            double amplitude = Math.hypot(sx, sz);
+            double scale = Math.min(1.0 / 16, 5 / Math.max(1, amplitude));
+            apronX = sx * scale;
+            apronZ = sz * scale;
         }
         private final double[] phase = new double[10];
         private final double square, impact, notchW;
@@ -725,12 +751,28 @@ public final class Landforms {
         boolean nearest(double qx, double qz, double[] out) {
             if (!inBox(qx, qz)) return false;
             double best = Double.MAX_VALUE, arc = 0, side = 1;
+            double second = Double.MAX_VALUE, alternative = 0, otherSide = 0;
             for (int i = 0; i + 1 < px.length; i++) {
                 double vx = px[i + 1] - px[i], vz = pz[i + 1] - pz[i], l2 = vx * vx + vz * vz;
                 double t = l2 < 1e-9 ? 0 : ((qx - px[i]) * vx + (qz - pz[i]) * vz) / l2;
                 t = t < 0 ? 0 : t > 1 ? 1 : t;
                 double cx = px[i] + t * vx, cz = pz[i] + t * vz, d = Math.hypot(qx - cx, qz - cz);
-                if (d < best) { best = d; arc = ps[i] + t * Math.sqrt(l2); side = vx * (qz - pz[i]) - vz * (qx - px[i]) >= 0 ? 1 : -1; }
+                if (d >= second) continue;
+                double along = ps[i] + t * Math.sqrt(l2);
+                double sign = vx * (qz - pz[i]) - vz * (qx - px[i]) >= 0 ? 1 : -1;
+                if (d < best) {
+                    second = best; alternative = arc; otherSide = side;
+                    best = d; arc = along; side = sign;
+                } else {
+                    second = d; alternative = along; otherSide = sign;
+                }
+            }
+            // Interpolate station at a segment bisector without merging
+            // opposite walls or shortcuts between separate meanders.
+            if (second - best < 4 && otherSide == side) {
+                double w = .5 * (1 - smooth(0, 4, second - best))
+                        * (1 - smooth(24, 64, Math.abs(alternative - arc)));
+                arc += w * (alternative - arc);
             }
             out[0] = best; out[1] = arc; out[2] = side;
             return true;
@@ -1332,7 +1374,7 @@ public final class Landforms {
         rim = Math.min(rim, 16);
         if (age == Age.OLD) { depth *= 0.55; rim *= 0.55; }
         else if (age == Age.ANCIENT) { depth *= 0.22; rim *= 0.35; }
-        return new Crater(x, z, r, depth, rim, age, complex);
+        return new Crater(x, z, r, depth, rim, age, complex, ground);
     }
 
     /** The rift candidate of cell (i, j) tested on the base ground alone (tests and tools). */
@@ -2147,6 +2189,7 @@ public final class Landforms {
     double crater(Crater c, int x, int z, double h, double base) {
         double dx = x - c.x, dz = z - c.z, r = Math.hypot(dx, dz), R0 = c.radius;
         if (r >= 3 * R0) return h;
+        base = Math.min(base, c.rimReference);
         // A round bowl with a smooth ring of ejecta read as a stamp (user request 29.11): the outline is a rounded,
         // uneven polygon, the rim rises and falls round the turn (highest downrange), old rims are cut by gullies, and the
         // ejecta reach farther in lobes downrange.
@@ -2159,7 +2202,19 @@ public final class Landforms {
             carve = base - Math.min(c.depth, full * (1 - u * u));
             if (c.age != Age.FRESH) {
                 // Infill: the floor of old craters is flattened by sediment.
-                double fill = base - c.depth * (c.age == Age.OLD ? 0.55 : 0.25);
+                // Sediment grades toward the rim. A constant fill elevation
+                // would replace an inverted centre with a perfectly level disc.
+                double residual = c.age == Age.OLD ? .55 : .32;
+                double relief = .08 * rubble.fractal(x + 33, z - 49, 37, 2);
+                double fill = base - c.depth * residual * (1 - .78 * u * u + relief);
+                if (c.age == Age.ANCIENT && !c.complex && R0 > 64) {
+                    // Low swells in the infill, not an elevated central peak.
+                    // Keep the outlets, rim and outer slopes on their original profile.
+                    double fan = (c.apronX * dx + c.apronZ * dz) / R0;
+                    double beds = rubble.fractal(x + 33, z - 49, 51, 2);
+                    double envelope = smooth(64, 128, R0) * (1 - smooth(.46, .88, u));
+                    fill += envelope * Math.clamp(.58 * fan + 2.65 * beds, -1.6, 1.6);
+                }
                 carve = Math.max(carve, Math.min(fill, base - 1));
             }
             rimTerm = rimH * Math.pow(u, 6);
@@ -2215,23 +2270,26 @@ public final class Landforms {
         double inner = fl;
         double tn = 0.5 + 0.5 * rf.wobble.value(s / 31.0 + rf.salt, side * 4.1 + 13.7);
         double apron = wall * rf.talus * (0.25 + 0.75 * tn * tn), reach = Math.min(0.55 * w, apron / 0.72 + 1);
-        if (reach > 0.5 && d > w - reach) inner = Math.max(inner, fl + apron * Math.pow((d - (w - reach)) / reach, 1.4));
+        if (reach > 0.5 && d > w - reach) inner = Math.max(inner, fl + apron * Math.pow(Math.min(1, (d - (w - reach)) / reach), 1.4));
         double slide = rf.wobble.value(s / 85.0 + 3.3 * rf.salt, side * 2.3 - 5.1);
         if (slide > 0.32) {
             double m = smooth(0.32, 0.55, slide), mass = wall * (0.22 + 0.22 * m) * m, out = Math.min(0.85 * w, mass / 0.45 + 2);
             if (out > 0.5 && d > w - out)
-                inner = Math.max(inner, fl + mass * Math.pow((d - (w - out)) / out, 1.15) + 1.6 * m * rubble.fractal(x + 77, z - 31, 7, 2));
+                inner = Math.max(inner, fl + mass * Math.pow(Math.min(1, (d - (w - out)) / out), 1.15) + 1.6 * m * rubble.fractal(x + 77, z - 31, 7, 2));
         }
         // Benches on the walls: a ledge at 35-70% of the wall height (a harder bed, a fault step) along parts of the wall,
         // a second one higher up in places.
         double ln = rf.wobble.value(s / 47.0 - 2.1 * rf.salt, side * 5.7 + 31.0);
-        if (rf.ledges > 0 && w >= 6 && ln > 0.1 && wall > 12) {
-            double bench = 1.5 + 2.5 * smooth(0.1, 0.45, ln) * rf.ledges;
-            double level = fl + wall * (0.35 + 0.35 * (0.5 + 0.5 * rf.wobble.value(s / 120.0, side * 9.1 - 3.3)));
-            if (d > w - bench) inner = Math.max(inner, Math.min(level, fl + wall - 2));
-            if (ln > 0.35 && d > w - 0.5 * bench) inner = Math.max(inner, Math.min(fl + wall * 0.8, fl + wall - 2));
+        double shoulder = Math.min(.38 * w, wall * (.035 + .028 * tn));
+        if (rf.ledges > 0 && w > 4 && ln > .1 && wall > 9) {
+            double strength = smooth(.1, .45, ln) * smooth(4, 8, w) * smooth(9, 18, wall);
+            double bench = 1.5 + 2.5 * strength * rf.ledges;
+            double level = wall * (.35 + .35 * (.5 + .5 * rf.wobble.value(s / 120., side * 9.1 - 3.3)));
+            double slope = smooth(w - bench - shoulder, w - .5 * bench, d);
+            double upper = smooth(.28, .5, ln) * smooth(w - .65 * bench, w + .4, d);
+            inner = Math.max(inner, fl + strength * (level * slope + (.8 * wall - level) * upper));
         }
-        double target = d <= w ? inner : inner + (h - inner) * smooth(0, 1, (d - w) / WALL_BAND);
+        double target = inner + (h - inner) * smooth(w - shoulder, w + WALL_BAND, d);
         return Math.min(h, target);
     }
     /** The graben over the ground h: lowered by the drop of its fault belts at (delta, s), but never below the level of

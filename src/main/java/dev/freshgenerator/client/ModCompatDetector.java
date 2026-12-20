@@ -88,6 +88,28 @@ public final class ModCompatDetector {
         return List.copyOf(out);
     }
 
+    /** This screen edits a draft. An installed mod and an enabled switch do not prove an integration ran. */
+    static String status(DetectedMod mod, FreshWorldConfig cfg, List<DetectedMod> installed) {
+        return switch (mod.group()) {
+            case BIOME_MOD -> switch (mod.modId()) {
+                case "terrablender", "biomesoplenty", "regions_unexplored", "natures_spirit" -> {
+                    if (installed.stream().noneMatch(entry -> entry.modId().equals("terrablender"))) yield "tb_missing";
+                    if (cfg.yieldTerrainToExternalMod()) yield "tb_external";
+                    yield cfg.terraBlenderCompatEnabled() ? "tb_pending" : "tb_off";
+                }
+                default -> "detected";
+            };
+            case TERRAIN_GENERATOR -> mod.modId().equals("bigglobe") ? "separate"
+                    : cfg.yieldTerrainToExternalMod() ? "external" : "local";
+            case TREE_MOD -> cfg.dynamicTreesEnabled()
+                    && (!cfg.yieldTerrainToExternalMod() || cfg.allowLivingSystemsOnForeignTerrain())
+                    ? "tree_overlap" : "tree_off";
+            case SEASON_SNOW_MOD -> cfg.snowLineEnabled() ? "snow_overlap" : "snow_off";
+            case STRUCTURE_MOD -> cfg.yieldStructureSets() ? "structures_external" : "structures_local";
+            case PERFORMANCE_MOD -> "detected";
+        };
+    }
+
     public static List<DetectedMod> filterByGroup(List<DetectedMod> mods, ModGroup group) {
         List<DetectedMod> res = new ArrayList<>();
         for (DetectedMod m : mods) {

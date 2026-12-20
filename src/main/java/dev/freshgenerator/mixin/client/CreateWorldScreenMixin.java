@@ -7,6 +7,9 @@ import dev.freshgenerator.client.FreshWorldUiBridge;
 import dev.freshgenerator.core.tree.FreshWorldConfig;
 import dev.freshgenerator.underground.FreshWorldSettings;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldCallback;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
@@ -17,6 +20,7 @@ import net.minecraft.world.level.storage.LevelStorageSource;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -33,6 +37,8 @@ import java.util.Optional;
 @Mixin(CreateWorldScreen.class)
 public abstract class CreateWorldScreenMixin {
     @Shadow @Final private WorldCreationUiState uiState;
+    @Shadow private void onCreate() { throw new AssertionError(); }
+    @Unique private boolean freshgenerator$configRejected;
 
     @Inject(method = "openFresh(Lnet/minecraft/client/Minecraft;Ljava/lang/Runnable;)V", at = @At("HEAD"))
     private static void freshgenerator$clearPendingOnOpenFreshSimple(Minecraft minecraft, Runnable onClose, CallbackInfo ci) {
@@ -81,17 +87,56 @@ public abstract class CreateWorldScreenMixin {
             String targetFolder,
             Path tempDataPackDir,
             Operation<Optional<LevelStorageSource.LevelStorageAccess>> original) {
-        Optional<LevelStorageSource.LevelStorageAccess> result = original.call(minecraft, targetFolder, tempDataPackDir);
-        if (result.isPresent()) {
-            FreshWorldConfig cfg = FreshWorldUiBridge.isNormalPresetSelected(this.uiState)
-                    ? FreshWorldUiBridge.getConfig(this.uiState)
-                    : FreshWorldConfig.INTENDED;
-            if (FreshWorldUiBridge.isNormalPresetSelected(this.uiState) || !cfg.isIntendedDefault()) {
-                Path worldRoot = result.get().getLevelPath(LevelResource.ROOT);
-                FreshWorldSettings.saveToWorld(worldRoot, cfg);
-            }
-            FreshWorldSettings.setActiveServerConfig(cfg);
+        freshgenerator$configRejected = false;
+        if (!FreshWorldUiBridge.isNormalPresetSelected(uiState)) {
+            var result = original.call(minecraft, targetFolder, tempDataPackDir);
+            if (result.isPresent()) FreshWorldSettings.setActiveServerConfig(FreshWorldConfig.INTENDED);
+            return result;
         }
+
+        // Lock and validate the target before vanilla copies any user datapacks. Its copy is
+        // create-only, so copying on a failed attempt would also break an otherwise valid retry.
+        Optional<LevelStorageSource.LevelStorageAccess> result = original.call(minecraft, targetFolder, null);
+        if (result.isEmpty()) return result;
+        var access = result.get();
+        FreshWorldConfig cfg = FreshWorldUiBridge.getConfig(uiState);
+        if (!FreshWorldSettings.saveToWorld(access.getLevelPath(LevelResource.ROOT), cfg)) {
+            access.safeClose();
+            freshgenerator$configRejected = true;
+            return Optional.empty();
+        }
+        if (tempDataPackDir != null) {
+            access.safeClose();
+            result = original.call(minecraft, targetFolder, tempDataPackDir);
+        }
+        if (result.isPresent()) FreshWorldSettings.setActiveServerConfig(cfg);
         return result;
+    }
+
+    // Stop before vanilla's "pack copy failed" branch. The callback has handled the failure
+    // and owns the screen, but has not consumed the draft or its temporary datapacks.
+    @Inject(method = "createNewWorld", at = @At(value = "INVOKE", target = "Ljava/util/Optional;isEmpty()Z"),
+            cancellable = true)
+    private void freshgenerator$showSaveFailure(CallbackInfoReturnable<Boolean> cir) {
+        if (!freshgenerator$configRejected) return;
+        Minecraft mc = Minecraft.getInstance();
+        CreateWorldScreen editor = (CreateWorldScreen) (Object) this;
+        mc.setScreenAndShow(new ConfirmScreen(retry -> {
+            mc.setScreenAndShow(editor);
+            if (retry) onCreate();
+        }, Component.translatable("worldeditor.freshgenerator.save_failed"),
+                Component.translatable("worldeditor.freshgenerator.save_failed_hint", FreshWorldConfig.FILE_NAME),
+                Component.translatable("worldeditor.freshgenerator.retry"), CommonComponents.GUI_BACK));
+        cir.setReturnValue(true);
+    }
+
+    @Inject(method = "createWorldAndCleanup", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/gui/screens/worldselection/CreateWorldScreen;removeTempDataPackDir()V"),
+            cancellable = true)
+    private void freshgenerator$keepDraftOnFailure(CallbackInfo ci) {
+        if (freshgenerator$configRejected) {
+            freshgenerator$configRejected = false;
+            ci.cancel();
+        }
     }
 }

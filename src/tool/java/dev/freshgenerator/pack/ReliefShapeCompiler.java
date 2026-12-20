@@ -45,14 +45,22 @@ public final class ReliefShapeCompiler {
         // CEILING_ROOM (11 -> strict asymptote < Y313), so real peaks up to Y302 keep full single-stage TOP_KNEE relief
         // with zero double-flattening while extreme piles keep headroom below Y319.
         staged.put(path(L + "height_excess"), cacheOf(bin("max", bin("sub", new JsonPrimitive(SHAPE), new JsonPrimitive(CEILING_KNEE)), new JsonPrimitive(0.0))));
-        staged.put(path(L + "height_limited"), cacheOf(bin("max", new JsonPrimitive(-48.0),
-                bin("add", bin("min", new JsonPrimitive(SHAPE), new JsonPrimitive(CEILING_KNEE)),
-                        bin("mul", new JsonPrimitive(CEILING_ROOM),
-                                bin("div", new JsonPrimitive(L + "height_excess"),
-                                        bin("add", new JsonPrimitive(CEILING_ROOM), new JsonPrimitive(L + "height_excess"))))))));
+        // Preserve the shelf and the upper envelope. Match value and slope at the
+        // deep-water knee and approach the limit without creating a flat abyss.
+        JsonElement depth = bin("max", new JsonPrimitive(0.0),
+                bin("sub", new JsonPrimitive(FLOOR_KNEE), new JsonPrimitive(SHAPE)));
+        JsonElement bottom = bin("sub", bin("max", new JsonPrimitive(FLOOR_KNEE),
+                bin("min", new JsonPrimitive(SHAPE), new JsonPrimitive(CEILING_KNEE))),
+                bin("mul", new JsonPrimitive(FLOOR_ROOM),
+                        bin("div", depth, bin("add", new JsonPrimitive(FLOOR_ROOM), depth))));
+        staged.put(path(L + "height_limited"), cacheOf(bin("add", bottom,
+                bin("mul", new JsonPrimitive(CEILING_ROOM),
+                        bin("div", new JsonPrimitive(L + "height_excess"),
+                                bin("add", new JsonPrimitive(CEILING_ROOM), new JsonPrimitive(L + "height_excess")))))));
         output.putAll(staged);
     }
     /** Current-world upper envelope knee and headroom above it (strict ceiling = CEILING_KNEE + CEILING_ROOM = 313). */
+    public static final double FLOOR_KNEE = -38.0, FLOOR_ROOM = 34.0;
     public static final double CEILING_KNEE = 302.0, CEILING_ROOM = 11.0;
 
     private static JsonObject cacheOf(JsonElement input) {

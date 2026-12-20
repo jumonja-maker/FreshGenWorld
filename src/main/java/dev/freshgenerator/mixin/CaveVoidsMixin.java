@@ -2,6 +2,8 @@ package dev.freshgenerator.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.hydrology.FastChunkFill;
 import dev.freshgenerator.hydrology.HydroAquifer;
@@ -14,6 +16,7 @@ import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.util.context.ContextMap;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.Beardifier;
@@ -27,6 +30,7 @@ import net.minecraft.world.level.levelgen.densityfunction.DensityVolume;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -41,6 +45,22 @@ abstract class CaveVoidsMixin implements FastChunkFill.FluidPickerAccess {
     @Shadow @Final private java.util.function.Supplier<Aquifer.FluidPicker> globalFluidPicker;
 
     @Override public Aquifer.FluidPicker freshgenerator$fluidPicker() { return this.globalFluidPicker.get(); }
+
+    // createNoiseChunk also serves height queries. Only the terrain builder
+    // extends pillars, and only it has the chunk's actual set of biomes.
+    @Unique private static final ScopedValue<DensityVolume> freshgenerator$erodedVolume = ScopedValue.newInstance();
+
+    @WrapOperation(method = "buildTerrain(Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/blending/Blender;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/server/level/WorldGenRegion;Ljava/util/Set;Lnet/minecraft/world/level/levelgen/NoiseSettings;)Lnet/minecraft/world/level/chunk/ChunkAccess;",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/levelgen/NoiseBasedChunkGenerator;createNoiseChunk(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;Lnet/minecraft/util/context/ContextMap;)Lnet/minecraft/world/level/levelgen/NoiseChunk;"), require = 1)
+    private NoiseChunk freshgenerator$pillarScope(NoiseBasedChunkGenerator generator, RandomState state,
+            DensityVolume volume, ContextMap context, Operation<NoiseChunk> original,
+            @Local(argsOnly = true) Set<Holder<Biome>> possible) {
+        for (var biome : possible) if (biome.is(Biomes.ERODED_BADLANDS)) {
+            return ScopedValue.where(freshgenerator$erodedVolume, volume)
+                    .call(() -> original.call(generator, state, volume, context));
+        }
+        return original.call(generator, state, volume, context);
+    }
 
     @Inject(method = "buildTerrain(Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/blending/Blender;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/server/level/WorldGenRegion;Ljava/util/Set;Lnet/minecraft/world/level/levelgen/NoiseSettings;)Lnet/minecraft/world/level/chunk/ChunkAccess;",
             at = @At("RETURN"), require = 1)
@@ -68,6 +88,9 @@ abstract class CaveVoidsMixin implements FastChunkFill.FluidPickerAccess {
         }
         if (!hasBeard && !hasBlender && field != null && VillageTerrainPlan.current() == VillageTerrainPlan.EMPTY) {
             int clippedTop = FastChunkFill.maxNonAirY(state, s, field, this.globalFluidPicker.get(), volume);
+            if (freshgenerator$erodedVolume.isBound() && freshgenerator$erodedVolume.get() == volume) {
+                clippedTop = FastChunkFill.includeBadlandsPillars(state.materialSystem().surfaceExtensions(), volume, clippedTop);
+            }
             if (clippedTop < volume.maxBlockY() + 1) {
                 volume = new DensityVolume(volume.sizeX(), clippedTop - volume.minBlockY(), volume.sizeZ(),
                         volume.minBlockX(), volume.minBlockY(), volume.minBlockZ());

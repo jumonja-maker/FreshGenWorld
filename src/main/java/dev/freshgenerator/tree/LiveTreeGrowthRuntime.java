@@ -39,6 +39,10 @@ public final class LiveTreeGrowthRuntime {
         return ShadeResponse.STALL;
     }
 
+    static int growthLight(TreeSpecies species,int sky,int block) {
+        return species==TreeSpecies.AZALEA && block>=9 ? Math.max(sky,block) : sky;
+    }
+
     public static long individualSeed(long worldSeed,BlockPos origin,TreeSpecies species) {
         return GradientNoise.mix(worldSeed ^ GradientNoise.mix(origin.asLong()) ^ (species.ordinal()+1L)*0x9e3779b97f4a7c15L);
     }
@@ -56,6 +60,8 @@ public final class LiveTreeGrowthRuntime {
         if(!dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level,level.getChunkSource().getGenerator())
                 || !level.hasChunkAt(origin))return false;
         if(!level.isInsideBuildHeight(origin) || !level.getWorldBorder().isWithinBounds(origin))return false;
+        BlockState[] cohort=TreeSaplings.candidates(level,origin,species,giant);
+        if(cohort==null)return false;
         BlockPos soil=origin.below();
         if(DynamicRootySoilBlock.Substrate.from(level.getBlockState(soil))==null)return false;
         // A stale bonemeal or sapling callback can arrive immediately after a soil swap.
@@ -66,10 +72,14 @@ public final class LiveTreeGrowthRuntime {
         if(site==null)return false;
         LocalTreeBuffer.ReadOnlyProtection border=level.getWorldBorder()::isWithinBounds;
         var buffer=new LocalTreeBuffer(level,origin,species,site,border,giant,Set.of(),Set.of());
-        if(!bonemeal && buffer.light(0,0,0)<species.minBranchLight())return false;
+        if(species==TreeSpecies.AZALEA) {
+            BlockPos tip=origin.above();
+            if(!AzaleaNocturnalCycle.canSaplingAdvance(level.getOverworldClockTime(),level.dimensionType().hasFixedTime(),
+                    level.getBrightness(LightLayer.SKY,tip),level.getBrightness(LightLayer.BLOCK,tip),bonemeal))return false;
+        } else if(!bonemeal && buffer.light(0,0,0)<species.minBranchLight())return false;
         var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);
         TreeVoxelGraph g=solver.growToStage(1);
-        if(!buffer.stage(g,1,false) || !buffer.flush())return false;
+        if(!buffer.stage(g,1,false) || !buffer.consumeSaplings(cohort) || !buffer.flush())return false;
         if(giant)PlantedCohorts.add(level,soil);
         return true;
     }
@@ -96,12 +106,16 @@ public final class LiveTreeGrowthRuntime {
         // A mature crown now grows locally. Replaying the juvenile solver would undo its pruning.
         if(age==15)return false;
         BlockPos origin=soil.above(); TreeSpecies species=DynamicRootySoilBlock.species(stock);
+        long seed=individualSeed(level.getSeed(),origin,species);
+        int middle=TreeGrowthSolver.intermediatePulse(species,seed,age);
         if(!bonemeal) {
             if(species==TreeSpecies.AZALEA
                     && !AzaleaNocturnalCycle.isNocturnalGrowthWindow(level.getOverworldClockTime(),level.dimensionType().hasFixedTime())) {
                 return false;
             }
-            double roll=level.getRandom().nextDouble();
+            // Two shorter flushes instead of a single leap. Slightly longer overall, never double
+            // the waiting time. Even at full moisture the adjusted chance stays below one.
+            double roll=level.getRandom().nextDouble()/(middle==0 ? 1.0 : 1.7);
             if(roll>=growthChance(species,1))return false;
             if(roll>=growthChance(species,0)) {
                 var water=RootWater.sample(level,soil,species);
@@ -111,13 +125,21 @@ public final class LiveTreeGrowthRuntime {
         Set<BlockPos> own=TreeFeller.ownedWood(level,soil);
         if(own.isEmpty())return false;
         boolean giant=PlantedCohorts.contains(level,soil);
-        Set<BlockPos> leaves=TreeFeller.ownedLeaves(level,own);
+        Set<BlockPos> leaves=TreeFeller.growthLeaves(TreeFeller.read(level),own);
+        if(leaves==null)return false;
         if(!bonemeal) {
-            int apexSky=TreeSiteSampler.crownApexSkyLight(level,origin,own,leaves);
+            var apex=TreeSiteSampler.crownApex(level,origin,own,leaves);
+            if(!level.hasChunkAt(apex))return false;
+            int apexSky=level.getBrightness(LightLayer.SKY,apex);
             int blockLight=level.getBrightness(LightLayer.BLOCK,origin);
             boolean protectedShade=apexSky<5 && age<=4 && own.size()<=8 && blockLight<7
                     && (nearArtificial(level,soil,4) || PlayerBuildGuard.isShadedByArtificial(level,origin));
-            var shade=evaluateShade(apexSky,blockLight,age,species.minBranchLight(),own.size(),false,protectedShade);
+            // The nocturnal azalea is the only species allowed to grow by block light.
+            // Sample the original bud as well: the stem itself can attenuate the light at its base.
+            int budLight=species==TreeSpecies.AZALEA ? Math.max(level.getBrightness(LightLayer.BLOCK,origin.above()),
+                    level.getBrightness(LightLayer.BLOCK,apex)) : 0;
+            int available=growthLight(species,apexSky,Math.max(blockLight,budLight));
+            var shade=evaluateShade(available,blockLight,age,species.minBranchLight(),own.size(),false,protectedShade);
             if(shade==ShadeResponse.STALL)return false;
             if(shade==ShadeResponse.GROW_SLOW && level.getRandom().nextInt(3)!=0)return false;
             if(shade==ShadeResponse.WITHER) {
@@ -129,12 +151,20 @@ public final class LiveTreeGrowthRuntime {
         if(site==null)return false;
         LocalTreeBuffer.ReadOnlyProtection guard=p -> own.contains(p) || leaves.contains(p) || allowsDecoration(level,p);
         var buffer=new LocalTreeBuffer(level,origin,species,site,guard,giant,own,leaves);
-        var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);
-        if(age>0)buffer.remember(solver.growToStage(age));
-        int next=age+1;
-        TreeVoxelGraph g=solver.growToStage(next);
-        boolean ok=buffer.stage(g,next,false) && buffer.flush();
-        if(ok && next==12 && !PlayerBuildGuard.nearBuild(level,soil,own)) {
+        var solver=new TreeGrowthSolver(species,site,seed,buffer);
+        boolean halfway=middle!=0 && PlantedCohorts.halfStep(level,soil);
+        boolean first=middle!=0 && !halfway;
+        if(age>0)buffer.remember(halfway ? solver.growTo(middle) : solver.growToStage(age));
+        int next=first ? age : age+1;
+        TreeVoxelGraph g=first ? solver.growTo(middle) : solver.growToStage(next);
+        if(!buffer.stage(g,next,false))return false;
+        if(first && buffer.unchangedStep()) {
+            PlantedCohorts.setHalfStep(level,soil,true);
+            return true;
+        }
+        boolean ok=buffer.flush();
+        if(ok && middle!=0)PlantedCohorts.setHalfStep(level,soil,first);
+        if(ok && !first && next==12 && !PlayerBuildGuard.nearBuild(level,soil,own)) {
             UndergroundRootSolver.grow(level,level.getChunkSource().getGenerator(),origin,species,site,g,
                     individualSeed(level.getSeed(),origin,species),p -> allowsDecoration(level,p));
         }

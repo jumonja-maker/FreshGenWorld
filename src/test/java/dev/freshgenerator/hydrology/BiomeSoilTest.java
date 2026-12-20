@@ -97,6 +97,47 @@ class BiomeSoilTest {
         assertTrue(total(bowl, Blocks.MOSS_BLOCK, Blocks.PALE_MOSS_BLOCK) > N / 6);
     }
 
+    @Test void marginsShareCornersEvenAcrossTheOrigin() {
+        var west = new BiomeMargins.Field();
+        var east = new BiomeMargins.Field();
+        for (int j = -1; j <= 2; j++) for (int i = -1; i <= 2; i++) {
+            if (i - 1 + j > 0) west.add(i, j, 1);
+            if (i + j > 0) east.add(i, j, 1);
+        }
+        for (int z = 0; z <= 16; z++) {
+            assertEquals(west.at(16,z), east.at(0,z));
+            assertTrue(west.at(15,z) <= east.at(0,z) && east.at(0,z) <= east.at(1,z));
+        }
+        assertTrue(east.at(0,0) > 0 && east.at(0,0) < east.at(0,16));
+    }
+
+    @Test void taigaEntersDryPeatButNotTheSaturatedBank() {
+        var n = new GradientNoise(41829);
+        int grass = 0, unchanged = 0;
+        for (int x = -48; x < 48; x++) for (int z = -48; z < 48; z++) {
+            var old = BiomeSoil.mire(n,x,z,0,0);
+            assertSame(old, BiomeSoil.mireEdge(n,x,z,0,0,0));
+            assertSame(BiomeSoil.mire(n,x,z,0,.8), BiomeSoil.mireEdge(n,x,z,0,.8,.65));
+            var fringe = BiomeSoil.mireEdge(n,x,z,0,0,.34);
+            if (old == Blocks.MUD) assertSame(old, fringe);
+            if (fringe == Blocks.GRASS_BLOCK) grass++;
+            if (fringe == old) unchanged++;
+        }
+        assertTrue(grass > 1500 && unchanged > 1500);
+    }
+
+    @Test void badlandFinesLeaveBedrockAndScreeAlone() {
+        var sand = new SemiDesertSoil.Profile(Blocks.SAND, 2, 1, 6, false);
+        var scree = new SemiDesertSoil.Profile(Blocks.GRAVEL, 2, 0, 5, false);
+        assertSame(sand, SemiDesertSoil.redApron(sand, 0));
+        assertSame(scree, SemiDesertSoil.redApron(scree, .75));
+        assertSame(Blocks.PACKED_MUD, SemiDesertSoil.redApron(sand, .20).top());
+        assertSame(Blocks.TERRACOTTA, SemiDesertSoil.redApron(sand, .36).top());
+        var red = SemiDesertSoil.redApron(sand, .5);
+        assertSame(Blocks.RED_SAND, red.top());
+        for (int d = sand.cover(); d <= sand.depth(); d++) assertSame(sand.layer(d), red.layer(d));
+    }
+
     @Test void saturatedPeatAndDryLichenAreDistinct() {
         var n = new GradientNoise(-157);
         var fen = counts((x,z) -> BiomeSoil.fen(n,x,z,0,0));

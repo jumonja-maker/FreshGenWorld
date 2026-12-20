@@ -9,6 +9,7 @@ import net.minecraft.client.color.block.BlockTintSources;
 public final class TreeColors {
     private TreeColors() {}
     public static void register() {
+        BranchTipModel.register();
         BlockColorRegistry.register(List.of(BlockTintSources.grassBlock()), TreeBlocks.ROOTY_SOIL);
     }
 }

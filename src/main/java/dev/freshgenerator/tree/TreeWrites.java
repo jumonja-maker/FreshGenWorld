@@ -1,12 +1,15 @@
 package dev.freshgenerator.tree;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.LoggerFactory;
 
@@ -53,6 +56,8 @@ final class TreeWrites {
     static boolean commit(WorldGenLevel level, LinkedHashMap<BlockPos,BlockState> writes,
                           Function<BlockPos,BlockState> before, Origins origins, WoodFamily fallenFamily) {
         HashMap<BlockPos,WoodFamily> saved = null;
+        ArrayList<BlockPos> shedPos = null;
+        ArrayList<Block> shedOld = null;
         int done = 0;
         boolean complete = false;
         SoilWrite soil = null;
@@ -68,14 +73,17 @@ final class TreeWrites {
                     original = origins.read(p);
                     saved.put(p, original);
                 }
-                int flags = origins != null && fallenFamily == null && next.isAir()
-                        ? Block.UPDATE_ALL | Block.UPDATE_SUPPRESS_DROPS : FLAGS;
                 done++;
                 if (old != next) {
+                    if (origins != null && fallenFamily == null && next.isAir()) {
+                        if (shedPos == null) { shedPos = new ArrayList<>(); shedOld = new ArrayList<>(); }
+                        shedPos.add(p);
+                        shedOld.add(old.getBlock());
+                    }
                     if (old.getBlock() instanceof DynamicRootySoilBlock) {
                         soil = new SoilWrite(level, p);
                         if (!soil.set(next) || level.getBlockState(p) != next) return false;
-                    } else if (!level.setBlock(p, next, flags)) return false;
+                    } else if (!level.setBlock(p, next, FLAGS)) return false;
                 }
                 if (origins != null && dark(next)) {
                     WoodFamily timber = fallenFamily != null ? fallenFamily : original;
@@ -83,6 +91,15 @@ final class TreeWrites {
                 }
             }
             complete = true;
+            if (shedPos != null) {
+                BlockState air = Blocks.AIR.defaultBlockState();
+                ServerLevel sl = level instanceof ServerLevel s ? s : null;
+                for (int i = 0; i < shedPos.size(); i++) {
+                    BlockPos p = shedPos.get(i);
+                    air.updateNeighbourShapes(level, p, Block.UPDATE_CLIENTS);
+                    if (sl != null) sl.updateNeighborsAt(p, shedOld.get(i));
+                }
+            }
             return true;
         } finally {
             try {

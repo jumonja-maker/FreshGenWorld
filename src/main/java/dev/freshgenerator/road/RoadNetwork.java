@@ -700,6 +700,10 @@ public final class RoadNetwork {
             long id = dev.freshgenerator.core.road.RoadHash.of(seed, a.cell(), b.cell());
             RoadLine line = router.plan(id, seed, pa.exits(), pb.exits(), a.x(), a.z(), b.x(), b.z(), RoadGraph.corridor(a, b));
             if (line == null) { unbuilt(pa, pb, router.outcome); return null; }
+            // Paint intentional ruins and incomplete approaches, but never count
+            // those pairs as having an uninterrupted through route.
+            if (!line.continuous) unbuilt(pa, pb, line.bridges.stream()
+                    .anyMatch(bridge -> bridge.state == Bridge.State.RUINED) ? "ruined crossing" : router.outcome);
             NoiseBiomeResolver biomes = structureBiomes(state);
             RoadPainter.Materials[] materials = new RoadPainter.Materials[line.bridges.size()];
             HydroField.Column column = new HydroField.Column();
@@ -722,7 +726,7 @@ public final class RoadNetwork {
     private void unbuilt(VillagePlan pa, VillagePlan pb, String outcome) {
         int n = unbuilt.incrementAndGet();
         if (n <= 8 || Integer.bitCount(n) == 1)
-            Diagnostics.sink.accept("FreshGenerator: no road between the " + pa.type() + " village at " + pa.x() + "," + pa.z() + " and the "
+            Diagnostics.sink.accept("FreshGenerator: no through road between the " + pa.type() + " village at " + pa.x() + "," + pa.z() + " and the "
                     + pb.type() + " village at " + pb.x() + "," + pb.z() + ": " + outcome + " (" + n + (n == 1 ? " pair" : " pairs") + " in this world so far)");
     }
 

@@ -2,7 +2,9 @@ package dev.freshgenerator.underground;
 
 import dev.freshgenerator.core.CaveHalls;
 import dev.freshgenerator.core.GradientNoise;
+import dev.freshgenerator.forest.CrownCompetition;
 import dev.freshgenerator.landform.CaveHallDensity;
+import dev.freshgenerator.tree.DynamicTreeWorldgen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
@@ -41,6 +43,7 @@ import net.minecraft.world.level.levelgen.feature.trunkplacers.CherryTrunkPlacer
 import net.minecraft.world.level.levelgen.feature.trunkplacers.FancyTrunkPlacer;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.OptionalInt;
 
@@ -60,8 +63,41 @@ import java.util.OptionalInt;
  * Only blocks of the game, only where they hold (each plant on a block it survives on). Everything is a function of the
  * seed and the block; blocks are written in this chunk only, but the crowns of its trees, which reach into the next
  * chunks as the native trees do. Nothing is placed in the cells of other biomes or at the blocks of structures. */
-final class CaveGardenDecor {
+public final class CaveGardenDecor {
     private CaveGardenDecor() { }
+
+    /** Whether (x, y, z) lies inside a CaveHalls.Kind.GARDEN hall dressed deterministically by CaveGardenDecor. */
+    public static boolean inGardenHall(CaveHallDensity.Model model, int x, int y, int z) {
+        for (CaveHalls.Hall g : model.all(x, z, 10)) {
+            if (g.kind == CaveHalls.Kind.GARDEN
+                    && y >= (int) Math.floor(g.floor0) - 12
+                    && y <= (int) Math.ceil(g.top) + 4
+                    && g.outline(x, z) <= 1.15) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Inside a managed hall the vanilla clay patches are suppressed. Keep a second
+    // habitat on shaded moss, limited to damp pockets close to the local floor.
+    static boolean dampFloor(double y, double localFloor, double moisture) {
+        return Double.isFinite(localFloor) && Math.abs(y - localFloor) <= 2.5
+                && moisture > 0.04 + 0.08 * Math.max(0, y - localFloor);
+    }
+
+    /** Broader margin used to keep cross-chunk vanilla ore_clay veins from mutating a garden hall's floor out of step order. */
+    public static boolean nearGardenHall(CaveHallDensity.Model model, int x, int y, int z) {
+        for (CaveHalls.Hall g : model.all(x, z, 14)) {
+            if (g.kind == CaveHalls.Kind.GARDEN
+                    && y >= (int) Math.floor(g.floor0) - 18
+                    && y <= (int) Math.ceil(g.top) + 10
+                    && g.outline(x, z) <= 1.35) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** The block itself and its six face neighbours. */
     static final int[][] FACES = {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
@@ -81,10 +117,11 @@ final class CaveGardenDecor {
     /** boxes: the structure pieces round the chunk (CaveWater.structures, 20 blocks out). */
     static void dress(WorldGenLevel level, ChunkGenerator generator, ChunkAccess chunk, int x0, int z0, int minY, long seed,
                       int[] kind, boolean[] decorAllowed, int cells, int[] ground, CaveHallDensity.Model model,
-                      java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes, BlockPos.MutableBlockPos p) {
+                      java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes, CaveVoids.Source voids,
+                      BlockPos.MutableBlockPos p) {
         if (model == null) return;
         for (CaveHalls.Hall g : here(model, x0, z0, CaveHalls.Kind.GARDEN))
-            new Hall(level, generator, chunk, x0, z0, minY, seed, kind, decorAllowed, cells, ground, g, model.skyOpen(g), boxes, p).dress();
+            new Hall(level, generator, chunk, x0, z0, minY, seed, kind, decorAllowed, cells, ground, g, model.skyOpen(g), boxes, voids, p).dress();
     }
     /** The halls of a kind whose box reaches into the chunk at x0, z0. */
     static List<CaveHalls.Hall> here(CaveHallDensity.Model model, int x0, int z0, CaveHalls.Kind kind) {
@@ -103,15 +140,20 @@ final class CaveGardenDecor {
          * chunk (nothing is set by them: a neighbour's corridor cut the rock under a plant later, audit 01.12). */
         final boolean sky;
         final java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes;
+        final CaveVoids.Source voids;
+        final CaveVoids.Snap ownVoids;
         private Feature azalea;
         /** Per column: the floors and roofs of the air runs of the hall (pairs: floor block y, roof block y). */
         final int[][] runs = new int[256][];
 
         Hall(WorldGenLevel level, ChunkGenerator generator, ChunkAccess chunk, int x0, int z0, int minY, long seed, int[] kind,
              boolean[] decorAllowed, int cells, int[] ground, CaveHalls.Hall g, boolean sky,
-             java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes, BlockPos.MutableBlockPos p) {
+             java.util.List<net.minecraft.world.level.levelgen.structure.BoundingBox> boxes, CaveVoids.Source voids,
+             BlockPos.MutableBlockPos p) {
             this.level = level; this.generator = generator; this.chunk = chunk; this.x0 = x0; this.z0 = z0; this.minY = minY; this.seed = seed;
-            this.kind = kind; this.decorAllowed = decorAllowed; this.cells = cells; this.ground = ground; this.g = g; this.p = p; this.sky = sky; this.boxes = boxes;
+            this.kind = kind; this.decorAllowed = decorAllowed; this.cells = cells; this.ground = ground; this.g = g; this.p = p; this.sky = sky;
+            this.boxes = boxes; this.voids = voids;
+            this.ownVoids = voids != null ? voids.get(x0 >> 4, z0 >> 4) : null;
             yLo = Math.max(minY + 1, (int) Math.floor(g.floor0) - 12);
             yHi = Math.min(minY + chunk.getHeight() - 2, (int) Math.ceil(g.top) + 4);
         }
@@ -150,7 +192,7 @@ final class CaveGardenDecor {
          * code review 01.12). */
         static boolean rock(BlockState s) {
             return s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(Blocks.GRAVEL) || s.is(Blocks.DIRT) || s.is(Blocks.COARSE_DIRT)
-                    || s.is(Blocks.CALCITE) || s.is(Blocks.DRIPSTONE_BLOCK) || s.is(Blocks.SMOOTH_BASALT);
+                    || s.is(Blocks.CALCITE) || s.is(Blocks.DRIPSTONE_BLOCK) || s.is(Blocks.SMOOTH_BASALT) || s.is(Blocks.CLAY);
         }
         /** A full block a plant or vine may hang from or stand on (rock, ore, earth, moss). */
         static boolean firm(BlockState s) {
@@ -171,6 +213,13 @@ final class CaveGardenDecor {
             }
             return false;
         }
+        /** Post-noise air excluding deterministic cave-lake water, immune to neighbour crowns and foliage. */
+        boolean openAir(int x, int y, int z) {
+            if (y < minY || y >= minY + chunk.getHeight()) return true;
+            CaveVoids.Snap s = inside(x, z) ? ownVoids : (voids != null ? voids.get(x >> 4, z >> 4) : null);
+            if (s != null) return s.open(x, y, z) && get(x, y, z).getFluidState().isEmpty();
+            return get(x, y, z).isAir();
+        }
         /** The air runs of a column in the hall's band: floor block and roof block of each (both solid; OPEN for the roof of
          * a run that rises to the sky through the skylight). */
         int[] airRuns(int x, int z) {
@@ -178,13 +227,13 @@ final class CaveGardenDecor {
             int y = yLo;
             boolean sky = fromSky(x + 0.5, z + 0.5) < CaveHalls.SKY_REACH;
             while (y <= yHi) {
-                if (!get(x, y, z).isAir()) { y++; continue; }
+                if (!openAir(x, y, z)) { y++; continue; }
                 int a = y;
                 int limit = sky ? minY + chunk.getHeight() - 1 : yHi + 40;
-                while (y <= limit && get(x, y, z).isAir()) y++;
+                while (y <= limit && openAir(x, y, z)) y++;
                 int floor = a - 1, roof = y;
                 if (sky && y > limit) roof = OPEN;
-                if (floor >= yLo - 1 && !get(x, floor, z).isAir() && (roof == OPEN || !get(x, roof, z).isAir())) {
+                if (floor >= yLo - 1 && !openAir(x, floor, z) && (roof == OPEN || !openAir(x, roof, z))) {
                     if (n + 2 > out.length) out = java.util.Arrays.copyOf(out, out.length * 2);
                     out[n++] = floor; out[n++] = roof;
                 }
@@ -217,7 +266,7 @@ final class CaveGardenDecor {
                     }
                     // A step of the floor (open beside the floor block): bare moss on rock, no soil.
                     boolean step = false;
-                    for (Direction d : Direction.Plane.HORIZONTAL) if (get(x + d.getStepX(), f, z + d.getStepZ()).isAir()) { step = true; break; }
+                    for (Direction d : Direction.Plane.HORIZONTAL) if (openAir(x + d.getStepX(), f, z + d.getStepZ())) { step = true; break; }
                     // Under the skylight the floor lies in the daylight: grass over it, moss in the twilight beyond.
                     boolean lit = fromSky(x + 0.5, z + 0.5) < g.skyR + LIGHT;
                     set(x, f, z, (lit ? Blocks.GRASS_BLOCK : Blocks.MOSS_BLOCK).defaultBlockState());
@@ -234,7 +283,72 @@ final class CaveGardenDecor {
         }
 
         // ---- the forest --------------------------------------------------------------------------------------------------
+        private static final int GARDEN_SPACING_SQ = 17;
+        private static final long GARDEN_RANK_SALT = 0x47415244454EL;
+        // Forecast the shade of accepted trees, including those rooted in a neighbouring
+        // chunk which may not have reached FEATURES yet. Never retain a graph past dress().
+        private final java.util.BitSet canopy = new java.util.BitSet();
+        private final java.util.BitSet incomingWood = new java.util.BitSet();
+
+        private Feature pickGardenFeature(int x, int f, int z, int room, long h) {
+            double pick = ((h >>> 48) & 0xffff) / 65536.0;
+            boolean wide = room >= SPRAWL_ROOM && spread(x, f, z);
+            return room >= TALL_ROOM && pick < 0.28 ? TALL : wide && pick < 0.62 ? SPRAWL : room >= SMALL_ROOM ? nativeAzalea() : null;
+        }
+
+        private List<CrownCompetition.Anchor> projectChunk(int cx, int cz) {
+            int bx0 = cx << 4, bz0 = cz << 4;
+            if (g.maxX() < bx0 - 2 || g.minX() > bx0 + 17 || g.maxZ() < bz0 - 2 || g.minZ() > bz0 + 17) return List.of();
+            int i0 = Math.floorDiv(bx0, TREE_CELL), i1 = Math.floorDiv(bx0 + 15, TREE_CELL);
+            int j0 = Math.floorDiv(bz0, TREE_CELL), j1 = Math.floorDiv(bz0 + 15, TREE_CELL);
+            ArrayList<CrownCompetition.Anchor> out = null;
+            for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
+                long h = GradientNoise.mix(seed ^ GradientNoise.mix(i * 0x632BE59BD9B4E019L + j * 0x85157AF5L + 0xA2A1EAL));
+                int x = i * TREE_CELL + (int) ((h >>> 8) % TREE_CELL), z = j * TREE_CELL + (int) ((h >>> 20) % TREE_CELL);
+                if (x < bx0 || x >= bx0 + 16 || z < bz0 || z >= bz0 + 16 || g.outline(x, z) > 0.95) continue;
+                double grove = 0.5 + 0.45 * noise(3, x, z, 40) + 0.25 * Math.max(0, 1 - g.fromCone(x, z)) - 0.35 * Math.max(0, g.outline(x, z) - 0.75) / 0.25
+                        + 0.35 * Math.max(0, 1 - fromSky(x, z) / (g.skyR + 3 * LIGHT));
+                if (((h >>> 32) & 0xffff) / 65536.0 >= grove) continue;
+                int af = (int) Math.floor(g.floor(x, z));
+                double ar = g.roof(x, z);
+                int aroom = fromSky(x + 0.5, z + 0.5) < CaveHalls.SKY_REACH ? 64 : (Double.isFinite(ar) ? (int) Math.floor(ar) - af - 1 : 0);
+                if (aroom < SMALL_ROOM - 3) continue;
+                Feature tree = pickGardenFeature(x, af, z, aroom, h);
+                if (!(tree instanceof TreeFeature tf)) continue;
+                if (out == null) out = new ArrayList<>(4);
+                out.add(CrownCompetition.Anchor.of(x, z, seed ^ GARDEN_RANK_SALT, af + 1, GARDEN_SPACING_SQ, "minecraft:lush_caves", tf));
+            }
+            return out == null ? List.of() : out;
+        }
+
         void trees() {
+            HashMap<Long, List<CrownCompetition.Anchor>> anchorCache = new HashMap<>(16);
+            HashMap<Long, CrownCompetition.Guide> guideCache = new HashMap<>(32);
+            java.util.function.BiFunction<Integer, Integer, List<CrownCompetition.Anchor>> source = (cx, cz) ->
+                    anchorCache.computeIfAbsent((((long) cx) << 32) ^ (cz & 0xffffffffL), unused -> projectChunk(cx, cz));
+            java.util.function.IntBinaryOperator floorAt = (sx, sz) -> (int) Math.floor(g.floor(sx, sz));
+            java.util.function.Function<CrownCompetition.Anchor, CrownCompetition.Guide> guides = a -> {
+                if (a.feature() == null) return CrownCompetition.Guide.forecast(null, a.x(), a.y(), a.z());
+                long key = (((long) a.x()) << 32) ^ (a.z() & 0xffffffffL);
+                return guideCache.computeIfAbsent(key, unused -> {
+                    var graph = DynamicTreeWorldgen.proposalCave(level, new BlockPos(a.x(), a.y(), a.z()), a.biome(), a.feature(), floorAt);
+                    if (graph != null && !inside(a.x(), a.z())) for (int i = 0; i < graph.size(); i++) {
+                        int x = a.x() + graph.x(i), z = a.z() + graph.z(i), y = a.y() + graph.y(i);
+                        if (inside(x, z) && y >= yLo && y <= yHi)
+                            incomingWood.set(((y - yLo) << 8) | ((z - z0) << 4) | (x - x0));
+                    }
+                    if (graph != null) for (int i = 0; i < graph.leafCount(); i++) {
+                        int x = a.x() + graph.leafX(i), z = a.z() + graph.leafZ(i), y = a.y() + graph.leafY(i);
+                        if (inside(x, z) && y >= yLo && y <= yHi)
+                            canopy.set(((y - yLo) << 8) | ((z - z0) << 4) | (x - x0));
+                    }
+                    return CrownCompetition.Guide.forecast(graph, a.x(), a.y(), a.z());
+                });
+            };
+            for (int cx = (x0 >> 4) - 1; cx <= (x0 >> 4) + 1; cx++)
+                for (int cz = (z0 >> 4) - 1; cz <= (z0 >> 4) + 1; cz++)
+                    for (var a : source.apply(cx, cz))
+                        if (CrownCompetition.accepted(a, source)) guides.apply(a);
             int i0 = Math.floorDiv(x0, TREE_CELL), i1 = Math.floorDiv(x0 + 15, TREE_CELL);
             int j0 = Math.floorDiv(z0, TREE_CELL), j1 = Math.floorDiv(z0 + 15, TREE_CELL);
             for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
@@ -253,13 +367,19 @@ final class CaveGardenDecor {
                     BlockState floor = get(x, f, z);
                     if (room < SMALL_ROOM - 3 || !lush(x, f + 1, z) || !(floor.is(Blocks.MOSS_BLOCK) || floor.is(Blocks.DIRT) || floor.is(Blocks.GRASS_BLOCK))) continue;
                     if (nearArtificial(x, f + 1, z)) continue;
-                    double pick = ((h >>> 48) & 0xffff) / 65536.0;
-                    // The old sprawling azalea only where its limbs and crown have room: its trunk placer goes on through
-                    // rock (a limb and its leaves beyond a pillar or a pendant, review 01.12).
-                    boolean wide = room >= SPRAWL_ROOM && spread(x, f, z);
-                    Feature tree = room >= TALL_ROOM && pick < 0.28 ? TALL : wide && pick < 0.62 ? SPRAWL : room >= SMALL_ROOM ? nativeAzalea() : null;
+                    Feature tree = pickGardenFeature(x, f, z, room, h);
                     BlockPos at = new BlockPos(x, f + 1, z);
-                    if (tree != null) tree.place(level, generator, RandomSource.create(h ^ seed), at);
+                    if (tree != null) {
+                        CrownCompetition.Anchor matched = null;
+                        for (CrownCompetition.Anchor a : source.apply(x >> 4, z >> 4)) {
+                            if (a.x() == x && a.z() == z) { matched = a; break; }
+                        }
+                        CrownCompetition.Anchor root = matched != null ? matched
+                                : CrownCompetition.Anchor.of(x, z, seed ^ GARDEN_RANK_SALT, f + 1, GARDEN_SPACING_SQ,
+                                        "minecraft:lush_caves", tree instanceof TreeFeature tf ? tf : null);
+                        CrownCompetition.run(level, root, source, guides,
+                                () -> tree.place(level, generator, RandomSource.create(h ^ seed), at));
+                    }
                     break;
                 }
             }
@@ -274,10 +394,10 @@ final class CaveGardenDecor {
                     int f = r[k], top = r[k + 1], air = top - f - 1;
                     if (top == OPEN || air < 3 || !lush(x, top - 1, z)) continue;
                     BlockState roof = get(x, top, z);
-                    if (!rock(roof) || nearArtificial(x, top - 1, z)) continue;
+                    if (!firm(roof) || nearArtificial(x, top - 1, z)) continue;
                     // Real ceiling roots come strictly top-down from living surface trees (UndergroundRootSolver);
                     // lush cave halls clothe their roofs with moss, cave vines, and spore blossoms.
-                    if (noise(6, x, z, 9) > -0.15) set(x, top, z, Blocks.MOSS_BLOCK.defaultBlockState());
+                    if (rock(roof) && noise(6, x, z, 9) > -0.15) set(x, top, z, Blocks.MOSS_BLOCK.defaultBlockState());
                     if (!get(x, top - 1, z).isAir()) continue;
                     // Curtains of cave vines: thick in bands, a few strands elsewhere; deep into the hall, clear of the floor.
                     double curtain = noise(7, x, z, 13);
@@ -291,7 +411,11 @@ final class CaveGardenDecor {
         }
         void caveVine(int x, int y, int z, int len) {
             for (int i = 0; i < len; i++) {
-                if (!get(x, y - i, z).isAir() || !get(x, y - i - 1, z).isAir()) { len = i; break; }
+                // A later crown trims a vine immediately above the highest leaf (LocalTreeBuffer).
+                // Match that same end point when the crown was placed first.
+                var below = get(x, y - i - 1, z);
+                if (!get(x, y - i, z).isAir() || !(below.isAir() || below.is(BlockTags.LEAVES)
+                        || below.getBlock() instanceof dev.freshgenerator.tree.DynamicBranchBlock)) { len = i; break; }
             }
             for (int i = 0; i < len; i++) {
                 boolean berries = u(10, x, y - i, z) < 0.24;
@@ -309,7 +433,7 @@ final class CaveGardenDecor {
                 for (int k = 0; k < r.length; k += 2) {
                     int f = r[k], top = r[k + 1] == OPEN ? yHi : r[k + 1];
                     for (int y = top - 1; y > f; y--) {
-                        if (!get(x, y, z).isAir() || !lush(x, y, z)) continue;
+                        if (!openAir(x, y, z) || !lush(x, y, z)) continue;
                         // Nothing by the pieces of a structure (a shaft through the hall cut the wall a moss or a vine held to:
                         // the walls were set without the check the rest of the dressing makes, code review 01.12). By the
                         // boxes of the pieces: every block of every wall read seven times was too dear for the serial step.
@@ -371,10 +495,19 @@ final class CaveGardenDecor {
                     boolean canopy = leavesAbove(x, y, z, 12);
                     boolean lit = fromSky(x + 0.5, z + 0.5) < g.skyR + LIGHT;
                     double v = u(15, x, y, z), dense = 0.5 + 0.5 * noise(16, x, z, 17);
-                    boolean tall = get(x, y + 1, z).isAir();
-                    if (water) {
-                        if (v < 0.16 && floor.is(Blocks.CLAY) || v < 0.10 && floor.is(Blocks.MOSS_BLOCK)) dripleaf(x, y, z);
-                        else if (v < 0.24 && tall) BigDripleafBlock.placeWithRandomHeight(level, RandomSource.create(seed ^ (long) x * 341873128712L ^ (long) z * 132897987541L ^ y), p.set(x, y, z).immutable(), Direction.Plane.HORIZONTAL.getRandomDirection(RandomSource.create(seed + x * 31L + z)));
+                    boolean tall = get(x, y + 1, z).isAir() && !nearArtificial(x, y + 1, z);
+                    // Resolve gaps from the projected canopy, including crowns not yet written.
+                    // Leave the shaded floor to litter, ferns and the tree's lower limbs.
+                    boolean dampMoss = !water && !canopy && !lit && tall && v < 0.24 && floor.is(Blocks.MOSS_BLOCK)
+                            && dampFloor(f, g.floor(x, z), noise(23, x, z, 9));
+                    if (water || dampMoss) {
+                        // Reserve the space of a neighbouring crown even before its chunk
+                        // is planted. A dripleaf must not reroute the tree's lower limbs.
+                        boolean shortPlant = v < 0.24 && tall && incomingBranch(c, y, 5);
+                        if (shortPlant && incomingBranch(c, y, 2)) continue;
+                        if (tall && floor.is(BlockTags.SUPPORTS_SMALL_DRIPLEAF) && (shortPlant || v < 0.16 && floor.is(Blocks.CLAY) || v < 0.10 && floor.is(Blocks.MOSS_BLOCK))) dripleaf(x, y, z);
+                        else if (v < 0.24 && tall && !shortPlant && floor.is(BlockTags.SUPPORTS_BIG_DRIPLEAF)
+                                && clearDripleaf(x, y, z)) BigDripleafBlock.placeWithRandomHeight(level, RandomSource.create(seed ^ (long) x * 341873128712L ^ (long) z * 132897987541L ^ y), p.set(x, y, z).immutable(), Direction.Plane.HORIZONTAL.getRandomDirection(RandomSource.create(seed + x * 31L + z)));
                         else if (v < 0.34 && soil) set(x, y, z, Blocks.FIREFLY_BUSH.defaultBlockState());
                         else if (v < 0.52 && soil) set(x, y, z, Blocks.MOSS_CARPET.defaultBlockState());
                         continue;
@@ -404,6 +537,23 @@ final class CaveGardenDecor {
                 }
             }
         }
+        boolean incomingBranch(int column, int y, int height) {
+            for (int h = Math.max(y, yLo); h < y + height && h <= yHi; h++) {
+                int cell = ((h - yLo) << 8) | column;
+                if (incomingWood.get(cell)) return true;
+            }
+            return false;
+        }
+        // The game attempts 2..5 segments. Do not let a tall roll reach a shaft, web,
+        // flooded cavity or existing plant. A solid roof already stops vanilla placement.
+        boolean clearDripleaf(int x, int y, int z) {
+            for (int h = 2; h < 5; h++) {
+                if (nearArtificial(x, y + h, z)) return false;
+                BlockState s = get(x, y + h, z);
+                if (!s.isAir()) return !s.canBeReplaced() && s.getFluidState().isEmpty();
+            }
+            return true;
+        }
         void dripleaf(int x, int y, int z) {
             if (!get(x, y + 1, z).isAir()) return;
             Direction facing = Direction.Plane.HORIZONTAL.getRandomDirection(RandomSource.create(seed ^ x * 31L ^ z * 17L));
@@ -428,7 +578,11 @@ final class CaveGardenDecor {
             return azalea;
         }
         boolean leavesAbove(int x, int y, int z, int reach) {
-            for (int d = 1; d <= reach; d++) { BlockState s = get(x, y + d, z); if (s.is(BlockTags.LEAVES)) return true; if (!s.isAir() && !s.is(BlockTags.LOGS)) return false; }
+            int column = ((z - z0) << 4) | (x - x0);
+            for (int h = y + 1; h <= y + reach && h <= yHi; h++) {
+                if (!openAir(x, h, z)) return false;
+                if (canopy.get(((h - yLo) << 8) | column)) return true;
+            }
             return false;
         }
         /** A nook: rock close round the block on three sides (mushrooms keep to the dark corners). */

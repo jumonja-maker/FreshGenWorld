@@ -137,7 +137,7 @@ class HydroModelTest {
             field.column(x0 + a, z0 + b, c);
             grid[a + n * b] = c;
         }
-        int wet = 0, leaks = 0;
+        int wet = 0, leaks = 0, steps = 0;
         String example = null;
         for (int b = 1; b < n - 1; b++) for (int a = 1; a < n - 1; a++) {
             HydroField.Column c = grid[a + n * b];
@@ -146,6 +146,11 @@ class HydroModelTest {
             int level = c.effectiveWater();
             for (int d = 0; d < 4; d++) {
                 HydroField.Column o = grid[a + (d == 0 ? 1 : d == 1 ? -1 : 0) + n * (b + (d == 2 ? 1 : d == 3 ? -1 : 0))];
+                if (c.kind == HydroField.RIVER && !c.seaFree && o.wetIncludingSea()
+                        && level == c.water && o.effectiveWater() == level - 1) {
+                    steps++;
+                    assertTrue(Math.ceil(c.terrain) <= level - 1, "Disconnected shallow step at " + a + "/" + b);
+                }
                 if (!o.wetIncludingSea() && o.terrain <= level) {
                     leaks++;
                     if (example == null) example = (x0 + a) + "," + (z0 + b) + " water " + level + " neighbour terrain " + o.terrain + " kind " + o.kind + " chd " + o.channelDistance;
@@ -153,6 +158,7 @@ class HydroModelTest {
             }
         }
         assertTrue(wet > 500, "river columns in the window: " + wet);
+        assertTrue(steps > 0, "window must exercise one-block channel drops");
         assertTrue(leaks <= wet / 200, "leaking edges " + leaks + " of " + wet + " wet columns, e.g. " + example);
     }
 
@@ -480,6 +486,172 @@ class HydroModelTest {
             int axis = (x0 + x1) / 2;
             return axis < cx - h || axis >= cx + h || Math.abs(cz) >= half ? null : new int[]{axis, cz};
         }
+    }
+
+    @Test void aRiftDrainsPastItsFirstInteriorNodeToItsActualFloor() {
+        // The entire gully lies below sea level, but there is no connection to the ocean.
+        // Two branches of opposite orientation share an interior low point.
+        var land = island(0, .35);
+        HydroInputs input = new HydroInputs() {
+            public double height(int x, int z) {
+                return sink(x, z) ? 18 + .14 * Math.abs(z - 16) + .08 * Math.abs(x - 16) : land.height(x, z);
+            }
+            public boolean sink(int x, int z) { return Math.abs(x - 16) < 66 && Math.abs(z - 16) < 300; }
+            public double continents(int x, int z) { return land.continents(x, z); }
+            public double moisture(int x, int z) { return land.moisture(x, z); }
+            public double temperature(int x, int z) { return land.temperature(x, z); }
+            public double erosion(int x, int z) { return land.erosion(x, z); }
+        };
+        HydroModel model = new HydroModel(input, 406L);
+        long floor = HydroModel.node(0, 0);
+        for (int sign : new int[]{-1, 1}) {
+            long key = HydroModel.node(0, sign * 6);
+            Set<Long> visited = new HashSet<>();
+            while (key != floor) {
+                assertTrue(visited.add(key));
+                long next = model.down(key);
+                assertNotEquals(HydroModel.BASIN_FLAG, next, "lost flow on the sloping rift floor");
+                assertTrue(input.sink(model.x(next), model.z(next)));
+                assertTrue(model.h(next) < model.h(key));
+                assertTrue(model.area(next) > model.area(key));
+                key = next;
+            }
+        }
+        assertEquals(HydroModel.BASIN_FLAG, model.down(floor));
+    }
+
+    @Test void ledgesFlowButFlatReachesAndReceivingPoolsCanHoldSources() {
+        HydroField.Column c = new HydroField.Column();
+        c.cascade = true;
+        c.kind = HydroField.RIVER;
+        c.water = 59;
+        c.terrain = 57;
+        c.hold = 75;
+        assertTrue(c.fallingRun());
+        c.hold = 60;
+        assertFalse(c.fallingRun());
+        c.hold = 61;
+        assertTrue(c.fallingRun());
+        c.kind = HydroField.POOL;
+        assertFalse(c.fallingRun());
+        c.kind = HydroField.RIVER;
+        c.cascade = false;
+        assertFalse(c.fallingRun());
+    }
+
+    @Test void fallingJetCutsBelowTheRimAndFadesIntoTheReceivingPool() {
+        for (int pool : new int[]{-30, 16, 63, 225}) {
+            int rim = pool + 24;
+            var spill = new HydroReach.Spill(0, 5, new int[]{rim, pool}, 1.5, 0, 0, pool, 0, new double[]{0});
+            assertEquals(0., spill.impact(rim, rim));
+            assertEquals(0., spill.impact(rim, pool + 1));
+            assertEquals(0., spill.impact(rim, pool - 3));
+            assertEquals(0., spill.impact(pool + 6, pool + 4));
+            assertEquals(1., spill.impact(rim, pool + 12));
+            assertTrue(spill.impact(rim, pool + 2) > 0 && spill.impact(rim, pool + 2) < 1);
+            assertTrue(spill.impact(rim, rim - 3) > 0 && spill.impact(rim, rim - 3) < 1);
+        }
+    }
+
+    @Test void aSpillCarriesTheApproachStageOnlyIntoItsDryBank() {
+        var pool = new HydroField.Column();
+        pool.kind = HydroField.POOL;
+        for (int level : new int[]{-26, 61, 62, 212}) {
+            pool.terrain = level - 0.6;
+            pool.water = pool.hold = level;
+            assertEquals(level, (int) Math.ceil(pool.dryBankHeight()) - 1);
+            for (int drop : new int[]{1, 2, 9}) {
+                pool.hold = level + drop;
+                assertEquals(level + Math.min(drop, 2), (int) Math.ceil(pool.dryBankHeight()) - 1);
+                assertEquals(level, pool.spillLip());
+                assertFalse(pool.fallingRun());
+            }
+        }
+    }
+
+    @Test void aCascadeCanSpreadOnlyFromItsActualLanding() {
+        HydroField.Column c = new HydroField.Column();
+        c.cascade = c.seaFree = true;
+        c.kind = HydroField.RIVER;
+        c.water = 63;
+        c.terrain = 60.414;
+        c.hold = 72;
+        assertEquals(61, c.spillLip());
+        assertEquals(61, c.effectiveLip());
+        assertEquals(63, c.effectiveWater(), "hydrological stage must remain intact");
+        c.terrain = -7.3;
+        c.water = -4;
+        assertEquals(-7, c.effectiveLip());
+        c.cascade = false;
+        assertEquals(-4, c.effectiveLip());
+        c.seaFree = false;
+        assertEquals(HydroModel.SEA_WATER, c.effectiveLip());
+        c.kind = HydroField.POOL;
+        c.cascade = true;
+        assertEquals(-4, c.spillLip());
+    }
+
+    @Test void impactApronWidensOnlyDownstreamOfASteepDrop() {
+        assertEquals(0., HydroReach.cascadeSpread(75, 75, 64, 1.6));
+        assertEquals(0., HydroReach.cascadeSpread(75, 73, 72, 1.6));
+        double face = HydroReach.cascadeSpread(75, 65, 57, 1.6);
+        double apron = HydroReach.cascadeSpread(75, 58, 57, 1.6);
+        assertTrue(face > 0 && apron > face);
+        assertTrue(apron < HydroReach.cascadeSpread(75, 58, 57, 3.2));
+        assertTrue(HydroReach.cascadeSpread(300, -20, -20, 12) <= 3.4);
+    }
+
+    @Test void aRiftSpillFollowsTheWallAndItsScourCannotCutTheHighBank() {
+        var in = new Rifted(island(0, .35), 600, 616, 20, 1500);
+        var m = new HydroModel(in, 42);
+        var f = new HydroField(m);
+        int tested = 0, scour = 0;
+        for (var r : f.reachesIn(500, -1400, 720, 1400)) {
+            if (!r.wet || !r.intoSink(m)) continue;
+            var spill = r.spill(m);
+            if (spill == null) continue;
+            tested++;
+            assertSame(spill, r.spill(m));
+            int last = Integer.MAX_VALUE;
+            for (int level : spill.stages()) {
+                assertTrue(level <= last);
+                last = level;
+            }
+            int radius = spill.radius();
+            // Reconstruct the footprint independently. A scraped but still dry lip
+            // may bound a plunge pool, but must never seed a second disconnected pool.
+            int side = 2 * radius + 1;
+            int[] visit = new int[side * side];
+            visit[0] = radius * side + radius;
+            int queued = 1;
+            boolean[] reached = new boolean[visit.length];
+            reached[visit[0]] = true;
+            for (int j = 0; j < queued; j++) {
+                int cell = visit[j];
+                int x = spill.footX() + cell % side - radius;
+                int z = spill.footZ() + cell / side - radius;
+                double depth = spill.depth(x, z);
+                if (depth <= 0 || m.terrain.at(x, z) - depth > spill.stage() + 1e-8) continue;
+                for (int d : new int[]{1, -1, side, -side}) {
+                    if (reached[cell + d]) continue;
+                    reached[cell + d] = true;
+                    visit[queued++] = cell + d;
+                }
+            }
+            for (int dx = -radius; dx <= radius; dx++) for (int dz = -radius; dz <= radius; dz++) {
+                int x = spill.footX() + dx, z = spill.footZ() + dz;
+                double depth = spill.depth(x, z);
+                assertTrue(depth >= 0 && depth <= 4.5);
+                if (Math.hypot(dx, dz) >= radius || in.height(x,z) > spill.stage() + 4)
+                    assertEquals(0., depth);
+                if (depth > 0) {
+                    scour++;
+                    assertTrue(reached[(dz + radius) * side + dx + radius], "scour beyond a dry sill");
+                }
+            }
+        }
+        assertTrue(tested > 0, "missing incoming reaches");
+        assertTrue(scour > 0, "no live plunge footprints");
     }
 
     @Test void riftIsADrySinkAndRiversKeepTheirLevelToItsWall() {

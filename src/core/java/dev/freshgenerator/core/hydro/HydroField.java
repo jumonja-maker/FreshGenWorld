@@ -1,5 +1,6 @@
 package dev.freshgenerator.core.hydro;
 
+import dev.freshgenerator.core.GradientNoise;
 import java.util.ArrayList;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -54,6 +55,8 @@ public final class HydroField {
     private final boolean dryOnly;
     private final Tile emptyTile;
     private final WetlandRelief marsh;
+    private final CoastalBanks banks;
+    private final GradientNoise lakeFloor;
     public HydroField(HydroModel model) {
         this(model, false);
     }
@@ -63,6 +66,8 @@ public final class HydroField {
         HydroModel bound = dryOnly ? model.asDryOnly() : model;
         this.dryOnly = dryOnly;
         this.marsh = (!dryOnly && bound.inputs.wetlandRelief()) ? new WetlandRelief(bound.inputs, bound.seed) : null;
+        this.banks = new CoastalBanks(bound.terrain, bound.seed);
+        this.lakeFloor = new GradientNoise(bound.seed ^ 0x4C414B45464CL);
         this.current = new Epoch(bound);
         this.emptyTile = dryOnly
                 ? new Tile(new HydroReach[0], new HydroModel.Group[0], new HydroModel.Group[0],
@@ -121,6 +126,7 @@ public final class HydroField {
         /** Highest water within 8 blocks upstream of a wet channel column (its water elsewhere, NO_WATER when dry): above
          * the water in a riffle zone, where the flowing water of a step spreads one block above the lower water. */
         public int hold = HydroModel.NO_WATER;
+        boolean springMargin, cascade;
         /** Top water block of the water that sets wetDistance (the nearest river, pool or lake), or NO_WATER: the forest
          * counts its low-bank terms from it (code audit 24.11 F1: eight rays missed the water between them and took the
          * sea level beside a stream at Y75). */
@@ -132,7 +138,26 @@ public final class HydroField {
         public int playa = HydroModel.NO_WATER;
         /** 0 next to water, 1 from 28 blocks away (cave entrances keep clear of rivers and lakes). */
         public double dryBanks() { return HydroClimate.smooth(12, 28, wetDistance); }
+        double dryBankHeight() {
+            return water + (!cascade && hold > water
+                    ? Math.min(2, hold - water) + RIFFLE_BANK - 1 : 1.0);
+        }
         public boolean wet() { return water != HydroModel.NO_WATER && terrain <= water; }
+
+        /** A steep reach is supplied from above. Intermediate ledges must not
+         * become horizontal rows of self-replenishing water sources. */
+        public boolean fallingRun() {
+            return cascade && kind == RIVER && wet() && hold > water + 1;
+        }
+        /** On a falling reach the first lateral flow leaves the bed, not
+         * the notional river stage several blocks above the rock. Keep the
+         * upstream curtain separate from the lip it lands on. */
+        public int spillLip() {
+            return fallingRun() ? (int) Math.ceil(terrain) : water;
+        }
+        public int effectiveLip() {
+            return fallingRun() ? spillLip() : effectiveWater();
+        }
         /** Top water block including the native sea fill (every column below Y63 holds sea water in game, except
          * where the fill is off: seaFree). */
         public int effectiveWater() {
@@ -620,7 +645,7 @@ public final class HydroField {
         if (dryOnly) {
             HydroModel model = current.model;
             double h0 = model.terrain.at(x, z);
-            out.base = h0;
+            out.springMargin = out.cascade = false; out.base = h0;
             out.terrain = h0;
             out.water = HydroModel.NO_WATER;
             out.kind = NONE;
@@ -644,6 +669,33 @@ public final class HydroField {
     private void column(int x, int z, Column out, Local l, long k, int slot) {
         Memo m = l.memo;
         raw(x, z, out, l);
+        // A one-cell-deep riffle descending one level would touch the next
+        // water volume only along an edge. Cut one cell into its upstream
+        // bed. Never raise the tailwater or add a source over a dry bank.
+        if (out.kind == RIVER && out.wet() && out.terrain > out.water - 1
+                && out.effectiveWater() == out.water && !out.seaFree) {
+            Column neighbour = l.neighbour;
+            for (int d = 0; d < 4; d++) {
+                raw(x + NX[d], z + NZ[d], neighbour, l);
+                if (neighbour.wetIncludingSea() && neighbour.effectiveWater() == out.water - 1) {
+                    out.terrain = out.water - 1;
+                    break;
+                }
+            }
+        }
+        // On a steep falling run inside a rift/sink, do not leave a 1x1 closed floor pit surrounded on all
+        // four faces by higher rock: vanilla water pours into the dead-end pocket and starves the lower cascade.
+        if (out.fallingRun() && out.seaFree) {
+            Column neighbour = l.neighbour;
+            double minFloor = Double.POSITIVE_INFINITY;
+            for (int d = 0; d < 4; d++) {
+                raw(x + NX[d], z + NZ[d], neighbour, l);
+                minFloor = Math.min(minFloor, neighbour.terrain);
+            }
+            if (minFloor > out.terrain + 0.5 && Math.ceil(minFloor) > Math.ceil(out.terrain)) {
+                out.terrain = Math.min(out.water, minFloor);
+            }
+        }
         if (!out.wetIncludingSea()) {
             // Containment after the broad backwater shoulders (evaluate): undo carving at a dry water's edge.
             // Beside river and lake water (not the sea: the coast stays native) a natural bank rises above the water:
@@ -653,19 +705,46 @@ public final class HydroField {
             Column n = l.neighbour;
             int high = HydroModel.NO_WATER;
             double slope = 0, bank = Double.NEGATIVE_INFINITY;
+            boolean seep = false, channel = false;
+            double supported = Double.NEGATIVE_INFINITY, second = supported, adjacentCut = 0;
             for (int d = 0; d < 4; d++) {
                 raw(x + NX[d], z + NZ[d], n, l);
                 slope = Math.max(slope, Math.abs(n.base - out.base));
+                second = Math.max(second, Math.min(supported, n.terrain));
+                supported = Math.max(supported, n.terrain);
+                adjacentCut = Math.max(adjacentCut, n.base - n.terrain);
                 if (n.wetIncludingSea()) high = Math.max(high, n.effectiveWater());
+                if (n.wet()) {
+                    if (n.springMargin && n.hold == n.water) seep = true;
+                    else channel = true;
+                }
                 // Bank top over river and lake water: level with the water (a shelf), but a block above it in a riffle
                 // zone - the flowing water of a step spreads one block above the lower water for up to 8 blocks and
                 // ran over shelf-level banks and down the slope beyond (audit 24.11 V-2: seed 42 X250 Z-1560, 358
                 // blocks of water left the channels in 15 s; 274 from a step 161 -> 160 over a channel edge at 160).
                 // Below a cascade of steps of two blocks and more the spread of the step above lands two blocks over the
                 // water: the bank there stands two blocks above it.
-                if (n.wet()) bank = Math.max(bank, n.water + (n.hold > n.water ? Math.min(2, n.hold - n.water) + RIFFLE_BANK - 1 : 1.0));
+                // A cascade does not need a retaining wall up to the elevation
+                // of a lip several blocks upstream. Protect the local stage.
+                if (n.wet()) bank = Math.max(bank, n.dryBankHeight());
             }
-            if (high != HydroModel.NO_WATER) out.terrain = Math.max(out.terrain, Math.min(out.base, high + 1.0));
+            // A shallow spring margins into the native slope. Keep both
+            // containment passes on riffles and mixed shores.
+            // Where a deep valley meets the lateral reach boundary, a single
+            // untouched lattice sample can stand above all four eroded faces.
+            // A continuous crest or a rock pillar outside the cut is retained.
+            if (high == HydroModel.NO_WATER && adjacentCut > 2 && out.terrain > second + 2) {
+                double erosion = HydroClimate.smooth(2, 5, adjacentCut);
+                // One adjacent tooth does not anchor a cap. Keep ridges
+                // supported on two sides, and taper through the shoulder.
+                double cap = Math.min(supported + 2, second + 2.5);
+                out.terrain -= Math.max(0, out.terrain - cap) * erosion;
+            }
+            if (seep && !channel) {
+                double margin = high + Math.clamp(0.28 + slope + 0.17 * (out.base - high), .25, 1.0);
+                bank = Math.min(bank, margin);
+                out.terrain = Math.max(out.terrain, Math.min(out.base, margin));
+            } else if (high != HydroModel.NO_WATER) out.terrain = Math.max(out.terrain, Math.min(out.base, high + 1.0));
             if (bank > Double.NEGATIVE_INFINITY)
                 out.terrain = Math.max(out.terrain, Math.min(bank, out.base + Math.min(LEVEE_MAX, LEVEE + LEVEE_SLOPE * slope)));
         }
@@ -683,6 +762,7 @@ public final class HydroField {
         m.key[slot] = k;
     }
     private static void copy(Column a, Column b) {
+        b.springMargin = a.springMargin; b.cascade = a.cascade;
         b.base = a.base; b.terrain = a.terrain; b.water = a.water; b.kind = a.kind; b.channelDistance = a.channelDistance; b.wetDistance = a.wetDistance; b.width = a.width;
         b.hold = a.hold; b.nearWater = a.nearWater; b.seaFree = a.seaFree; b.playa = a.playa;
     }
@@ -691,7 +771,7 @@ public final class HydroField {
         Tile t = tile(x, z);
         HydroModel model = t.model;
         double h0 = model.terrain.at(x, z);
-        out.base = h0; out.terrain = h0; out.water = HydroModel.NO_WATER; out.kind = NONE; out.channelDistance = Double.POSITIVE_INFINITY;
+        out.springMargin = out.cascade = false; out.base = h0; out.terrain = h0; out.water = HydroModel.NO_WATER; out.kind = NONE; out.channelDistance = Double.POSITIVE_INFINITY;
         out.wetDistance = Double.POSITIVE_INFINITY; out.width = 0; out.nearWater = HydroModel.NO_WATER; out.playa = HydroModel.NO_WATER;
         out.seaFree = model.inputs.seaFree(x, z);
         double[] tmp = scratch.tmp, pr = scratch.pr, ev = scratch.ev;
@@ -786,6 +866,7 @@ public final class HydroField {
                 water = (int) ev[1];
                 hold = r.wet ? (int) ev[4] : HydroModel.NO_WATER;
                 out.width = r.width(arc);
+                out.cascade = r.wet && sunk && r.fromSink(model) && hold > water + 1;
                 kind = r.wet ? (ev[3] > 0 ? POOL : RIVER) : DRY;
                 if (!r.wet) water = HydroModel.NO_WATER;
             }
@@ -845,8 +926,29 @@ public final class HydroField {
         // Z1752, ground 147 beside 69; the base wall there falls 11 blocks). The cut grows with the distance from the edge
         // of the walls: the wall keeps its natural top and steepens below it.
         if (sunk && terrain < h0) {
+            // A distant, lower reach can cut through both sides of a higher
+            // channel before the bank pass. Keep the local cross-section.
+            if (owned && ownerWet && ownerCarve < water + .5) {
+                terrain = Math.max(terrain, Math.min(h0, Math.min(water, ownerCarve)));
+            } else if (!ownerWet && out.nearWater != HydroModel.NO_WATER && out.wetDistance < 18) {
+                double keep = 1 - HydroClimate.smooth(2, 18, out.wetDistance);
+                double shore = out.nearWater + .45 + Math.min(2., out.wetDistance * .55);
+                terrain += keep * Math.max(0., Math.min(h0, shore) - terrain);
+            }
+            // The analytic edge distance can jump at the end of a strand.
+            // A distant valley flank cannot excavate a dry, unrelated ledge
+            // merely because that column has entered the sink mask.
+            if (!owned && out.wetDistance > 3) {
+                double far = HydroClimate.smooth(3, 14, out.wetDistance);
+                terrain += far * Math.max(0, h0 - 1.5 - terrain);
+            }
             double inside = model.inputs.sinkInside(x, z);
-            if (inside < Double.POSITIVE_INFINITY) terrain = Math.max(terrain, h0 - SINK_EDGE_CUT * inside);
+            if (inside < Double.POSITIVE_INFINITY) {
+                double limit = h0 - SINK_EDGE_CUT * inside;
+                if (owned && ownerWet && kind == RIVER && ownerCarve < water && !out.cascade)
+                    limit = riverEdgeFloor(limit, water, out.channelDistance);
+                terrain = Math.max(terrain, limit);
+            }
         }
         // A river mouth fades out on the sea floor: the last reach runs on to its lattice node in the sea, and its bed
         // cut a straight trench across the shallows (seed 42 X2900 Z2482). The cut shrinks to nothing over the first
@@ -873,7 +975,11 @@ public final class HydroField {
         }
         for (HydroModel.Group g : t.lakes) {
             if (g.mask.contains(x, z)) {
-                if (water == HydroModel.NO_WATER || g.mask.level >= water) { water = g.mask.level; hold = water; kind = LAKE; }
+                if (water == HydroModel.NO_WATER || g.mask.level >= water) {
+                    water = g.mask.level; hold = water; kind = LAKE;
+                    if (!owned && !sunk && out.wetDistance > 3)
+                        terrain = shallowLakeFloor(g.mask, lakeFloor, x, z, terrain);
+                }
                 out.wetDistance = 0; out.nearWater = g.mask.level;
                 break;
             }
@@ -882,21 +988,77 @@ public final class HydroField {
         // filled to a block under the lowest floor round it. Merge seamlessly with any gorge-floor river passing under the fall
         // so the waterfall drops vertically into standing water with no dry sloping cliff ledges beneath the lip.
         if (sunk && (water == HydroModel.NO_WATER || kind == RIVER)) {
+            int spillLevel = HydroModel.NO_WATER, approachLevel = HydroModel.NO_WATER, jetHold = HydroModel.NO_WATER;
+            double spillBed = Double.POSITIVE_INFINITY, spillWidth = 0;
+            boolean fallingJet = false;
             for (HydroReach r : t.reaches) {
                 if (!r.wet || !r.inBox(x, z) || !r.intoSink(model)) continue;
-                double[] pool = r.riftPool(model);
-                if (pool == null) continue;
-                double d = Math.hypot(x - pool[0], z - pool[1]);
-                if (d >= pool[2]) continue;
-                double u = d / pool[2], bed = pool[3] - 1 - HydroReach.POOL_DEPTH * (1 - u * u);
-                terrain = Math.min(terrain, bed);
-                int lvl = water == HydroModel.NO_WATER ? (int) pool[3] : Math.min(water, (int) pool[3]);
-                water = lvl; hold = lvl; kind = POOL;
-                out.wetDistance = 0; out.nearWater = lvl; out.width = Math.max(out.width, 2 * pool[2]);
-                break;
+                HydroReach.Spill spill = r.spill(model);
+                if (spill == null) continue;
+                r.project(x, z, pr);
+                double scour = spill.depth(x, z);
+                int brink = r.waterLevel(model, spill.start());
+                double fall = spill.impact(brink, h0);
+                double half = spill.halfWidth() + fall * 1.25;
+                boolean jet = pr[1] >= spill.start() - 1 && pr[0] <= half;
+                if (!jet && scour <= 0) continue;
+                int level = jet ? spill.level(pr[1]) : spill.stage();
+                double bed = h0 - scour;
+                if (jet) {
+                    // Let water fall down the wall instead of raising it. Do not
+                    // excavate a cylindrical socket in an intervening ridge.
+                    level = Math.min(level, (int) Math.floor(h0));
+                    double f = pr[0] / half;
+                    double core = 1 - f * f;
+                    double groove = fall * core * core;
+                    bed = Math.min(bed, Math.max(h0 - 5 - 3 * groove,
+                            Math.min(h0 - 3.5 * groove, level - .15 - core)));
+                    // A diagonal step can stand above the centreline. Carry
+                    // moving water at the eroded rock face instead of skipping
+                    // the cell and leaving the next landing isolated.
+                    if (fall > 0 && bed > level && bed <= brink - 2 && bed > spill.stage() + 1)
+                        level = (int) Math.ceil(bed);
+                }
+                if (bed > level) {
+                    terrain = Math.min(terrain, bed);
+                    continue;
+                }
+                // On the first step of a spill, the incoming sheet may renew
+                // sources a block above the lower pool. Keep the upstream
+                // elevation for its dry shoulder, never for the water itself.
+                if (jet && pr[1] <= r.sinkArc(model))
+                    approachLevel = Math.max(approachLevel, brink);
+                // Falling jet cells perched high on a vertical rift cliff above the plunge pool must stay
+                // falling/flowing (never static water:0 sources that pour sideways over dry ledges).
+                if (jet && level > spill.stage() + 1 && brink > level + 1) {
+                    fallingJet = true;
+                    jetHold = Math.max(jetHold, brink);
+                }
+                spillLevel = spillLevel == HydroModel.NO_WATER ? level : Math.min(level, spillLevel);
+                spillBed = Math.min(spillBed, bed);
+                spillWidth = Math.max(spillWidth, 2 * spill.halfWidth());
+            }
+            if (spillLevel != HydroModel.NO_WATER) {
+                if (water == HydroModel.NO_WATER) {
+                    terrain = spillBed;
+                    water = spillLevel;
+                    if (fallingJet && jetHold > water + 1) {
+                        hold = Math.max(water, jetHold);
+                        kind = RIVER;
+                        out.cascade = true;
+                    } else {
+                        hold = Math.max(water, approachLevel);
+                        kind = POOL;
+                    }
+                } else {
+                    terrain = Math.min(terrain, spillBed);
+                }
+                out.wetDistance = 0;
+                out.nearWater = water;
+                out.width = Math.max(out.width, spillWidth);
             }
         }
-        // Oxbow lakes (HydroReach.oxbow): a crescent of still water beside a wide lowland river, never in a channel.
+
         if (!owned && water == HydroModel.NO_WATER) {
             double[] bed = scratch.pr;
             for (int q = 0; q < count; q++) {
@@ -965,6 +1127,18 @@ public final class HydroField {
         if (!sunk && (water == HydroModel.NO_WATER || kind == RIVER)) for (int q = 0; q < count; q++) {
             HydroReach head = found[q];
             if (head.headRun <= 0 || tmp[2 * q] > 14) continue;
+            if (water == HydroModel.NO_WATER && tmp[2 * q + 1] < 2) {
+                HydroReach.Swale swale = head.approach(model);
+                if (swale != null && swale.stage() >= HydroModel.SEA_WATER) {
+                    // A dry donor may have a deeper synthetic bed than its
+                    // perennial continuation. Regrade that approach within the
+                    // original ground, before solving the neighbouring banks.
+                    double influence = 1 - HydroClimate.smooth(4, 13, tmp[2 * q]);
+                    double sill = swale.stage() + 1.05;
+                    terrain += influence * Math.max(0, Math.min(h0, sill) - terrain);
+                    terrain = swale.erode(x, z, terrain);
+                }
+            }
             HydroReach.Seep pool = head.seep(model);
             if (pool == null || water != HydroModel.NO_WATER && water != pool.water()) continue;
             double r2 = pool.radiusSquared(x, z);
@@ -977,7 +1151,8 @@ public final class HydroField {
                 }
                 continue;
             }
-            terrain = Math.min(terrain, pool.water() - 0.5 - 1.8 * (1 - r2));
+            terrain = Math.min(terrain, pool.water() - .22 - .95 * (1 - r2));
+            out.springMargin = true;
             if (water == HydroModel.NO_WATER) {
                 water = hold = pool.water();
                 kind = POOL;
@@ -1024,9 +1199,36 @@ public final class HydroField {
             if (p != null && p.contains(x, z)) { out.playa = p.level; break; }
         }
         if (marsh != null && !sunk) marsh.apply(x,z,out);
+        if (!sunk && h0 > HydroModel.SEA_LEVEL && h0 < CoastalBanks.TOP) banks.apply(x, z, out);
+        if (!sunk && h0 < HydroModel.SEA_WATER && h0 > CoastalBanks.SHELF_BOTTOM)
+            banks.shallows(x, z, out);
         for (int q = 0; q < count; q++) found[q] = null;
     }
 
+
+    // Soft depressions inside an already filled shallow basin. Leave the first
+    // submerged step and the edge of every excluded channel at their old height.
+    static double shallowLakeFloor(HydroLakes.Mask lake, GradientNoise noise, int x, int z, double bed) {
+        double depth = lake.level - bed;
+        if (lake.count <= 800 || lake.depthMean >= 3.25 || depth <= .75 || depth >= 3.5
+                || bed <= HydroModel.SEA_LEVEL) return bed;
+        double patch = noise.value(x / 23., z / 23.);
+        if (patch <= .02 || !lake.contains(x - 1,z) || !lake.contains(x + 1,z)
+                || !lake.contains(x,z - 1) || !lake.contains(x,z + 1)) return bed;
+        double weight = HydroClimate.smooth(800, 2800, lake.count)
+                * (1 - HydroClimate.smooth(2, 3.25, lake.depthMean))
+                * HydroClimate.smooth(.75, 1.35, depth) * (1 - HydroClimate.smooth(2.5, 3.5, depth));
+        return Math.max(HydroModel.SEA_LEVEL, bed - .9 * weight * HydroClimate.smooth(.02, .44, patch));
+    }
+
+    // At a bend the wall limit can round the only face-connected bed cell up
+    // to dry ground. The bank pass then seals it permanently. Allow one voxel
+    // of incision only where the wet centreline can intersect this cell
+    // (half its diagonal). Keep the original bed and water level as bounds.
+    static double riverEdgeFloor(double limit, int water, double distance) {
+        if (distance * distance > .5 || limit <= water || limit >= water + 1.) return limit;
+        return Math.max(water - .125, limit - 1.);
+    }
 
     static boolean towerBank(double rise, double distance, double bed, double water) {
         return rise > 0 && distance > 1.25 && rise > Math.max(1, water - bed + .5);

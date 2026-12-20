@@ -1,4 +1,4 @@
-"""Check the current Minecraft 26.4.1 package against the published 0.9.0 release JAR.
+"""Check the selected Minecraft package against the published 0.9.0 release JAR.
 
 Package and emitted-graph contract only; native measurements are separate
 (FreshGenerator-Workspace/caves-0.9.0-2026-11-18, labels v091-*).
@@ -9,11 +9,12 @@ import io
 import json
 import os
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = '1.0.5'
+VERSION = '1.0.6'
 MINECRAFT_VERSION = '26.4.1'
+API_FLOORS = {'26.4': '>=0.169.0', '26.4.1': '>=0.170.0'}
 CANDIDATE = ROOT / f'build/libs/FreshGenerator-Fabric-{MINECRAFT_VERSION}-{VERSION}.jar'
 BASELINE = ROOT.parent / 'FreshGenerator-Workspace/release-0.9.1/baseline-0.9.0-alpha.1.jar'
 DIST_BASELINE = ROOT / 'dist/FreshGenerator-Fabric-26.3-0.9.0-alpha.1.jar'
@@ -82,7 +83,8 @@ ROAD_PACKAGES = (CLASS + 'road/', CLASS + 'core/road/')
 ROAD_ADDED = frozenset({'data/freshgenerator/worldgen/structure_set/' + n + '.json' for n in ('villages', 'pillager_outposts')}
                        | {'data/freshgenerator/worldgen/' + r + '/village_roads.json' for r in ('feature', 'placed_feature')}
                        | {CLASS + 'village/' + n + '.class' for n in ('VillageExpansion','VillageExpansion$Limits',
-                           'VillageDetails','VillageDetails$Tagged','VillageResidents','VillageDistrict','VillageHousing','VillageFixtures')}
+                           'VillageDetails','VillageDetails$Tagged','VillageResidents','VillageDistrict','VillageHousing','VillageFixtures',
+                           'VillagePassages')}
                        | {CLASS + 'mixin/' + n + '.class' for n in ('VillageJigsawDepthMixin','VillageJigsawPlotMixin','VillageDetailsMixin','VillageOakMixin','VillageOccupancyMixin')}
                        # code audits 25.11: no native lava lake on a road
                        | {CLASS + 'mixin/RoadLakeMixin.class', CLASS + 'mixin/RoadLanternMixin.class'}
@@ -239,6 +241,16 @@ WORLD_EDITOR_ADDED = frozenset({
     CLASS + 'mixin/MinecraftServerWorldConfigMixin.class',
     CLASS + 'mixin/TerraBlenderCompatMixin.class',
     CLASS + 'mixin/VillageWaterMixin$1.class',
+})
+# 26.4.1: fit bamboo and garden patches, finalize centre-chunk support during FEATURES.
+SUPPORT_MIXINS = ('BambooGrowthMixin', 'GardenPatchMixin', 'VegetationSupportMixin', 'VillagePileMixin', 'MineshaftRoofMixin',
+                  'GeodeFloodMixin', 'BadlandsBandAccessor')
+SUPPORT_ADDED = frozenset(CLASS + 'mixin/' + name + '.class' for name in SUPPORT_MIXINS) | frozenset({
+    # Forest placements reserve the predicted crown before writing any blocks.
+    CLASS + 'forest/CrownCompetition.class',
+    CLASS + 'forest/CrownCompetition$Anchor.class',
+    CLASS + 'forest/CrownCompetition$Guide.class',
+    CLASS + 'forest/CrownCompetition$Rival.class',
 })
 LEAVES_WIND_ADDED = frozenset(
     set(LEAVES_WIND_TEXTURES)
@@ -440,6 +452,8 @@ def validate_leaves_wind(archive, names):
     common = set(config['mixins'])
     client = set(config['client'])
     require({'client.' + n for n in LEAVES_WIND_CLIENT_MIXINS} <= client, 'Missing FallingParticlesLeavesBlockMixin')
+    for name in SUPPORT_MIXINS:
+        require(config['mixins'].count(name) == 1, f'Missing or duplicate terrain support hook: {name}')
     require(not (common & client), 'Mixins registered twice across logical sides')
     require(not any(n.startswith('client.') for n in common | set(config.get('server', ()))),
             'Client-only mixin on the dedicated server')
@@ -451,7 +465,84 @@ def validate_leaves_wind(archive, names):
                 and png.endswith(b'IEND\xaeB`\x82') and b'IDAT' in png, f'Invalid RGBA texture: {name}')
 
 
-def validate(candidate=CANDIDATE, baseline=None):
+# JVM 25 ClassFile constant pool. Only the UTF-8 name referenced by this_class
+# is needed. Compare its original bytes to the ASCII paths used by this project.
+_CP_SIZE = {3: 4, 4: 4, 5: 8, 6: 8, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4,
+            15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+
+
+def check_class_name(name, data):
+    error = f'Malformed Java 25 class: {name}'
+    require(len(data) >= 10 and data[:8] == b'\xca\xfe\xba\xbe\x00\x00\x00\x45', error)
+    count = int.from_bytes(data[8:10], 'big')
+    index, pos = 1, 10
+    classes, strings = {}, {}
+    while index < count:
+        require(pos + 3 <= len(data), error)
+        tag = data[pos]
+        pos += 1
+        if tag in (1, 7):
+            value = int.from_bytes(data[pos:pos + 2], 'big')
+            pos += 2
+            if tag == 7:
+                classes[index] = value
+            else:
+                strings[index] = (pos, pos + value)
+                pos += value
+        else:
+            require(tag in _CP_SIZE, error)
+            pos += _CP_SIZE[tag]
+            if tag in (5, 6):  # long and double reserve the following slot
+                index += 1
+        index += 1
+    require(index == count and pos + 14 <= len(data), error)
+    this_class = int.from_bytes(data[pos + 2:pos + 4], 'big')
+    name_index = classes.get(this_class)
+    require(name_index in strings, error)
+    start, end = strings[name_index]
+    require(data[start:end] == name[:-6].encode('utf-8'), f'Wrong this_class for {name}')
+
+
+def class_manifest(build_dir):
+    '''Fingerprint compiler outputs, never classes extracted from the candidate.'''
+    expected = {}
+    for source_set in ('main', 'core'):
+        root = build_dir / 'classes/java' / source_set
+        files = sorted(root.rglob('*.class'))
+        require(files, f'Missing compiled {source_set} classes under {root}. Build first or pass --build-dir.')
+        for file in files:
+            name = file.relative_to(root).as_posix()
+            require(name not in expected, f'Duplicate compiled class: {name}')
+            expected[name] = hashlib.sha256(file.read_bytes()).hexdigest()
+    return expected
+
+
+def validate_runtime(archive, entries, build_dir):
+    expected = class_manifest(build_dir)
+    actual = {name for name in entries if name.endswith('.class')}
+    require(actual == expected.keys(), f'Compiled class inventory mismatch: {sorted(actual ^ expected.keys())}')
+    for name, digest in expected.items():
+        check_class_name(name, archive.read(name))
+        require(entries[name] == digest, f'Compiled bytecode mismatch: {name}')
+
+    metadata = json.loads(archive.read('fabric.mod.json'))
+    targets = [name for group in metadata['entrypoints'].values() for name in group]
+    for config in metadata['mixins']:
+        rules = json.loads(archive.read(config))
+        hooks = [hook for side in ('mixins', 'client', 'server') for hook in rules.get(side, ())]
+        require(len(hooks) == len(set(hooks)), f'Duplicate mixin in {config}')
+        targets.extend(f"{rules['package']}.{hook}" for hook in hooks)
+        if 'plugin' in rules:
+            targets.append(rules['plugin'])
+        trusted = build_dir / 'resources/main' / config
+        require(rules == json.loads(trusted.read_text(encoding='utf-8')), f'Changed loader rules: {config}')
+    for name in targets:
+        require(name.replace('.', '/') + '.class' in actual, f'Missing loader target: {name}')
+    return expected
+
+
+def validate(candidate=CANDIDATE, baseline=None, build_dir=ROOT / 'build', minecraft_version=MINECRAFT_VERSION):
+    build_dir = Path(build_dir)
     candidate = Path(candidate)
     contract = baseline_contract(baseline)
     old, old_meta = contract['entries'], contract['metadata']
@@ -486,7 +577,8 @@ def validate(candidate=CANDIDATE, baseline=None):
                 and CLASS + 'client/FreshWorldPresetEditor.class' in world_editor_client,
                 'Interactive FreshGenWorld editor screen missing')
         expected_added = expected_added | UNDERGROUND_ADDED | LAND_BIOME_ADDED | MC264_ADDED | TREE_ADDED | tree_classes
-        expected_added |= LEAVES_WIND_ADDED | WORLD_EDITOR_ADDED | world_editor_client
+        require(CLASS + 'underground/FloodedGeode.class' in underground, 'Missing ocean geode support')
+        expected_added |= SUPPORT_ADDED | LEAVES_WIND_ADDED | WORLD_EDITOR_ADDED | world_editor_client
         require(added - hydro_classes - world - underground == expected_added, f'Unreviewed additions: {sorted((added - hydro_classes - world - underground) ^ expected_added)}')
         validate_leaves_wind(z, names)
         changed = {n for n in set(old) & set(new) if old[n] != new[n]}
@@ -571,34 +663,41 @@ def validate(candidate=CANDIDATE, baseline=None):
             require(all(P + 'landscape/climate/warp_field_' + a in text for a in 'xz') and P + 'landscape/climate/warp_x' in text, f'{name} warp layers')
         meta = decode('fabric.mod.json'); old_meta['version'] = VERSION
         # 0.9.1 release: only the player-facing description changes besides the version.
-        require(meta.get('description', '').startswith(f'Natural world generation for Minecraft {MINECRAFT_VERSION}: great snow massifs'), 'Release description')
+        require(meta.get('description', '').startswith(f'Natural world generation for Minecraft {minecraft_version}: great snow massifs'), 'Release description')
         old_meta['description'] = meta.get('description')
         # The snow line (user request 05.12): a client entry point receives the server's snow line for the weather.
         old_meta['entrypoints'] = dict(old_meta['entrypoints'], client=['dev.freshgenerator.client.FreshGeneratorClient'])
-        old_meta['depends'] = dict(old_meta['depends'], **{'minecraft': MINECRAFT_VERSION, 'fabric-api': '>=0.170.0'})
+        old_meta['depends'] = dict(old_meta['depends'], **{'minecraft': minecraft_version, 'fabric-api': API_FLOORS[minecraft_version]})
         require(meta == old_meta, 'Unexpected mod metadata changes')
         require(MANIFEST not in new, 'Build-only manifest inside game JAR')
-        manifest = json.loads((ROOT / 'build/generated/worldgen' / MANIFEST).read_text(encoding='utf8'))
+        classes = validate_runtime(z, new, build_dir)
+        manifest = json.loads((build_dir / 'generated/worldgen' / MANIFEST).read_text(encoding='utf8'))
+        require(manifest['minecraft'] == minecraft_version, 'Generated pack targets another Minecraft version')
         data = {n: h for n, h in new.items() if n.startswith('data/')}
         require(manifest['generated_sha256'] == data and manifest['generated_entries'] == len(data), 'Manifest inventory differs')
         require(manifest['default_world_preset'] == 'minecraft:normal', 'Default world selection changed')
         validate_tree_resources(set(names), decode)
-        return dict(version=VERSION, sha256=hashlib.sha256(candidate.read_bytes()).hexdigest(), generated_resources=len(data),
+        return dict(version=VERSION, minecraft=minecraft_version, sha256=hashlib.sha256(candidate.read_bytes()).hexdigest(), generated_resources=len(data),
+                    compiled_class_manifest=classes,
                     added=sorted(expected_added), hydrology_classes=sorted(hydro_classes), changed=sorted(expected_changed),
                     scope='Package and emitted graph contract; native measurements are separate')
 
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--candidate', type=Path, default=CANDIDATE, help=f'Built mod (default {CANDIDATE.name})')
+    p.add_argument('--minecraft-version', choices=API_FLOORS, default=MINECRAFT_VERSION)
+    p.add_argument('--candidate', type=Path, help='Built mod (defaults to the selected target in build/libs)')
     p.add_argument('--baseline', type=Path, help=f'Published 0.9.0-alpha.1 JAR. Defaults to {BASELINE_ENV}, '
                    f'then dist/{DIST_BASELINE.name}, then the sibling FreshGenerator-Workspace baseline, then the pinned manifest. '
                    f'Required SHA-256 {BASELINE_SHA}.')
+    p.add_argument('--build-dir', type=Path, default=ROOT / 'build',
+                   help='Trusted Gradle output tree for this candidate (classes, loader rules and worldgen).')
     p.add_argument('--output', type=Path)
     a = p.parse_args()
     try:
-        r = validate(a.candidate, a.baseline)
-    except (OSError, AssertionError) as exc:
+        candidate = a.candidate or a.build_dir / f'libs/FreshGenerator-Fabric-{a.minecraft_version}-{VERSION}.jar'
+        r = validate(candidate, a.baseline, a.build_dir, a.minecraft_version)
+    except (OSError, AssertionError, BadZipFile, ValueError, KeyError) as exc:
         p.error(str(exc))
     if a.output: a.output.parent.mkdir(parents=True, exist_ok=True); a.output.write_text(json.dumps(r, indent=2) + '\n')
     print(json.dumps(r, indent=2))

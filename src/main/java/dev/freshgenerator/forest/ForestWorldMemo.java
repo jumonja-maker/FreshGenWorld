@@ -48,6 +48,30 @@ public final class ForestWorldMemo {
      * biome pools, and adapted tree variants): built once per RandomState instead of once per decorated chunk. */
     volatile boolean catalogReady, metadataReady;
     DensitySampler heightSampler, temperatureSampler, moistureSampler;
+    final ConcurrentHashMap<Long,CrownCompetition.Guide> guides = new ConcurrentHashMap<>();
+    final ConcurrentHashMap<Long,List<CrownCompetition.Anchor>> competition = new ConcurrentHashMap<>();
+    private volatile Map<PlacedFeature,Integer> canopyOrder;
+    Map<PlacedFeature,Integer> canopyOrder(net.minecraft.world.level.chunk.ChunkGenerator generator) {
+        var existing=canopyOrder;if(existing!=null)return existing;
+        synchronized(this) {
+            if(canopyOrder!=null)return canopyOrder;
+            var stages=net.minecraft.world.level.biome.FeatureSorter.buildFeaturesPerStep(
+                    List.copyOf(generator.getBiomeSource().possibleBiomes()),
+                    biome->generator.getBiomeGenerationSettings(biome).features(),true);
+            int i=net.minecraft.world.level.levelgen.GenerationStep.Decoration.VEGETAL_DECORATION.ordinal();
+            Map<PlacedFeature,Integer> m=new IdentityHashMap<>();
+            if(i<stages.size()){
+                var placed=stages.get(i).features();
+                for(int index=0;index<placed.size();index++){
+                    var feature=placed.get(index);
+                    if(nativeCounts.containsKey(feature))m.put(feature,index);
+                }
+            }
+            return canopyOrder=Collections.unmodifiableMap(m);
+        }
+    }
+
+
     Set<PlacedFeature> features;
     Map<PlacedFeature, String> understory;
     Map<String, PlacedFeature> variants;
@@ -182,10 +206,14 @@ public final class ForestWorldMemo {
             // Mod land biomes (LandBiomeRules, WarmForestBand, SnowLine): the forest model reads the actual stored
             // land biome (alpine_heath, dry_woodland, fen, monsoon_forest, cloud_forest, mire, tundra, cold_steppe...)
             // so ecotones blend across them and bogs/steppes/tundra are not overgrown with source forest density.
-            var islands=dev.freshgenerator.landform.IslandBiomes.forFallback(state,generator.generatorSettings().value(),multi);
+            // Only decoration obtains this resolver from ForestEnvironment. Unlike a
+            // server-thread biome preview, its answer is cached for all later trees.
+            // Resolve the land and shore even when the neighbour hasn't decorated
+            // yet. Both steps use the terrain model, never a neighbouring chunk.
+            var islands=dev.freshgenerator.landform.IslandBiomes.of(state,generator.generatorSettings().value(),multi);
             var ground=hydrology==null?null:hydrology.model().terrain();
             if(islands!=null&&ground!=null){
-                var coast=dev.freshgenerator.hydrology.CoastBiomes.of(state,generator.generatorSettings().value(),multi,hydrology,true);
+                var coast=dev.freshgenerator.hydrology.CoastBiomes.of(state,generator.generatorSettings().value(),multi,hydrology);
                 var forms=dev.freshgenerator.landform.LandformDensity.boundWorld(state);
                 source=(qx,qy,qz)->{
                     int bx=(qx<<2)+2,bz=(qz<<2)+2;
@@ -267,11 +295,26 @@ public final class ForestWorldMemo {
         return source;
     }
 
-    /** Both forest cover grids sample the actual surface, including mountain belts above Y80. */
+    /** Generation uses the same resolved surface as the local stand. A preview used
+     * during live growth must never start a coastline search or seed this grid.
+     * Each vertex samples a terrain field, without loading or decorating any chunk. */
     private NoiseBiomeResolver surfaceResolver(RandomState state,
             net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator,
-            dev.freshgenerator.core.hydro.HydroField hydrology) {
-        return macroResolver(state, generator, hydrology);
+            dev.freshgenerator.core.hydro.HydroField hydrology, boolean worldgen) {
+        if (!worldgen || hydrology == null) return macroResolver(state, generator, hydrology);
+        var source = resolver(state, generator, hydrology);
+        var terrain = hydrology.model().terrain();
+        return (qx, ignored, qz) -> {
+            double ground = terrain.at((qx << 2) + 2, (qz << 2) + 2);
+            int qy = ((int) Math.floor(ground)) >> 2;
+            return biome(qx, qy, qz, source);
+        };
+    }
+
+    /** Vertex X is in 32-block cells. Its sign bits are redundant at both world
+     * borders. Toggling the high bit separates previews and complete answers. */
+    static long vertexKey(int gx, int gz, boolean worldgen) {
+        return mix(((long) gx << 32) ^ (gz & 0xFFFFFFFFL) ^ (worldgen ? Long.MIN_VALUE : 0L));
     }
 
     /** Smooth macro-forest interiority [0..1] sampled across 64- and 128-block rings on a 32-block grid
@@ -279,13 +322,19 @@ public final class ForestWorldMemo {
     public double macroInteriority(RandomState state,
             net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator,
             dev.freshgenerator.core.hydro.HydroField hydrology, int x, int z) {
+        return macroInteriority(state, generator, hydrology, x, z, false);
+    }
+
+    public double macroInteriority(RandomState state,
+            net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator,
+            dev.freshgenerator.core.hydro.HydroField hydrology, int x, int z, boolean worldgen) {
         int gx = Math.floorDiv(x, 32), gz = Math.floorDiv(z, 32);
         double fx = (x - (gx << 5)) / 32.0, fz = (z - (gz << 5)) / 32.0;
-        var source = surfaceResolver(state, generator, hydrology);
-        double i00 = interiorityAtVertex(gx, gz, source);
-        double i10 = interiorityAtVertex(gx + 1, gz, source);
-        double i01 = interiorityAtVertex(gx, gz + 1, source);
-        double i11 = interiorityAtVertex(gx + 1, gz + 1, source);
+        var source = surfaceResolver(state, generator, hydrology, worldgen);
+        double i00 = interiorityAtVertex(gx, gz, source, worldgen);
+        double i10 = interiorityAtVertex(gx + 1, gz, source, worldgen);
+        double i01 = interiorityAtVertex(gx, gz + 1, source, worldgen);
+        double i11 = interiorityAtVertex(gx + 1, gz + 1, source, worldgen);
         double a = i00 + (i10 - i00) * fx;
         double b = i01 + (i11 - i01) * fx;
         return Math.clamp(a + (b - a) * fz, 0.0, 1.0);
@@ -297,9 +346,15 @@ public final class ForestWorldMemo {
     public double cherryInteriority(RandomState state,
             net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator,
             dev.freshgenerator.core.hydro.HydroField hydrology, int x, int z) {
+        return cherryInteriority(state, generator, hydrology, x, z, false);
+    }
+
+    public double cherryInteriority(RandomState state,
+            net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator generator,
+            dev.freshgenerator.core.hydro.HydroField hydrology, int x, int z, boolean worldgen) {
         int gx = Math.floorDiv(x, 32), gz = Math.floorDiv(z, 32);
         double fx = (x - (gx << 5)) / 32.0, fz = (z - (gz << 5)) / 32.0;
-        var source = surfaceResolver(state, generator, hydrology);
+        var source = surfaceResolver(state, generator, hydrology, worldgen);
         double sum = 0;
         for (int i = 0; i <= 1; i++) for (int j = 0; j <= 1; j++) {
             double score = 0;
@@ -321,27 +376,27 @@ public final class ForestWorldMemo {
                 : 0.65 * dev.freshgenerator.core.ForestStandModel.forestCoverWeight(id);
     }
 
-    private float interiorityAtVertex(int gx, int gz, NoiseBiomeResolver source) {
-        long key = mix(((long) gx << 32) ^ (gz & 0xFFFFFFFFL));
+    private float interiorityAtVertex(int gx, int gz, NoiseBiomeResolver source, boolean worldgen) {
+        long key = vertexKey(gx, gz, worldgen);
         Float hit = interiorityGrid.get(key);
         if (hit != null) return hit;
-        double center = forestCoverAtVertex(gx, gz, source);
-        double r1 = (forestCoverAtVertex(gx + 2, gz, source) + forestCoverAtVertex(gx - 2, gz, source)
-                + forestCoverAtVertex(gx, gz + 2, source) + forestCoverAtVertex(gx, gz - 2, source)
-                + forestCoverAtVertex(gx + 1, gz + 1, source) + forestCoverAtVertex(gx - 1, gz + 1, source)
-                + forestCoverAtVertex(gx + 1, gz - 1, source) + forestCoverAtVertex(gx - 1, gz - 1, source)) / 8.0;
-        double r2 = (forestCoverAtVertex(gx + 4, gz, source) + forestCoverAtVertex(gx - 4, gz, source)
-                + forestCoverAtVertex(gx, gz + 4, source) + forestCoverAtVertex(gx, gz - 4, source)
-                + forestCoverAtVertex(gx + 3, gz + 3, source) + forestCoverAtVertex(gx - 3, gz + 3, source)
-                + forestCoverAtVertex(gx + 3, gz - 3, source) + forestCoverAtVertex(gx - 3, gz - 3, source)) / 8.0;
+        double center = forestCoverAtVertex(gx, gz, source, worldgen);
+        double r1 = (forestCoverAtVertex(gx + 2, gz, source, worldgen) + forestCoverAtVertex(gx - 2, gz, source, worldgen)
+                + forestCoverAtVertex(gx, gz + 2, source, worldgen) + forestCoverAtVertex(gx, gz - 2, source, worldgen)
+                + forestCoverAtVertex(gx + 1, gz + 1, source, worldgen) + forestCoverAtVertex(gx - 1, gz + 1, source, worldgen)
+                + forestCoverAtVertex(gx + 1, gz - 1, source, worldgen) + forestCoverAtVertex(gx - 1, gz - 1, source, worldgen)) / 8.0;
+        double r2 = (forestCoverAtVertex(gx + 4, gz, source, worldgen) + forestCoverAtVertex(gx - 4, gz, source, worldgen)
+                + forestCoverAtVertex(gx, gz + 4, source, worldgen) + forestCoverAtVertex(gx, gz - 4, source, worldgen)
+                + forestCoverAtVertex(gx + 3, gz + 3, source, worldgen) + forestCoverAtVertex(gx - 3, gz + 3, source, worldgen)
+                + forestCoverAtVertex(gx + 3, gz - 3, source, worldgen) + forestCoverAtVertex(gx - 3, gz - 3, source, worldgen)) / 8.0;
         float value = (float) Math.clamp(0.15 * center + 0.40 * r1 + 0.45 * r2, 0.0, 1.0);
         if (interiorityGrid.size() > 32768) interiorityGrid.clear();
         interiorityGrid.put(key, value);
         return value;
     }
 
-    private float forestCoverAtVertex(int gx, int gz, NoiseBiomeResolver source) {
-        long key = mix(((long) gx << 32) ^ (gz & 0xFFFFFFFFL));
+    private float forestCoverAtVertex(int gx, int gz, NoiseBiomeResolver source, boolean worldgen) {
+        long key = vertexKey(gx, gz, worldgen);
         Float hit = forestCoverGrid.get(key);
         if (hit != null) return hit;
         // surfaceResolver chooses the height from terrain when available.

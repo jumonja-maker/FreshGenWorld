@@ -28,6 +28,20 @@ public final class TallIceSpikes {
         int height = MIN_HEIGHT + random.nextInt(SPREAD);
         int width = height / 4 + random.nextInt(2);
         if (width > 1 && random.nextInt(GIANT_ONE_IN) == 0) pos = pos.above(GIANT_MIN + random.nextInt(GIANT_SPREAD));
+        // A spike placed by a neighbouring chunk may arrive *after* the
+        // street owner's feature pass. Reserve the intersecting columns before
+        // writing either half of the cone, so its crown cannot hang over a hole.
+        int span = width * 2 + 1;
+        boolean[] keep = new boolean[span * span];
+        for (int a = -width; a <= width; a++) for (int b = -width; b <= width; b++) {
+            double radius = Math.hypot(Math.abs(a) - .25, Math.abs(b) - .25);
+            if (radius > width) continue;
+            int rise = (int) Math.ceil(height * (1 - radius / width));
+            int low = Math.abs(a) <= 1 && Math.abs(b) <= 1 ? PILLAR_FLOOR + 1 : pos.getY() - rise;
+            keep[(a + width) * span + b + width] = passage(level, pos.getX() + a, pos.getZ() + b,
+                    low, pos.getY() + rise);
+        }
+        if (keep[width * span + width]) return false;
         for (int k = 0; k < height; k++) {
             float f = (1.0F - (float) k / height) * width;
             int l = Mth.ceil(f);
@@ -36,6 +50,7 @@ public final class TallIceSpikes {
                 for (int n = -l; n <= l; n++) {
                     float h = Mth.abs(n) - 0.25F;
                     if ((m == 0 && n == 0 || !(g * g + h * h > f * f)) && (m != -l && m != l && n != -l && n != l || !(random.nextFloat() > 0.75F))) {
+                        if (keep[(m + width) * span + n + width]) continue;
                         BlockPos up = pos.offset(m, k, n);
                         if (free(level, up, canReplace)) level.setBlock(up, ice, 3);
                         if (k != 0 && l > 1) {
@@ -48,6 +63,7 @@ public final class TallIceSpikes {
         }
         int r = Math.max(0, Math.min(1, width - 1));
         for (int a = -r; a <= r; a++) for (int b = -r; b <= r; b++) {
+            if (keep[(a + width) * span + b + width]) continue;
             BlockPos p = pos.offset(a, -1, b);
             // The corner columns break into pieces (native); the others reach the ground unbroken. The native run of 50
             // blocks never ended under the native pillar (10-39 + 0-3); the pillar here is up to 56 blocks, and its last
@@ -65,6 +81,16 @@ public final class TallIceSpikes {
         }
         return true;
     }
+    static boolean passage(net.minecraft.world.level.BlockGetter level, int x, int z, int low, int high) {
+        BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+        for (int y = high; y >= low - 2; --y) {
+            BlockState s = level.getBlockState(at.set(x, y, z));
+            if (s.is(net.minecraft.world.level.block.Blocks.DIRT_PATH)
+                    || s.is(net.minecraft.tags.BlockTags.DOORS)) return true;
+        }
+        return false;
+    }
+
     /** Whether the spike may take a block: air, the configured replaceable blocks, or a snow layer - the top layer of a
      * neighbouring chunk decorated earlier (audit 29.11: layers left inside the spikes of seed 55555 X-609 Z-1068). */
     private static boolean free(WorldGenLevel level, BlockPos p, BlockPredicate canReplace) {

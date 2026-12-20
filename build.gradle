@@ -1,12 +1,17 @@
 plugins { id 'net.fabricmc.fabric-loom' version '1.19.7' }
 group = project.group
 version = project.version
+def minecraftTarget = project.minecraft_version
+def apiFloor = ['26.4': '0.169.0', '26.4.1': '0.170.0'][minecraftTarget]
+if (!apiFloor) throw new GradleException("Unsupported Minecraft target: ${minecraftTarget}")
+def fabricApi = minecraftTarget == '26.4' ? project.fabric_api_version_264 : project.fabric_api_version
+if (!fabricApi.endsWith("+${minecraftTarget}")) throw new GradleException("Fabric API ${fabricApi} does not match Minecraft ${minecraftTarget}")
 base { archivesName = "FreshGenerator-Fabric-${project.minecraft_version}" }
 repositories { mavenCentral() }
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
-    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabricApi}"
     testImplementation 'org.junit.jupiter:junit-jupiter:5.12.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -43,15 +48,17 @@ tasks.register('generateWorldgen', JavaExec) {
     mainClass = 'dev.freshgenerator.pack.GeneratePack'
     args generatedPack.get().asFile.absolutePath
     inputs.files(sourceSets.core.output, sourceSets.tool.output)
-    inputs.property 'minecraft', project.minecraft_version
+    inputs.property 'minecraft', minecraftTarget
+    systemProperty 'freshgenerator.minecraftVersion', minecraftTarget
     outputs.dir generatedPack
     doFirst { delete generatedPack }
 }
 sourceSets.main.resources.srcDir generatedPack
 processResources {
     dependsOn generateWorldgen
-    inputs.property 'version', project.version
-    filesMatching('fabric.mod.json') { expand version: project.version }
+    def metadata = [version: project.version, minecraft: minecraftTarget, apiFloor: apiFloor]
+    inputs.properties metadata
+    filesMatching('fabric.mod.json') { expand metadata }
 }
 java { sourceCompatibility = JavaVersion.VERSION_25; targetCompatibility = JavaVersion.VERSION_25; withSourcesJar() }
 tasks.withType(JavaCompile).configureEach { options.release = 25; options.encoding = 'UTF-8' }
@@ -72,6 +79,7 @@ sourcesJar {
 }
 test {
     dependsOn toolClasses, auditClasses, jar
+    systemProperty 'freshgenerator.minecraftVersion', minecraftTarget
     systemProperty 'freshgenerator.testJar', tasks.jar.archiveFile.get().asFile.absolutePath
     useJUnitPlatform()
     // Broken generation invariants throw in tests (Diagnostics.broken); in the game they are reported once.

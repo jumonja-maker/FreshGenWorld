@@ -5,6 +5,29 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CreekReliefTest {
+    @Test void creekPoolsKeepRifflesShoreAndJointsAndScourTheOutsideOfBends() {
+        assertEquals(0., HydroReach.creekScour(0, -.02, -1, 1));
+        assertEquals(0., HydroReach.creekScour(.76, -.02, 1, 1));
+        assertEquals(0., HydroReach.creekScour(.2, -.02, 1, 0));
+        double outer = HydroReach.creekScour(.55, -.02, 1, 1);
+        double inner = HydroReach.creekScour(.55, .02, 1, 1);
+        double floor = 61 + 1.4 * .55 * .55;
+        assertTrue(floor - outer < 61 && floor - inner > 61);
+        for (int i = 0; i <= 76; i++) {
+            double cut = HydroReach.creekScour(i / 100., -.02, 1, 1);
+            assertTrue(cut >= 0 && cut < 1);
+        }
+    }
+
+    @Test void creekBanksKeepTheDryShelfAndAMorePronouncedOuterBend() {
+        assertEquals(62.4, HydroReach.creekBank(62.4, 62, 0, .02, -1, 1));
+        assertEquals(64.4, HydroReach.creekBank(64.4, 62, 3.5, 0, 0, 1));
+        assertEquals(64.4, HydroReach.creekBank(64.4, 62, 1, 0, 0, 0));
+        double inner = HydroReach.creekBank(64.4, 62, 1, .02, 0, 1);
+        double outer = HydroReach.creekBank(64.4, 62, 1, -.02, 0, 1);
+        assertTrue(63.4 <= inner && inner < outer && outer < 64.4);
+    }
+
     @Test void confinedUplandCreeksKeepBendsButFlatBasinsDoNot() {
         assertEquals(0., HydroReach.torrentWeight(.01, 190));
         assertEquals(0., HydroReach.torrentWeight(.06, 95));

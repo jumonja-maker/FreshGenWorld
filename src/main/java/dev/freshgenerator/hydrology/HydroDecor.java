@@ -71,15 +71,17 @@ public record HydroDecor() implements Feature {
     private static final class Scratch {
         HydroField.Column[] cols;
         HydroClimate.Setting[] settings;
+        int[] banks;
         Scratch() { init(); }
         void init() {
             if (cols != null) return;
             cols = new HydroField.Column[256];
             settings = new HydroClimate.Setting[256];
+            banks = new int[256];
             for (int i = 0; i < 256; i++) cols[i] = new HydroField.Column();
             synchronized (SCRATCHES) { SCRATCHES.put(Thread.currentThread(), this); }
         }
-        void clear() { cols = null; settings = null; }
+        void clear() { cols = null; settings = null; banks = null; }
     }
     private static final java.util.WeakHashMap<Thread, Scratch> SCRATCHES = new java.util.WeakHashMap<>();
     private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(() -> {
@@ -109,6 +111,7 @@ public record HydroDecor() implements Feature {
         scratch.init();
         HydroField.Column[] cols = scratch.cols;
         HydroClimate.Setting[] settingsArr = scratch.settings;
+        int bankCount = 0;
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         boolean placed = false;
         HydroField.Column neighbour = new HydroField.Column();
@@ -129,6 +132,8 @@ public record HydroDecor() implements Feature {
                     && ctx.decorEnabledAt(x, Math.max(63, (int) Math.ceil(c.terrain)), z, DecorCategory.HYDRO_DECOR))
                 placed |= scourBed(ctx, c, neighbour, x, z);
             if (!c.wet()) {
+                if (LakeBankPlants.candidate(c, s) && LakeBankPlants.patch(ctx, x, z, c.wetDistance))
+                    scratch.banks[bankCount++] = idx;
                 // Green ribbon along rivers of dry land: wet sand turns to grass with short plants, sugar cane at
                 // the water's edge (audit 22.11 G-2: desert rivers had bare sand banks). Respect roads/villages.
                 if ((s == HydroClimate.Setting.DESERT || s == HydroClimate.Setting.BADLANDS || s == HydroClimate.Setting.SAVANNA)
@@ -138,6 +143,7 @@ public record HydroDecor() implements Feature {
                 continue;
             }
             if (!ctx.decorEnabledAt(x, c.water, z, DecorCategory.HYDRO_DECOR)) continue;
+            placed |= LakeDeposits.place(ctx, c, x, z);
             // Lily pads: shallow calm water only (2 blocks), in patches (a low-frequency seeded noise), never spread
             // evenly over a whole lake (audit 22.11 G-4).
             if (c.water - c.terrain > 2.5) continue;
@@ -186,6 +192,11 @@ public record HydroDecor() implements Feature {
             placed |= WetlandDecor.place(ctx, cols);
         }
         placed |= BiomeMicroDecor.place(ctx, settings, cols, settingsArr);
+        // Fill only empty spaces after trees and the existing understory have had priority.
+        for (int i = 0; i < bankCount; i++) {
+            int idx = scratch.banks[i];
+            placed |= LakeBankPlants.place(ctx, x0 + (idx & 15), z0 + (idx >> 4), cols[idx], settingsArr[idx]);
+        }
         return placed;
     }
 

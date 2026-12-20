@@ -27,7 +27,7 @@ public final class ClientLevelRainSplashMixin {
     private boolean freshgenerator$filterVerticalRainSplash(ClientLevel self, ParticleOptions options,
                                                             double x, double y, double z,
                                                             double dx, double dy, double dz) {
-        return options != ParticleTypes.RAIN || !PhysicalRainEngine.isActive(self);
+        return options != ParticleTypes.RAIN || !PhysicalRainEngine.handleSplash(self, x, y, z, dx, dy, dz);
     }
 
     @Inject(method = "setBlocksDirty", at = @At("TAIL"))

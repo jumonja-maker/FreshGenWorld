@@ -11,9 +11,10 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.ProtoChunk;
 
-import java.util.HashSet;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.phys.AABB;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 /** The vanilla baby villager template places the child at local Z 1.0698 in a one-block
  * wide plot. A rotated plot can put the child inside its house wall. Correct only new
@@ -47,74 +48,81 @@ public final class VillageResidents {
 
     static void seat(BlockGetter level, ChunkPos chunk, List<CompoundTag> tags, int first, boolean last) {
         if (tags.size() <= first) return;
-        Set<BlockPos> taken = new HashSet<>();
-        Set<BlockPos> guards = new HashSet<>();
-        for (int i = first; i < tags.size(); i++) {
+        // A 1.4-wide guard is centred on a junction, a 0.6-wide resident in a cell.
+        // Different block positions can therefore overlap. Reserve the actual adult
+        // envelopes, including pending residents from earlier pieces on the first pass.
+        var occupied = new ArrayList<AABB>();
+        var moving = new ArrayList<CompoundTag>();
+        for (int i = 0; i < tags.size(); i++) {
             CompoundTag tag = tags.get(i);
-            if (last) {
-                if (!tag.getBooleanOr(PENDING, false)) continue;
-                tag.remove(PENDING);
-            }
-            String id = tag.getStringOr("id", "");
-            boolean guard = id.equals("minecraft:iron_golem");
-            if (!guard && !id.equals("minecraft:villager")) continue;
+            boolean pending = last && i >= first && tag.getBooleanOr(PENDING, false);
+            if (pending) tag.remove(PENDING);
             var pos = tag.getListOrEmpty("Pos");
             if (pos.size() != 3) continue;
             double x = pos.getDoubleOr(0, Double.NaN), y = pos.getDoubleOr(1, Double.NaN), z = pos.getDoubleOr(2, Double.NaN);
             if (!Double.isFinite(x + y + z)) continue;
-            int bx = (int) Math.floor(x), by = (int) Math.floor(y), bz = (int) Math.floor(z);
-            if (bx >> 4 != chunk.x() || bz >> 4 != chunk.z()) continue;
-            if (!last) tag.putBoolean(PENDING, true);
-            // The vanilla template puts the golem a block above the ground before its first
-            // tick. Seat it on the nearest supported 2x2 footprint, entirely in this chunk.
-            if (guard) {
-                BlockPos target = guardFloor(level, chunk, x, by, z, guards, 5);
-                if (last && target == null) {
-                    // A later decorator may have filled every nearby space. Try the rest of
-                    // this protochunk before declining just this pending structure spawn.
-                    target = guardFloor(level, chunk, x, by, z, guards, 15);
-                    if (target == null) tags.remove(i--);
-                }
-                if (target != null) {
-                    guards.add(target);
-                    pos.set(0, DoubleTag.valueOf(target.getX()));
-                    pos.set(1, DoubleTag.valueOf(target.getY()));
-                    pos.set(2, DoubleTag.valueOf(target.getZ()));
-                }
-                continue;
+            String id = tag.getStringOr("id", "");
+            boolean resident = id.equals("minecraft:iron_golem") || id.equals("minecraft:villager");
+            if (resident && (last ? pending : i >= first)
+                    && (int) Math.floor(x) >> 4 == chunk.x() && (int) Math.floor(z) >> 4 == chunk.z()) {
+                if (!last) tag.putBoolean(PENDING, true);
+                moving.add(tag);
+            } else {
+                var key = net.minecraft.resources.Identifier.tryParse(id);
+                if (key == null) continue;
+                var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getOptional(key);
+                type.ifPresent(t -> occupied.add(t.getDimensions().makeBoundingBox(x, y, z)));
             }
-            // Even a child needs an adult-sized landing. Recenter fractional offsets,
-            // including markers grazing the next chunk, before the entity is loaded.
-            BlockPos target = findFloor(level, chunk, x, by, z, taken);
+        }
+        // Keep the original NBT order. Use identity for rejected tags: two spawns can
+        // have identical contents and only the unplaced one may be removed.
+        for (int pass = 0; pass < 2; pass++) for (CompoundTag tag : moving) {
+            boolean guard = tag.getStringOr("id", "").equals("minecraft:iron_golem");
+            if (guard != (pass == 0)) continue;
+            var pos = tag.getListOrEmpty("Pos");
+            double x = pos.getDoubleOr(0, 0), z = pos.getDoubleOr(2, 0);
+            int y = (int)Math.floor(pos.getDoubleOr(1, 0));
+            BlockPos target = guard ? guardFloor(level, chunk, x, y, z, occupied, 5)
+                                    : findFloor(level, chunk, x, y, z, occupied, last);
+            if (guard && last && target == null) target = guardFloor(level, chunk, x, y, z, occupied, 15);
             if (target == null) {
-                // No safe spot here. Skip only this pending structure spawn. These
-                // tags have never been live entities or part of an existing save.
-                if (last) tags.remove(i--);
+                if (last) {
+                    dev.freshgenerator.core.Diagnostics.warnOnce("unplaced-" + tag.getStringOr("id", ""),
+                            "No supported, unoccupied village spawn for " + tag.getStringOr("id", "")
+                                    + " near " + x + ", " + y + ", " + z + " in " + chunk
+                                    + " after the final placement pass");
+                    tags.removeIf(t -> t == tag);
+                }
                 continue;
             }
-            taken.add(target);
-            pos.set(0, DoubleTag.valueOf(target.getX() + 0.5));
+            double cx = target.getX() + (guard ? 0 : .5), cz = target.getZ() + (guard ? 0 : .5);
+            occupied.add(body(guard, cx, target.getY(), cz));
+            pos.set(0, DoubleTag.valueOf(cx));
             pos.set(1, DoubleTag.valueOf(target.getY()));
-            pos.set(2, DoubleTag.valueOf(target.getZ() + 0.5));
+            pos.set(2, DoubleTag.valueOf(cz));
         }
     }
 
+    private static AABB body(boolean guard, double x, int y, double z) {
+        return (guard ? EntityTypes.IRON_GOLEM : EntityTypes.VILLAGER).getDimensions().makeBoundingBox(x, y, z);
+    }
+
+    private static boolean overlaps(List<AABB> occupied, AABB candidate) {
+        for (var other : occupied) if (other.intersects(candidate)) return true;
+        return false;
+    }
+
     private static BlockPos guardFloor(BlockGetter level, ChunkPos chunk, double x, int y, double z,
-                                       Set<BlockPos> guards, int radius) {
+                                       List<AABB> occupied, int radius) {
         int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
         var at = new BlockPos.MutableBlockPos();
         BlockPos target = null;
         double best = Double.POSITIVE_INFINITY;
         for (int tx = Math.max(bx - radius, chunk.getMinBlockX() + 1); tx <= Math.min(bx + radius, chunk.getMaxBlockX()); tx++)
             for (int tz = Math.max(bz - radius, chunk.getMinBlockZ() + 1); tz <= Math.min(bz + radius, chunk.getMaxBlockZ()); tz++) {
-                boolean clear = true;
-                for (var other : guards) {
-                    if (Math.abs(other.getX() - tx) <= 1 && Math.abs(other.getZ() - tz) <= 1) clear = false;
-                }
-                if (!clear) continue;
                 for (int dy = -3; dy <= 2; dy++) {
                     double cost = (tx - x) * (tx - x) + (tz - z) * (tz - z) + dy * dy;
-                    if (cost >= best || !VillageDetails.safe(level, at, tx, y + dy, tz)) continue;
+                    if (cost >= best || overlaps(occupied, body(true, tx, y + dy, tz)) || !VillageDetails.safe(level, at, tx, y + dy, tz)) continue;
                     best = cost;
                     target = new BlockPos(tx, y + dy, tz);
                 }
@@ -123,11 +131,13 @@ public final class VillageResidents {
     }
 
     private static BlockPos findFloor(BlockGetter level, ChunkPos chunk, double x, int y, double z,
-                                      Set<BlockPos> taken) {
+                                      List<AABB> occupied, boolean last) {
         int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
         double best = Double.POSITIVE_INFINITY;
         BlockPos target = null;
-        for (int radius : new int[]{0, 2, 5}) {
+        // The entire owner chunk fits inside a radius of ceil(hypot(15, 15)).
+        // Try those distant berths only after all neighbours have finished features.
+        for (int radius : last ? new int[]{0, 2, 5, 22} : new int[]{0, 2, 5}) {
             for (int dx = -radius; dx <= radius; dx++) for (int dz = -radius; dz <= radius; dz++) {
                 if (dx * dx + dz * dz > radius * radius) continue;
                 int tx = bx + dx, tz = bz + dz;
@@ -139,7 +149,7 @@ public final class VillageResidents {
                     double cost = Math.pow(tx + 0.5 - x, 2) + Math.pow(tz + 0.5 - z, 2) + 4 * dy * dy;
                     if (cost >= best || !safe(level, chunk, tx, y + dy, tz)) continue;
                     BlockPos candidate = new BlockPos(tx, y + dy, tz);
-                    if (taken.contains(candidate)) continue;
+                    if (overlaps(occupied, body(false, tx + .5, y + dy, tz + .5))) continue;
                     best = cost;
                     target = candidate;
                 }

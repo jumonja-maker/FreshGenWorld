@@ -8,6 +8,7 @@ import net.minecraft.client.gui.layouts.GridLayout;
 import net.minecraft.client.gui.layouts.HeaderAndFooterLayout;
 import net.minecraft.client.gui.layouts.LinearLayout;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
@@ -19,10 +20,11 @@ import java.util.function.IntSupplier;
  * multi-spectrum physical rain, and nocturnal azalea fireflies.
  */
 public final class FreshParticlesScreen extends Screen {
-    private static final int COL_WIDTH = 155;
+    private static final int COL_WIDTH = 150;
     private static final int ROW_HEIGHT = 20;
 
     private final Screen lastScreen;
+    private final String initial = FreshParticleSettings.get().snapshot();
     private HeaderAndFooterLayout layout;
 
     public FreshParticlesScreen(Screen lastScreen) {
@@ -48,7 +50,6 @@ public final class FreshParticlesScreen extends Screen {
                         (btn, val) -> {
                             cfg.setLeavesEnabled(val);
                             ClientWindState.onSettingsChanged(this.minecraft);
-                            cfg.save();
                         }));
         rows.addChild(new IntSlider(
                 "options.freshgenerator.leaves.amount", "%",
@@ -72,7 +73,6 @@ public final class FreshParticlesScreen extends Screen {
                         (btn, val) -> {
                             cfg.setPhysicalRainEnabled(val);
                             ClientWindState.onSettingsChanged(this.minecraft);
-                            cfg.save();
                         }));
 
         // Row 3: Rain density % + Rain distance
@@ -94,14 +94,13 @@ public final class FreshParticlesScreen extends Screen {
         rows.addChild(CycleButton.onOffBuilder(cfg.rainSplashesEnabled())
                 .create(0, 0, COL_WIDTH, ROW_HEIGHT,
                         Component.translatable("options.freshgenerator.rain.splashes"),
-                        (btn, val) -> { cfg.setRainSplashesEnabled(val); cfg.save(); }));
+                        (btn, val) -> cfg.setRainSplashesEnabled(val)));
         rows.addChild(CycleButton.onOffBuilder(cfg.firefliesEnabled())
                 .create(0, 0, COL_WIDTH, ROW_HEIGHT,
                         Component.translatable("options.freshgenerator.fireflies.enabled"),
                         (btn, val) -> {
                             cfg.setFirefliesEnabled(val);
                             ClientWindState.onSettingsChanged(this.minecraft);
-                            cfg.save();
                         }));
 
         // Row 5: Firefly amount % + Firefly distance
@@ -115,7 +114,7 @@ public final class FreshParticlesScreen extends Screen {
                 }));
         rows.addChild(new IntSlider(
                 "options.freshgenerator.fireflies.distance", " " + Component.translatable("options.freshgenerator.blocks").getString(),
-                FreshParticleSettings.MIN_FIREFLY_DISTANCE, FreshParticleSettings.MAX_FIREFLY_DISTANCE, 8,
+                FreshParticleSettings.MIN_FIREFLY_DISTANCE, FreshParticleSettings.MAX_FIREFLY_DISTANCE, 1,
                 cfg::fireflyRenderDistance,
                 cfg::setFireflyRenderDistance));
 
@@ -125,10 +124,9 @@ public final class FreshParticlesScreen extends Screen {
         footer.addChild(Button.builder(Component.translatable("options.freshgenerator.reset"), btn -> {
             cfg.resetDefaults();
             ClientWindState.onSettingsChanged(this.minecraft);
-            cfg.save();
             this.rebuildWidgets();
         }).width(150).build());
-        footer.addChild(Button.builder(CommonComponents.GUI_DONE, btn -> this.onClose()).width(150).build());
+        footer.addChild(Button.builder(CommonComponents.GUI_DONE, btn -> this.close(true)).width(150).build());
 
         this.layout.visitWidgets(this::addRenderableWidget);
         this.repositionElements();
@@ -143,8 +141,24 @@ public final class FreshParticlesScreen extends Screen {
 
     @Override
     public void onClose() {
-        FreshParticleSettings.get().save();
-        ClientWindState.onSettingsChanged(this.minecraft);
+        close(false);
+    }
+
+    private void close(boolean apply) {
+        var settings = FreshParticleSettings.get();
+        if (!initial.equals(settings.snapshot())) {
+            if (apply && !settings.trySave()) {
+                this.minecraft.setScreenAndShow(new ConfirmScreen(retry -> {
+                    this.minecraft.setScreenAndShow(this);
+                    if (retry) close(true);
+                }, this.title,
+                        Component.translatable("worldeditor.freshgenerator.save_failed_hint", FreshParticleSettings.FILE_NAME),
+                        Component.translatable("worldeditor.freshgenerator.retry"), CommonComponents.GUI_BACK));
+                return;
+            }
+            if (!apply) settings.restore(initial);
+            ClientWindState.onSettingsChanged(this.minecraft);
+        }
         if (this.minecraft != null) {
             this.minecraft.setScreenAndShow(this.lastScreen);
         }
@@ -174,15 +188,19 @@ public final class FreshParticlesScreen extends Screen {
             return Math.clamp((value - min) / (double) (max - min), 0.0, 1.0);
         }
 
+        private int rawValue() {
+            return min + (int) Math.round(this.value * (max - min));
+        }
+
         private int currentValue() {
-            int raw = min + (int) Math.round(this.value * (max - min));
+            int raw = rawValue();
             int snapped = min + Math.round((raw - min) / (float) step) * step;
             return Math.clamp(snapped, min, max);
         }
 
         @Override
         protected void updateMessage() {
-            this.setMessage(Component.translatable(key).append(": ").append(currentValue() + suffix));
+            this.setMessage(Component.translatable(key).append(": ").append(rawValue() + suffix));
         }
 
         @Override

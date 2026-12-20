@@ -45,7 +45,7 @@ public final class Strata {
                     {Rock.RED, 0.8, 1, 2}, {Rock.BROWN, 0.7, 1, 2}, {Rock.YELLOW, 0.6, 1, 2}, {Rock.WHITE, 0.5, 1, 2},
                     {Rock.TERRACOTTA, 1.0, 1, 3}, {Rock.STONE, 0.5, 2, 4}}};
     /** Fold amplitude (blocks) and regional tilt (blocks) of each province. */
-    static final double[] FOLD = {3, 14, 2, 1, 4, 1.5}, TILT = {14, 22, 10, 4, 10, 6};
+    static final double[] FOLD = {3, 14, 2, 2.6, 4, 1.5}, TILT = {14, 22, 10, 10, 10, 6};
     /** Fold wavelengths along and across the strike, the period of the regional tilt, of the ripple of a bed, its height. */
     static final double FOLD_LONG = 900, FOLD_SHORT = 220, TILT_PERIOD = 1600, RIPPLE_PERIOD = 37, RIPPLE = 1.3;
     /** Period of the lens of a bed and the share of it the bed covers (the lens noise over LENS_CUT). */
@@ -145,18 +145,26 @@ public final class Strata {
             if (patch.value((x + 0.7 * y) / PATCH_PERIOD, (z - 0.4 * y) / PATCH_PERIOD) > PATCH) return Rock.DIORITE;
             return Rock.GRANITE;
         }
-        double fold = FOLD[province] * (foldMix.value(x / 4000.0, z / 4000.0) > 0
-                ? foldA.value((x * cA + z * sA) / FOLD_LONG, (-x * sA + z * cA) / FOLD_SHORT)
-                : foldB.value((x * cB + z * sB) / FOLD_LONG, (-x * sB + z * cB) / FOLD_SHORT));
-        double phase = y + fold + TILT[province] * tilt.value(x / TILT_PERIOD, z / TILT_PERIOD) + RIPPLE * ripple.value(x / RIPPLE_PERIOD, z / RIPPLE_PERIOD);
+        double blend = Math.clamp(.5 + 4 * foldMix.value(x / 4000., z / 4000.), 0., 1.);
+        blend *= blend * (3 - 2 * blend);
+        double a = blend == 0 ? 0 : foldA.value((x * cA + z * sA) / FOLD_LONG, (-x * sA + z * cA) / FOLD_SHORT);
+        double b = blend == 1 ? 0 : foldB.value((x * cB + z * sB) / FOLD_LONG, (-x * sB + z * cB) / FOLD_SHORT);
+        double fold = FOLD[province] * (b + (a - b) * blend);
+        // Long, continuous bedding with gradual variation between layers.
+        double phase = y + fold + TILT[province] * tilt.value(x / TILT_PERIOD, z / TILT_PERIOD)
+                + 2.3 * RIPPLE * ripple.value((x + .42 * y) / RIPPLE_PERIOD, (z - .27 * y) / RIPPLE_PERIOD)
+                + .82 * lens.value((z + .19 * y) / 11., (x - .16 * y) / 11.);
         Rock[] table = rocks[province];
         int i = Math.floorMod((int) Math.floor(phase) + offset[province], table.length);
         Rock r = table[i];
         Rock base = province == MASSIF ? Rock.STONE : BASE[province];
         if (r == base) return r;
         int bed = beds[province][i];
-        // The bed thins out away from its lens.
-        return lens.value((x + bed * 173.3) / LENS_PERIOD, (z - bed * 91.7) / LENS_PERIOD) < LENS_CUT ? base : r;
+        // The bed thins out away from its lens; high-contrast dripstone partings pinch out more tightly so they
+        // read as natural geological lenses rather than continuous eye-level pinstripes across canyon walls.
+        double period = r == Rock.DRIPSTONE ? 72.0 : LENS_PERIOD;
+        double cut = r == Rock.DRIPSTONE ? -0.05 : LENS_CUT;
+        return lens.value((x + bed * 173.3) / period, (z - bed * 91.7) / period) < cut ? base : r;
     }
 
     static double smooth(double a, double b, double v) {

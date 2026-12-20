@@ -7,6 +7,7 @@ import dev.freshgenerator.landform.LandformDensity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.FallingBlock;
@@ -82,7 +83,7 @@ public final class BiomeSoil {
     }
 
     public static void apply(ChunkAccess chunk, RandomState state, NoiseGeneratorSettings settings,
-                             LandformDensity.World world, Set<Holder<Biome>> possibleBiomes) {
+                             LandformDensity.World world, BiomeSource source, Set<Holder<Biome>> possibleBiomes) {
         if (!present(possibleBiomes)) return;
         HydroField field = HydrologyDensity.field(state, settings);
         if (field == null) return;
@@ -92,6 +93,7 @@ public final class BiomeSoil {
         var terrain = field.model().terrain();
         GradientNoise noise = DecorClearance.noiseOf(state.seed());
         MountainRelief relief = null;
+        BiomeMargins margins = null;
         double[] ash = null;
         Holder<Biome> lastBiome = null;
         String lastTarget = null;
@@ -140,7 +142,10 @@ public final class BiomeSoil {
                 case "alpine_heath" -> next = heath(noise, x, z, slope, hollow, bank);
                 case "tundra" -> next = tundra(noise, x, z, hollow, bank);
                 case "fen" -> next = fen(noise, x, z, hollow, bank);
-                case "mire" -> next = mire(noise, x, z, hollow, bank);
+                case "mire" -> {
+                    if (margins == null) margins = BiomeMargins.sample(state, settings, source, field, x0, z0);
+                    next = mireEdge(noise, x, z, hollow, bank, margins.taiga.at(dx, dz));
+                }
                 case "dry_woodland" -> next = woodland(noise, x, z, slope, hollow, bank);
                 case "monsoon_forest" -> next = monsoon(noise, x, z, slope, hollow, bank);
                 default -> { continue; }
@@ -236,14 +241,23 @@ public final class BiomeSoil {
 
     /** Peat strings and flarks of a raised bog, with the driest summits tending to brown humus. */
     static Block mire(GradientNoise noise, int x, int z, double hollow, double bank) {
-        double string = noise.value((x - .36 * z) / 12, (z + .36 * x) / 6);
-        double hummock = noise.value((x + 400.) / 4.2, (z - 635.) / 4.2);
+        double string = noise.value((x - .36 * z) / 18, (z + .36 * x) / 9);
+        double hummock = noise.value((x + 400.) / 6.3, (z - 635.) / 6.3);
         double dry = string + .36 * hummock - .30 * hollow - .44 * bank;
         if (dry < -.36) return Blocks.MUD;
         if (dry > .495) return Blocks.COARSE_DIRT;
         if (dry > .29) return Blocks.PODZOL;
         if (dry > .015 && hummock < .03) return Blocks.PALE_MOSS_BLOCK;
         return Blocks.MOSS_BLOCK;
+    }
+
+    static Block mireEdge(GradientNoise noise, int x, int z, double hollow, double bank, double taiga) {
+        Block peat = mire(noise, x, z, hollow, bank);
+        if (taiga <= 0 || bank > .5 || peat == Blocks.MUD) return peat;
+        double edge = BiomeMargins.fringe(noise, x, z, taiga) - .32 * bank - .16 * Math.clamp(hollow, 0, 1);
+        if (edge > .29) return Blocks.GRASS_BLOCK;
+        if (edge > .19 && peat != Blocks.MOSS_BLOCK) return Blocks.PODZOL;
+        return peat;
     }
 
     /** Lichen cushions stay between the gravel polygons, clear of the saturated troughs. */

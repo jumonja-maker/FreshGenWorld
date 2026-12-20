@@ -24,7 +24,9 @@ abstract class DeepWorldMixin {
     @ModifyReturnValue(method = "isStableOverworld", at = @At("RETURN"), require = 1)
     private static boolean freshgenerator$deepOverworldIsStable(boolean stable, LevelStem stem) {
         if (stable || !stem.type().is(FRESHGENERATOR$TYPE)) return stable;
-        return stem.generator().getBiomeSource() instanceof MultiNoiseBiomeSource source
-                && source.stable(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+        // Match WorldDimensions.isStableOverworld: only a multi-noise source has a preset to validate.
+        // This is a save-format decision, not an assertion that all generator features are available.
+        return !(stem.generator().getBiomeSource() instanceof MultiNoiseBiomeSource source)
+                || source.stable(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
     }
 }

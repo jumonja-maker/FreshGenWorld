@@ -2,6 +2,7 @@ package dev.freshgenerator.client;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import dev.freshgenerator.underground.FreshWorldSettings;
 import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,7 +11,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 
 /**
  * Persistent client-side configuration for FreshGenerator's wind-driven leaves,
@@ -19,7 +19,7 @@ import java.nio.file.StandardCopyOption;
 public final class FreshParticleSettings {
     private static final Logger LOG = LoggerFactory.getLogger("FreshGenerator");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final String FILE_NAME = "freshgenerator_particles.json";
+    static final String FILE_NAME = "freshgenerator_particles.json";
     public static final long MAX_CONFIG_BYTES = 2L * 1024L * 1024L;
 
     public static final int MIN_LEAF_AMOUNT = 0, MAX_LEAF_AMOUNT = 300;
@@ -84,27 +84,41 @@ public final class FreshParticleSettings {
     }
 
     public void save() {
-        saveTo(configPath());
+        trySave();
     }
 
     public void saveTo(Path path) {
+        trySaveTo(path);
+    }
+
+    boolean trySave() {
+        return trySaveTo(configPath());
+    }
+
+    boolean trySaveTo(Path path) {
         clampAll();
-        if (path == null) return;
-        Path tmp = null;
-        try {
-            Path parent = path.getParent();
-            if (parent != null) Files.createDirectories(parent);
-            tmp = path.resolveSibling(path.getFileName().toString() + ".tmp");
-            Files.writeString(tmp, GSON.toJson(this), StandardCharsets.UTF_8);
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-            tmp = null;
-        } catch (IOException e) {
-            LOG.warn("FreshGenerator: failed to save particle settings to {}: {}", path, e.toString());
-        } finally {
-            if (tmp != null) {
-                try { Files.deleteIfExists(tmp); } catch (IOException ignored) { }
-            }
-        }
+        String json = snapshot();
+        return FreshWorldSettings.saveValidated(path, json,
+                stored -> json.equals(GSON.fromJson(stored, FreshParticleSettings.class).snapshot()));
+    }
+
+    /** Screen-local snapshot. Restore on cancel without replacing the live singleton. */
+    String snapshot() {
+        return GSON.toJson(this);
+    }
+
+    void restore(String snapshot) {
+        FreshParticleSettings old = GSON.fromJson(snapshot, FreshParticleSettings.class);
+        leavesEnabled = old.leavesEnabled;
+        leafAmountPercent = old.leafAmountPercent;
+        leafRenderDistance = old.leafRenderDistance;
+        physicalRainEnabled = old.physicalRainEnabled;
+        rainDensityPercent = old.rainDensityPercent;
+        rainRenderDistance = old.rainRenderDistance;
+        rainSplashesEnabled = old.rainSplashesEnabled;
+        firefliesEnabled = old.firefliesEnabled;
+        fireflyAmountPercent = old.fireflyAmountPercent;
+        fireflyRenderDistance = old.fireflyRenderDistance;
     }
 
     public void resetDefaults() {

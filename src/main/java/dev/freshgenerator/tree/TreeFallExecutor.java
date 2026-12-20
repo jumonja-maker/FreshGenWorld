@@ -28,6 +28,7 @@ public final class TreeFallExecutor {
     private final Set<BlockPos> wood, leaves;
     private final boolean burned, uprooted;
     private final Map<BlockPos, Part> parts = new LinkedHashMap<>();
+    private final Map<Integer, BlockPos> trunk = new LinkedHashMap<>();
     private final LinkedHashMap<BlockPos, BlockState> changes = new LinkedHashMap<>();
 
     private TreeFallExecutor(ServerLevel level, BlockPos soil, Set<BlockPos> wood, Set<BlockPos> leaves, int causes) {
@@ -58,7 +59,18 @@ public final class TreeFallExecutor {
             var s = level.getBlockState(p);
             if (!(s.getBlock() instanceof DynamicBranchBlock) || s.hasBlockEntity()) return false;
             boolean root = s.getBlock() instanceof DynamicSurfaceRootBlock;
-            if (!root) height = Math.max(height, p.getY() - soil.getY());
+            if (!root) {
+                int h = p.getY() - soil.getY();
+                height = Math.max(height, h);
+                // Attribute each fallen trunk slice to its thickest original stem, not
+                // the unrelated block that happens to lie under its destination.
+                var prior = trunk.get(h);
+                int r = DynamicBranchBlock.radius(s);
+                int old = prior == null ? 0 : DynamicBranchBlock.radius(level.getBlockState(prior));
+                if (r > old || r == old && (p.distManhattan(soil) < prior.distManhattan(soil)
+                        || p.distManhattan(soil) == prior.distManhattan(soil) && p.compareTo(prior) < 0))
+                    trunk.put(h, p);
+            }
             mass.addWood(p.getX() - soil.getX(), p.getZ() - soil.getZ(), DynamicBranchBlock.radius(s), root);
         }
         if (height < 4) return false;
@@ -98,11 +110,17 @@ public final class TreeFallExecutor {
         return TreeFallPhysics.NO_GROUND;
     }
 
-    private static final class Part {
+    private boolean stripped(BlockPos source) {
+        return source != null && wood.contains(source)
+                && level.getBlockState(source).getBlock() instanceof DynamicBranchBlock b && b.stripped();
+    }
+
+    static final class Part {
         final int radius;
         final WoodFamily family;
         final boolean contact;
         int mask;
+        boolean stripped;
         Part(int r, WoodFamily family, boolean contact) {
             this.radius = r;
             this.family = family;
@@ -110,7 +128,9 @@ public final class TreeFallExecutor {
             this.mask = contact ? 1 << Direction.DOWN.ordinal() : 0;
         }
         BlockState state(boolean wet) {
-            var block = contact && radius >= 4 ? TreeBlocks.root(family) : TreeBlocks.branch(family, false);
+            // The root palette has no stripped material. A stripped limb keeps its
+            // existing family, radius and contact sleeve, without adding legacy states.
+            var block = contact && radius >= 4 && !stripped ? TreeBlocks.root(family) : TreeBlocks.branch(family, stripped);
             return block.nodeState(radius, wet, mask);
         }
     }
@@ -153,18 +173,25 @@ public final class TreeFallExecutor {
         if (!uprooted && wood.contains(stump.above()) && plan.trunk().size() >= 7
                 && !add(stump.above(), stump, Math.clamp(baseRadius - 1, 2, 5), butt, false)) return false;
 
+        parts.get(stump).stripped = stripped(stump);
+        Part upper = parts.get(stump.above());
+        if (upper != null) upper.stripped = stripped(stump.above());
+        int firstSlice = upper == null ? 2 : 3;
         BlockPos previous = null;
         var line = plan.trunk();
         for (int i = 0; i < line.size(); i++) {
             var segment = line.get(i);
             BlockPos p = position(segment);
             WoodFamily bark = i < 2 ? butt : family;
+            boolean stripped = stripped(trunk.get(firstSlice + i));
             if (previous != null && p.getY() != previous.getY()) {
                 var elbow = p.getY() > previous.getY() ? previous.above() : p.above();
                 if (!add(elbow, previous, segment.radius(), bark, false)) return false;
+                parts.get(elbow).stripped = stripped;
                 previous = elbow;
             }
             if (!add(p, previous, segment.radius(), bark, segment.contact())) return false;
+            parts.get(p).stripped = stripped;
             previous = p;
         }
 

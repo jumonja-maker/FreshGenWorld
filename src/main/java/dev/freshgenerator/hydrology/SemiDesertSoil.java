@@ -10,8 +10,6 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
-import net.minecraft.world.level.biome.Biomes;
-import dev.freshgenerator.landform.IslandBiomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -55,7 +53,7 @@ public final class SemiDesertSoil {
         // Adjacent chunks share the same two endpoint samples on each common edge.
         double nw = aridity(terrain, x0, z0), ne = aridity(terrain, x0 + 16, z0);
         double sw = aridity(terrain, x0, z0 + 16), se = aridity(terrain, x0 + 16, z0 + 16);
-        var edges = margins(state, settings, source, field, x0, z0);
+        var edges = BiomeMargins.sample(state, settings, source, field, x0, z0);
         var noise = DecorClearance.noiseOf(state.seed());
         var pos = new BlockPos.MutableBlockPos();
         var c = new HydroField.Column();
@@ -68,14 +66,15 @@ public final class SemiDesertSoil {
             if (c.wetIncludingSea() || c.wetDistance < 2 || Math.abs(y - c.terrain) > 5) continue;
             double u = dx / 16.0, v = dz / 16.0;
             double dry = (nw + (ne - nw) * u) * (1 - v) + (sw + (se - sw) * u) * v;
-            double edge = (edges[0] + (edges[1] - edges[0]) * u) * (1 - v)
-                    + (edges[2] + (edges[3] - edges[2]) * u) * v;
+            double edge = edges.aridity.at(dx, dz);
             double w = terrain.at(x - 6, z), e = terrain.at(x + 6, z);
             double n = terrain.at(x, z - 6), s = terrain.at(x, z + 6);
             double slope = Math.hypot(e - w, n - s) / 12;
             double hollow = (w + e + n + s) * .25 - c.base;
             double bank = c.nearWater >= y - 4 ? 1 - smooth(2, 18, c.wetDistance) : 0;
             Profile profile = profile(noise, state.seed(), x, z, dry + edge, slope, hollow, bank, c.kind == HydroField.DRY);
+            if (bank < .2 && c.kind != HydroField.DRY && slope < .5)
+                profile = redApron(profile, BiomeMargins.fringe(noise, x, z, edges.badlands.at(dx, dz)));
             for (int depth = 0; depth <= profile.depth; depth++) {
                 pos.set(x, y - depth, z);
                 Block old = chunk.getBlockState(pos).getBlock();
@@ -91,34 +90,15 @@ public final class SemiDesertSoil {
         }
     }
 
-    // Sparse lattice of the same climate/land rules as the forest. No request for a neighbouring chunk.
-    // Convolve with a tent at shared nodes, then interpolate inside each chunk.
-    private static double[] margins(RandomState state, NoiseGeneratorSettings settings, BiomeSource source,
-                                    HydroField field, int x0, int z0) {
-        var terrain = field.model().terrain();
-        var coast = CoastBiomes.of(state, settings, source, field);
-        var world = dev.freshgenerator.landform.LandformDensity.boundWorld(state);
-        double[] result = new double[4];
-        var islands = IslandBiomes.of(state, settings, source);
-        if (islands == null) return result;
-        var raw = source.createCachingResolver(state);
-        for (int j = -1; j <= 2; j++) for (int i = -1; i <= 2; i++) {
-            int x = x0 + 16*i, z = z0 + 16*j;
-            double h = terrain.at(x + 2, z + 2);
-            int qy = Math.min(312, (int)h + 2) >> 2;
-            var b = HydroBiomes.landAbove(raw, x>>2, qy, z>>2, h, world != null && world.seaFree(x+2, z+2), islands, coast);
-            double influence;
-            if (b.is(Biomes.DESERT)) influence = 1.62;
-            else if (b.is(Biomes.SAVANNA) || b.is(Biomes.SAVANNA_PLATEAU) || b.is(Biomes.WINDSWEPT_SAVANNA)
-                    || b.is(Biomes.PLAINS) || b.is(Biomes.SUNFLOWER_PLAINS)
-                    || b.is(net.minecraft.tags.BiomeTags.IS_FOREST)) influence = -.96;
-            else continue;
-            for (int a = 0; a < 4; a++) {
-                int weight = (2 - Math.abs(i - (a & 1))) * (2 - Math.abs(j - (a >> 1)));
-                result[a] += weight * influence / 16;
-            }
-        }
-        return result;
+    // Rust-coloured fines feather out before the actual mesa. Retain the local
+    // sediment thickness, carbonate horizon and rock, including under the sand.
+    static Profile redApron(Profile p, double edge) {
+        if (edge < .16 || p.top == Blocks.STONE || p.top == Blocks.ANDESITE || p.top == Blocks.GRAVEL
+                || p.top == Blocks.RED_SAND || p.top == Blocks.TERRACOTTA) return p;
+        if (p.top == Blocks.GRASS_BLOCK && edge < .36) return p;
+        Block top = edge > .43 && p.top == Blocks.SAND ? Blocks.RED_SAND
+                : edge > .28 ? Blocks.TERRACOTTA : Blocks.PACKED_MUD;
+        return new Profile(top, p.cover, p.carbonate, p.depth, p.red);
     }
 
     private static double aridity(BaseTerrain terrain, int x, int z) {

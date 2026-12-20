@@ -56,6 +56,20 @@ class VillageResidentsTest {
         assertEquals(guard(), untouched);
     }
 
+    @Test void finalPassTriesTheFarCornerBeforeDecliningAVillager() {
+        var chunk = new ChunkPos(0, 0);
+        var resident = guard();
+        resident.putString("id", "minecraft:villager");
+        var tags = new ArrayList<>(List.of(resident));
+        VillageResidents.seat(room(2), chunk, tags, 0, false);
+        VillageResidents.seat(room(14), chunk, tags, 0, true);
+        assertSame(resident, tags.getFirst());
+        var pos = resident.getListOrEmpty("Pos");
+        assertEquals(14.5, pos.getDoubleOr(0, -1));
+        assertEquals(64.0, pos.getDoubleOr(1, -1));
+        assertEquals(14.5, pos.getDoubleOr(2, -1));
+    }
+
     @Test void laterObstructionMovesOneGuardToOnlyFreeFootprintInChunk() {
         var chunk = new ChunkPos(0, 0);
         var tags = new ArrayList<>(List.of(guard(), guard()));

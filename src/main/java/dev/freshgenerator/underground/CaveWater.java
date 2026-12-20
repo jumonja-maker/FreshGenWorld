@@ -87,10 +87,30 @@ final class CaveWater {
                 if (!b.known) return;
             }
             int x = x0 + dx, z = z0 + dz, top = surface[c] - LAKE_COVER, low = Math.max(lo, cols.dry[c]);
+            boolean inGarden = garden(halls, x, z);
             for (int a = top; a > low + 1 && b.work < LAKE_WORK; a--) {
                 // a: a void over rock in the noise, lower than the floors round it (the water gathers there first).
                 if (!b.voidAt(x, a, z) || b.voidAt(x, a - 1, z) || b.lower(x, a, z) || b.done(x, a, z)) continue;
-                b.fill(x, a, z);
+                b.fill(x, a, z, inGarden);
+            }
+        }
+        // A bank inside this chunk samples the four neighbouring faces. A pool whose
+        // lowest floor is just outside the chunk used to appear after the bank was
+        // planted. Resolve those seeds before dressing the garden. The 14-block
+        // garden span plus this one-block apron fits inside the 16-block halo.
+        if (b == null || halls == null || halls.all(x0 + 8, z0 + 8, 10).stream()
+                .noneMatch(h -> h.kind == dev.freshgenerator.core.CaveHalls.Kind.GARDEN)) return;
+        for (int side = 0; side < 4; side++) for (int i = 0; i < 16; i++) {
+            int x = x0 + (side < 2 ? i : side == 2 ? -1 : 16);
+            int z = z0 + (side >= 2 ? i : side == 0 ? -1 : 16);
+            if (!garden(halls, x, z)) continue;
+            var setting = field.model().setting(HydroModel.nodeAt(x, z));
+            if (setting == HydroClimate.Setting.DESERT || setting == HydroClimate.Setting.BADLANDS) continue;
+            int low = Math.max(lo, (int) Math.ceil(layers.hotTop(x, z, layers.geothermal(landforms, x, z))) + CaveDressing.HEAT);
+            int top = (int) Math.floor(field.terrainAt(x, z)) - LAKE_COVER;
+            for (int a = top; a > low + 1 && b.work < LAKE_WORK; a--) {
+                if (!b.voidAt(x, a, z) || b.voidAt(x, a - 1, z) || b.lower(x, a, z) || b.done(x, a, z)) continue;
+                if (CaveGardenDecor.inGardenHall(halls, x, a, z)) b.fill(x, a, z, true);
             }
         }
     }
@@ -198,13 +218,14 @@ final class CaveWater {
         }
 
         /** The lake of the floor under the void (sx, sy, sz), filled if one holds there. */
-        void fill(int sx, int sy, int sz) {
+        void fill(int sx, int sy, int sz, boolean boundedSpan) {
             IntArrayList body = new IntArrayList(), up = new IntArrayList();
             IntOpenHashSet in = new IntOpenHashSet();
             int start = cell(sx, sy, sz);
             if (!allowed(sx, sy, sz)) { done.add(start); return; }
             body.add(start); in.add(start);
             int top = sy, low = sy, head = 0, valid = 0, validTop = Integer.MIN_VALUE;
+            int minX = sx, maxX = sx, minZ = sz, maxZ = sz;
             grow:
             while (true) {
                 // Every void the water reaches at this level: beside and under the water, and what lies just over it for
@@ -220,6 +241,15 @@ final class CaveWater {
                         if (a == ROCK) continue;
                         if (ny > top) { up.add(n); continue; }
                         if (!allowed(nx, ny, nz)) break grow;
+                        if (boundedSpan) {
+                            if (nx < minX) minX = nx;
+                            if (nx > maxX) maxX = nx;
+                            if (nz < minZ) minZ = nz;
+                            if (nz > maxZ) maxZ = nz;
+                            // Inside garden halls, keep every pool within span <= 14 so every overlapping chunk's
+                            // 48x48 window reaches the exact same final water level before CaveGardenDecor plants trees.
+                            if (maxX - minX > 14 || maxZ - minZ > 14) break grow;
+                        }
                         in.add(n); body.add(n);
                         low = Math.min(low, ny);
                         if (body.size() > LAKE_VOLUME || top - low + 1 > LAKE_DEPTH) break grow;
@@ -237,7 +267,15 @@ final class CaveWater {
                 for (int i = 0; i < up.size(); i++) {
                     int n = up.getInt(i);
                     if (in.contains(n)) continue;
-                    if (!allowed(cx(n), top, cz(n))) break grow;
+                    int ux = cx(n), uz = cz(n);
+                    if (!allowed(ux, top, uz)) break grow;
+                    if (boundedSpan) {
+                        if (ux < minX) minX = ux;
+                        if (ux > maxX) maxX = ux;
+                        if (uz < minZ) minZ = uz;
+                        if (uz > maxZ) maxZ = uz;
+                        if (maxX - minX > 14 || maxZ - minZ > 14) break grow;
+                    }
                     in.add(n); body.add(n); rose = true;
                 }
                 up.clear();

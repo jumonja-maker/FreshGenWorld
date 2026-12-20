@@ -52,6 +52,17 @@ class ReliefShapeTest {
         double previous = Double.NEGATIVE_INFINITY;
         for (double h = 40; h <= 330; h += .25) { double v = ReliefShape.apply(h, 30); assertTrue(v > previous, "monotone in a belt at " + h); previous = v; }
     }
+    @Test void deepOceanRetainsReliefBelowFormerClampAndClearanceAboveBedrock() {
+        double last = -73;
+        for (double y : new double[]{-420, -180, -112, -94, -80, -70, -60, -52, -49, -48, -42, -38, -37, -31, 0, 62}) {
+            double actual = KarstCaveTest.eval(new JsonPrimitive(L + "height_limited"),
+                    new HashMap<>(Map.of(ReliefShapeCompiler.SHAPE, y)));
+            assertTrue(actual > last && actual > -72, "lost depth or plateau at " + y);
+            if (y >= -38) assertEquals(y, actual, 1.e-6);
+            last = actual;
+        }
+    }
+
     @Test void packEvaluatesTheSameRemapAndTheCeilingReadsIt() {
         for (double h : new double[]{30, 63, 66, 80, 96, 120, 136, 160, 190, 213, 250, 290, 330})
             assertEquals(ReliefShape.apply(h), shaped(h), 1e-3, "at " + h);

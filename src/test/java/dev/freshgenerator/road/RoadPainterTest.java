@@ -2,6 +2,10 @@ package dev.freshgenerator.road;
 
 import dev.freshgenerator.core.road.RoadLine;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -52,6 +56,15 @@ class RoadPainterTest {
         assertEquals(0, RoadLine.chance(1.6, 1.0, 0.8f), 1e-9);
     }
 
+    @Test void aFrozenRiverStillNeedsPiersToTheBed() {
+        for (Block b : List.of(Blocks.AIR, Blocks.ICE, Blocks.FROSTED_ICE, Blocks.PACKED_ICE, Blocks.BLUE_ICE, Blocks.WATER))
+            assertTrue(RoadPainter.pierVoid(b.defaultBlockState()), b.toString());
+        for (Block b : List.of(Blocks.LAVA, Blocks.STONE, Blocks.OAK_SLAB, Blocks.OAK_PLANKS))
+            assertFalse(RoadPainter.pierVoid(b.defaultBlockState()), b.toString());
+        assertFalse(RoadPainter.pierVoid(Blocks.OAK_SLAB.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, true)));
+    }
+
     @Test void thresholdsFollowTheShares() {
         double last = -1;
         for (double share = 0; share <= 1; share += 0.01) {
@@ -60,5 +73,57 @@ class RoadPainterTest {
             last = t;
         }
         assertEquals(0.501, RoadPainter.threshold(0.5), 1e-9);
+    }
+
+    private WorldGenLevel terrain(Map<BlockPos, BlockState> blocks) {
+        return (WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(WorldGenLevel.class.getClassLoader(),
+                new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getBlockState" -> blocks.getOrDefault(args[0], Blocks.AIR.defaultBlockState());
+                    case "getMinY" -> -112;
+                    case "getHeight" -> blocks.keySet().stream()
+                            .filter(p -> p.getX() == (int) args[1] && p.getZ() == (int) args[2])
+                            .mapToInt(p -> p.getY() + 1).max().orElse(-112);
+                    case "setBlock" -> {
+                        blocks.put(((BlockPos) args[0]).immutable(), (BlockState) args[1]);
+                        yield true;
+                    }
+                    default -> throw new AssertionError(method.getName());
+                });
+    }
+
+    @Test void exitGradeUsesBothCornersAndTheActualRecessedPathHeight() {
+        for (Direction side : Direction.Plane.HORIZONTAL) for (boolean down : new boolean[]{true, false}) {
+            BlockPos low = new BlockPos(-8, 101, -9);
+            BlockPos high = low.relative(side).above(2);
+            BlockPos before = low.relative(side.getOpposite()).relative(side.getClockWise());
+            BlockPos after = high.relative(side).relative(side.getClockWise()).above();
+            for (int mode = 0; mode <= 6; mode++) {
+                Map<BlockPos, BlockState> blocks = new HashMap<>();
+                blocks.put(low, Blocks.GRASS_BLOCK.defaultBlockState());
+                blocks.put(high, Blocks.GRASS_BLOCK.defaultBlockState());
+                blocks.put(before, Blocks.DIRT_PATH.defaultBlockState());
+                blocks.put(after, Blocks.DIRT_PATH.defaultBlockState());
+                if (mode != 1) blocks.put(low.relative(side.getOpposite()), Blocks.GRASS_BLOCK.defaultBlockState());
+                if (mode != 2) blocks.put(high.relative(side), Blocks.DIRT_PATH.defaultBlockState());
+                if (mode == 3) blocks.put(low.above(), Blocks.WATER.defaultBlockState());
+                if (mode == 4) blocks.put(low.above(3), Blocks.OAK_LOG.defaultBlockState());
+                if (mode == 5) blocks.put(high, Blocks.STONE.defaultBlockState());
+                // Full gravel at the upper end would require a 1 + 1/16 ascent.
+                if (mode == 6) blocks.put(after, Blocks.GRAVEL.defaultBlockState());
+                var original = Map.copyOf(blocks);
+                var level = terrain(blocks);
+                var at = new BlockPos.MutableBlockPos();
+                boolean changed = down ? RoadPainter.joinStep(level, after, high, low, before, at)
+                        : RoadPainter.joinStep(level, before, low, high, after, at);
+                assertEquals(mode == 0, changed, "case " + mode + " " + side + " " + down);
+                if (changed) {
+                    assertTrue(blocks.get(low).is(Blocks.DIRT));
+                    assertTrue(blocks.get(low.above()).is(Blocks.DIRT_PATH));
+                    assertTrue(blocks.get(high).is(Blocks.DIRT_PATH));
+                    assertSame(original.get(before), blocks.get(before));
+                    assertSame(original.get(after), blocks.get(after));
+                } else assertEquals(original, blocks);
+            }
+        }
     }
 }

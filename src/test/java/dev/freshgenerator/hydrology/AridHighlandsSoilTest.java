@@ -75,4 +75,46 @@ class AridHighlandsSoilTest {
                 Blocks.DIRT_PATH, Blocks.ICE, Blocks.ROOTED_DIRT, Blocks.ACACIA_LOG, Blocks.SAND})
             assertFalse(AridHighlandsSoil.replaceable(block));
     }
+
+    @Test void mesaRimKeepsPatchesOfSodOnBenchesAndLeavesUnrelatedMountainsAlone() {
+        int bare = 0, thin = 0, turf = 0;
+        for (long seed : new long[]{17291, -942113, 7085068125429345954L}) {
+            var noise = DecorClearance.noiseOf(seed);
+            for (int x = -256; x <= 256; x += 7) for (int z = -256; z <= 256; z += 9) {
+                assertEquals(-1, MesaRim.cover(noise, x, z, 1.4, -.5, 0));
+                assertEquals(-1, MesaRim.cover(noise, x, z, .1, .2, .06));
+                assertEquals(0, MesaRim.cover(noise, x, z, .88, 1, .8));
+                int flat = MesaRim.cover(noise, x, z, .1, 0, .8);
+                assertTrue(flat >= MesaRim.cover(noise, x, z, .55, 0, .8));
+                if (flat == 0) bare++;
+                if (flat == 1) thin++;
+                if (flat == 2) turf++;
+            }
+        }
+        assertTrue(bare > 0 && thin > 0 && turf > bare);
+    }
+
+    @Test void rillsAreShallowAndHaveADownhillOutlet() {
+        var noise = new GradientNoise(58391);
+        for (int gradient : new int[]{-3, -1, 0, 1, 3}) {
+            var terrain = new BaseTerrain(new HydroInputs() {
+                public double height(int x, int z) { return 200.25 + gradient * x; }
+                public double continents(int x, int z) { return 0; }
+                public double temperature(int x, int z) { return .6; }
+                public double moisture(int x, int z) { return -.4; }
+                public double erosion(int x, int z) { return 0; }
+            });
+            int cut = 0, intact = 0;
+            for (int z = -128; z < 128; z++) {
+                int depth = MesaRim.incision(terrain, noise, 0, 200, z, .2);
+                assertTrue(depth >= 0 && depth <= 2);
+                if (depth > 0) {
+                    assertTrue(terrain.at(-Integer.signum(gradient), z) < 200 - depth);
+                    cut++;
+                } else intact++;
+            }
+            assertEquals(Math.abs(gradient) > 1, cut > 0);
+            assertTrue(intact > 0);
+        }
+    }
 }

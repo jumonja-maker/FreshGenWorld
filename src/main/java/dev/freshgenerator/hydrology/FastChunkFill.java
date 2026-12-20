@@ -12,8 +12,10 @@ import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.Beardifier;
+import net.minecraft.world.level.levelgen.NoiseColumn;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.SurfaceExtensions;
 import net.minecraft.world.level.levelgen.densityfunction.DensityBufferPool;
 import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
 import net.minecraft.world.level.levelgen.densityfunction.DensityFunctions;
@@ -155,7 +157,7 @@ public final class FastChunkFill {
                 && g.toValue() == (float) toAbs.coordinate();
     }
 
-    /** Strict upper bound (exclusive, aligned to 4 blocks) on every non-air block in {@code volume} for MC 26.4
+    /** Strict upper bound (exclusive, aligned to 4 blocks) before surface extensions in {@code volume} for MC 26.4
      * {@code NoiseChunk} sky-clipping when beardifier, blender and village grading are absent. Returns
      * {@code volume.maxBlockY() + 1} whenever clipping is not proven 100% bit-exact. */
     public static int maxNonAirY(RandomState state, NoiseGeneratorSettings settings, HydroField field,
@@ -205,6 +207,24 @@ public final class FastChunkFill {
         return Math.min(fullTop, Math.max(minAllowed, topExcl));
     }
 
+    /** Native pillars are added after density sampling and stop at NoiseColumn.maxBlockY().
+     * Compute their upper envelope on one dry scratch column. Each call can only raise
+     * its solid top, and water or a suppressed pillar can only lower the real result.
+     * This preserves the game's seed-specific roofs without sampling caves up to build height. */
+    public static int includeBadlandsPillars(SurfaceExtensions extensions, DensityVolume volume, int topExclusive) {
+        int fullTop = volume.maxBlockY() + 1;
+        if (topExclusive >= fullTop) return fullTop;
+        int floor = topExclusive - 1;
+        NoiseColumn envelope = new NoiseColumn(floor, fullTop - floor);
+        envelope.setSolid(floor);
+        for (int z = volume.minBlockZ(); z <= volume.maxBlockZ(); z++) {
+            for (int x = volume.minBlockX(); x <= volume.maxBlockX(); x++) {
+                extensions.extendErodedBadlands(envelope, x, z);
+            }
+        }
+        return Math.min(fullTop, (envelope.topBlockY() + 4) & ~3);
+    }
+
     /** Aquifer-free lazy banded height evaluation for clean land columns.
      * <p>Avoids constructing {@code NoiseChunk} and its 49-point {@code NoiseBasedAquifer.maxSurfaceLevel} grid when the
      * column is proven free of underground carves/chambers/rifts and every block above the hit lies at or above
@@ -233,16 +253,17 @@ public final class FastChunkFill {
         double lava = landforms == null ? Double.NaN : landforms.lavaAt(x, z);
         int lavaTop = Double.isNaN(lava) ? Integer.MIN_VALUE : (int) Math.floor(lava);
         boolean crust = lavaTop != Integer.MIN_VALUE && landforms.crustAt(x, z);
-        int water = col.wet() ? col.water : HydroModel.NO_WATER;
-        int self = col.effectiveWater();
+        int water = col.wet() ? col.spillLip() : HydroModel.NO_WATER;
+        int self = col.effectiveLip();
         int surfaceLevel = Math.max(water, self);
         int curtain = HydroModel.NO_WATER;
         if (self != HydroModel.NO_WATER || water != HydroModel.NO_WATER) {
             HydroField.Column nb = new HydroField.Column();
             for (int d = 0; d < 4; d++) {
                 field.column(x + DX[d], z + DZ[d], nb);
-                int w = nb.effectiveWater();
-                if (w != HydroModel.NO_WATER && nb.wetIncludingSea() && self != HydroModel.NO_WATER && w >= self + 2 && w > curtain) {
+                int w = nb.effectiveLip();
+                if (w != HydroModel.NO_WATER && nb.wetIncludingSea() && self != HydroModel.NO_WATER && w > self && w > curtain
+                        && (w >= self + 2 || col.seaFree && nb.seaFree && nb.terrain > self)) {
                     curtain = w;
                 }
             }
@@ -287,7 +308,8 @@ public final class FastChunkFill {
                                 continue;
                             }
                             if (water != HydroModel.NO_WATER && y <= water) {
-                                if (predicate.test(WATER)) return OptionalInt.of(y + 1);
+                                BlockState st = col.fallingRun() ? (curtain > water || y < water ? FALLING : FLOWING) : WATER;
+                if (predicate.test(st)) return OptionalInt.of(y + 1);
                                 continue;
                             }
                             if (curtain != HydroModel.NO_WATER && surfaceLevel != HydroModel.NO_WATER && y > surfaceLevel && y <= curtain) {

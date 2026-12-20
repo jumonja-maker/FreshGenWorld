@@ -23,6 +23,8 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.SplittableRandom;
 
+import it.unimi.dsi.fastutil.doubles.DoubleArrayList;
+
 import static dev.freshgenerator.core.climate.LeafAerodynamics.TICK;
 
 /**
@@ -45,6 +47,10 @@ public final class PhysicalRainEngine {
     private final SplittableRandom rng = new SplittableRandom();
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
     private final RainTrace.Cells cells = new RainTrace.Cells();
+    private static final int IMPACT_RADIUS = 18;
+    private static final int SIDE = 2 * IMPACT_RADIUS + 1;
+    private final double[] highestDrop = new double[SIDE * SIDE];
+    private final DoubleArrayList pendingSplashes = new DoubleArrayList(6 * 100);
     private final double[] windBuf = new double[5];
 
     // Zero-alloc SoA droplet state (double positions for bit-clean precision at +-30,000,000)
@@ -88,6 +94,63 @@ public final class PhysicalRainEngine {
         return level.getRainLevel(1f) > 0.005f || (current != null && current.level == level && current.activeCount > 0);
     }
 
+    /** Vanilla asks before droplet motion and wind deflection have been resolved. Forward the
+     * request immediately if no physical rain is active. Otherwise keep its original arguments
+     * until this tick's actual coverage is known, including at a roof edge. */
+    public static boolean handleSplash(ClientLevel level, double x, double y, double z,
+                                       double dx, double dy, double dz) {
+        if (!isActive(level)) return false;
+        if (!FreshParticleSettings.get().rainSplashesEnabled()) return true;
+        var engine = instance(level);
+        if (engine == null || engine.activeCount == 0 || !level.tickRateManager().runsNormally()
+                || Minecraft.getInstance().isPaused()) return false;
+        DoubleArrayList queue = engine.pendingSplashes;
+        queue.add(x); queue.add(y); queue.add(z);
+        queue.add(dx); queue.add(dy); queue.add(dz);
+        return true;
+    }
+
+    // Only the area in which stepCollide can make splashes may be claimed. In particular,
+    // a drop below the roof cannot claim vanilla rain on top, nor can a neighbouring column.
+    static int splashIndex(int x, int z, double cameraX, double cameraZ) {
+        int dx = x - Mth.floor(cameraX) + IMPACT_RADIUS;
+        int dz = z - Mth.floor(cameraZ) + IMPACT_RADIUS;
+        return dx < 0 || dx >= SIDE || dz < 0 || dz >= SIDE ? -1 : dx + dz * SIDE;
+    }
+
+    private void cover(int x, double height, int z) {
+        int index = splashIndex(x, z, lastCamX, lastCamZ);
+        if (index >= 0 && height > highestDrop[index]) highestDrop[index] = height;
+    }
+
+    private boolean covers(double x, double y, double z) {
+        double dx = lastCamX - x, dy = lastCamY - y, dz = lastCamZ - z;
+        if (dx * dx + dy * dy + dz * dz >= IMPACT_RADIUS * IMPACT_RADIUS) return false;
+        int index = splashIndex(Mth.floor(x), Mth.floor(z), lastCamX, lastCamZ);
+        return index >= 0 && highestDrop[index] >= y;
+    }
+
+    private void releaseUncoveredSplashes() {
+        if (pendingSplashes.isEmpty()) return;
+        // Count actual rain in each column, even when its random impact emission is silent.
+        // Fine spray below a roof and mist without a splash model do not replace vanilla.
+        for (int i = 0; i < activeCount; i++) {
+            if (kind[i] == RainSpectrum.LARGE_DROP || kind[i] == RainSpectrum.MEDIUM_DROP) {
+                cover(Mth.floor(x[i]), y[i], Mth.floor(z[i]));
+            }
+        }
+        for (int i = 0; i < pendingSplashes.size(); i += 6) {
+            double px = pendingSplashes.getDouble(i);
+            double py = pendingSplashes.getDouble(i + 1);
+            double pz = pendingSplashes.getDouble(i + 2);
+            if (!covers(px, py, pz)) {
+                level.addParticle(ParticleTypes.RAIN, px, py, pz, pendingSplashes.getDouble(i + 3),
+                        pendingSplashes.getDouble(i + 4), pendingSplashes.getDouble(i + 5));
+            }
+        }
+        pendingSplashes.clear();
+    }
+
     public static int renderableCount(ClientLevel level) {
         var c = instance(level);
         return c == null ? 0 : c.activeCount;
@@ -125,7 +188,10 @@ public final class PhysicalRainEngine {
         if (current == null || current.level != level) {
             current = new PhysicalRainEngine(level);
         }
-        current.update(mc, regime, cap, raining, cfg);
+        PhysicalRainEngine engine = current;
+        if (!engine.pendingSplashes.isEmpty()) java.util.Arrays.fill(engine.highestDrop, Double.NEGATIVE_INFINITY);
+        engine.update(mc, regime, cap, raining, cfg);
+        engine.releaseUncoveredSplashes();
     }
 
     private void update(Minecraft mc, Regime regime, int cap, boolean raining, FreshParticleSettings cfg) {
@@ -255,7 +321,7 @@ public final class PhysicalRainEngine {
     }
 
     /**
-     * Steps along the slanted velocity segment without allocating Vec3/BlockPos objects.
+     * Steps along the slanted segment. Air and full blocks use the allocation-free grid walk.
      * Returns: 0 = clear, 1 = percolated through leaves, -1 = stopped silently, -2 = stopped + spawned splash.
      */
     private int stepCollide(double x0, double y0, double z0, double x1, double y1, double z1,
@@ -288,13 +354,22 @@ public final class PhysicalRainEngine {
                 continue;
             }
 
-            if (!fl.isEmpty() || hitsSolid(st, x0, y0, z0, x1, y1, z1)) {
+            double solid = solidEntry(st, x0, y0, z0, x1, y1, z1);
+            double liquid = fl.isEmpty() ? Double.POSITIVE_INFINITY
+                    : RainTrace.fluidEntry(level, cursor, fl, cells, x0, y0, z0, dx, dy, dz);
+            double contact = Math.min(solid, liquid);
+            if (contact <= cells.exit() + 1e-8) {
+                px = x0 + dx * contact;
+                py = y0 + dy * contact;
+                pz = z0 + dz * contact;
                 boolean spawnedSplash = false;
                 if (allowSplash && (k == RainSpectrum.LARGE_DROP || k == RainSpectrum.MEDIUM_DROP)) {
                     double dSq = (px - cam.x) * (px - cam.x) + (py - cam.y) * (py - cam.y) + (pz - cam.z) * (pz - cam.z);
-                    if (dSq < 18.0 * 18.0) {
-                        boolean hot = fl.is(FluidTags.LAVA) || st.is(Blocks.MAGMA_BLOCK) || CampfireBlock.isLitCampfire(st);
-                        double hitY = Math.max(by + fl.getHeight(level, cursor), Math.min(by + 1.0, py + 0.06));
+                    if (dSq < IMPACT_RADIUS * IMPACT_RADIUS) {
+                        if (!pendingSplashes.isEmpty()) cover(bx, by + 1.0, bz);
+                        boolean hot = liquid < solid ? fl.is(FluidTags.LAVA)
+                                : st.is(Blocks.MAGMA_BLOCK) || CampfireBlock.isLitCampfire(st);
+                        double hitY = py + 0.01;
                         if (hot || rng.nextDouble() < (k == RainSpectrum.LARGE_DROP ? 0.55 : 0.28)) {
                             level.addParticle(hot ? ParticleTypes.SMOKE : ParticleTypes.RAIN, px, hitY, pz, 0, 0, 0);
                             spawnedSplash = true;
@@ -312,13 +387,18 @@ public final class PhysicalRainEngine {
         return percolated ? 1 : 0;
     }
 
-    private boolean hitsSolid(BlockState state, double x0, double y0, double z0,
+    private double solidEntry(BlockState state, double x0, double y0, double z0,
                               double x1, double y1, double z1) {
         var shape = state.getCollisionShape(level, cursor);
-        if (shape.isEmpty()) return false;
-        if (state.isCollisionShapeFullBlock(level, cursor)) return true;
+        if (shape.isEmpty()) return Double.POSITIVE_INFINITY;
+        if (state.isCollisionShapeFullBlock(level, cursor)) return cells.entry;
         // Only partial shapes such as slabs, trapdoors and stairs need a precise intersection.
-        return shape.clip(new Vec3(x0, y0, z0), new Vec3(x1, y1, z1), cursor) != null;
+        var from = new Vec3(x0, y0, z0);
+        var to = new Vec3(x1, y1, z1);
+        var hit = shape.clip(from, to, cursor);
+        if (hit == null) return Double.POSITIVE_INFINITY;
+        if (hit.isInside()) return cells.entry;
+        return Math.max(cells.entry, Math.sqrt(from.distanceToSqr(hit.getLocation()) / from.distanceToSqr(to)));
     }
 
     private void spawnDrop(Vec3 cam, double camVx, double camVz,
@@ -450,7 +530,7 @@ public final class PhysicalRainEngine {
             if (ch == null) return false;
             if (by > ch.getHeight(Heightmap.Types.MOTION_BLOCKING, bx, bz)) return true;
             BlockState st = ch.getBlockState(cursor.set(bx, by, bz));
-            if (!st.isAir() && !st.is(BlockTags.LEAVES) && hitsSolid(st, sx, sy, sz, ex, ey, ez)) return false;
+            if (!st.isAir() && !st.is(BlockTags.LEAVES) && solidEntry(st, sx, sy, sz, ex, ey, ez) <= cells.exit() + 1e-8) return false;
         }
         return false;
     }

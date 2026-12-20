@@ -3,6 +3,7 @@ package dev.freshgenerator.tree;
 import dev.freshgenerator.core.GradientNoise;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.core.tree.TreeGrowthSolver;
+import dev.freshgenerator.core.tree.TreeVoxelGraph;
 import dev.freshgenerator.core.tree.TreeSiteForces;
 import dev.freshgenerator.core.tree.TreeSpecies;
 import dev.freshgenerator.hydrology.HydrologyDensity;
@@ -203,6 +204,25 @@ public final class DynamicTreeWorldgen {
         TreeCorridor guard=new TreeCorridor(level,generator instanceof NoiseBasedChunkGenerator nb ? nb : null,origin);
         if(!guard.allows(origin) || !guard.allows(origin.below()))return false;
         long seed=LiveTreeGrowthRuntime.individualSeed(level.getSeed(),origin,species);
+        var growth=initialGrowth(level,origin,species,site,biome,seed,forced,bush,giant,matureCanopy);
+        int pulses=growth.pulses();
+        boolean gapSapling=growth.sapling();
+        if(convertedSnow)level.setBlock(origin.below(),Blocks.DIRT.defaultBlockState(),Block.UPDATE_CLIENTS|Block.UPDATE_KNOWN_SHAPE);
+        // Established worldgen trees lock at stage 15 so neighbour shade after chunk decoration
+        // never replays and strips their crowns; young gapSapling recruits and player saplings grow live.
+        boolean lockMature=!gapSapling;
+        var graph=LiveTreeGrowthRuntime.place(level,origin,species,site,Math.min(budget,pulses),guard,lockMature);
+        if(graph==null) {
+            if(convertedSnow)level.setBlock(origin.below(),originalSoil,Block.UPDATE_CLIENTS|Block.UPDATE_KNOWN_SHAPE);
+            return false;
+        }
+        TreeCrownDecor.decorate(level,origin,species,site,graph,seed,guard);
+        UndergroundRootSolver.grow(level,generator,origin,species,site,graph,seed,guard);
+        return true;
+    }
+    private record InitialGrowth(int pulses,boolean sapling) {}
+    private static InitialGrowth initialGrowth(WorldGenLevel level,BlockPos origin,TreeSpecies species,
+            TreeSiteForces site,String biome,long seed,boolean forced,boolean bush,boolean giant,boolean matureCanopy){
         double variety=(GradientNoise.mix(seed^0x636f686f7274L)>>>11)*0x1.0p-53;
         double youthRoll=(GradientNoise.mix(seed^0x5A91_17D3L)>>>11)*0x1.0p-53;
         double cohort=site.site().cohort();
@@ -250,19 +270,43 @@ public final class DynamicTreeWorldgen {
         }
         if(giant && interior>=0.65)pulses=Math.max(pulses,32+(int)Math.round(4*variety));
         if(bush)pulses=3+(int)(3*variety);
-        if(convertedSnow)level.setBlock(origin.below(),Blocks.DIRT.defaultBlockState(),Block.UPDATE_CLIENTS|Block.UPDATE_KNOWN_SHAPE);
-        // Established worldgen trees lock at stage 15 so neighbour shade after chunk decoration
-        // never replays and strips their crowns; young gapSapling recruits and player saplings grow live.
-        boolean lockMature=!gapSapling;
-        var graph=LiveTreeGrowthRuntime.place(level,origin,species,site,Math.min(budget,pulses),guard,lockMature);
-        if(graph==null) {
-            if(convertedSnow)level.setBlock(origin.below(),originalSoil,Block.UPDATE_CLIENTS|Block.UPDATE_KNOWN_SHAPE);
-            return false;
-        }
-        TreeCrownDecor.decorate(level,origin,species,site,graph,seed,guard);
-        UndergroundRootSolver.grow(level,generator,origin,species,site,graph,seed,guard);
-        return true;
+        return new InitialGrowth(pulses,gapSapling);
     }
+
+    /** Predict a whole support skeleton before decorating either side of a chunk edge.
+     * This never reads unfinished chunks. Final growth still checks actual terrain, fluid,
+     * roads and building footprints and may bend around them or reject the whole tree. */
+    public static TreeVoxelGraph proposal(WorldGenLevel level,BlockPos origin,String biome,TreeFeature feature){
+        return proposal(level,origin,biome,feature,null);
+    }
+
+    public static TreeVoxelGraph proposalCave(WorldGenLevel level,BlockPos origin,String biome,TreeFeature feature,
+                                              java.util.function.IntBinaryOperator floorAt){
+        return proposal(level,origin,biome,feature,floorAt);
+    }
+
+    private static TreeVoxelGraph proposal(WorldGenLevel level,BlockPos origin,String biome,TreeFeature feature,
+                                           java.util.function.IntBinaryOperator caveFloor){
+        TreeSpecies nativeSpecies=identify(feature,biome);
+        if(nativeSpecies==null)return null;
+        var site=caveFloor!=null
+                ? TreeSiteSampler.forecastCave(level,origin,nativeSpecies,biome,caveFloor)
+                : TreeSiteSampler.forecast(level,origin,nativeSpecies,biome);
+        var species=nativeSpecies==TreeSpecies.AZALEA?nativeSpecies:site.recruit(nativeSpecies);
+        if(species==null)return null;
+        var settings=dev.freshgenerator.underground.FreshWorldSettings.of(level);
+        if(!settings.retainsSpeciesAt(species,level.getSeed(),origin.getX(),origin.getZ()))return null;
+        boolean bush=feature.foliagePlacer() instanceof BushFoliagePlacer && species==TreeSpecies.JUNGLE;
+        boolean giant=feature.trunkPlacer() instanceof GiantTrunkPlacer && species.family().equals(nativeSpecies.family());
+        boolean mature=feature.trunkPlacer() instanceof GiantTrunkPlacer || feature.trunkPlacer() instanceof DarkOakTrunkPlacer
+                || feature.trunkPlacer() instanceof FancyTrunkPlacer;
+        if(bush)site=understory(site);
+        long seed=LiveTreeGrowthRuntime.individualSeed(level.getSeed(),origin,species);
+        int budget=bush?5:TreeGrowthSolver.MAX_AGE;
+        var growth=initialGrowth(level,origin,species,site,biome,seed,false,bush,giant,mature);
+        return new TreeGrowthSolver(species,site,seed).growTo(Math.min(budget,growth.pulses()));
+    }
+
     /** Only integer masks are cached. RandomState is a weak identity so worker caches never retain a world.
      * The real painted road and footprint of its plan are protected even across a chunk boundary. */
     private static final int[] NO_ROAD=new int[256];
@@ -282,7 +326,7 @@ public final class DynamicTreeWorldgen {
             regionPieces=List.of();
         }
     }
-    private record PieceGuard(BoundingBox box, boolean building) {}
+    private record PieceGuard(BoundingBox box, boolean building, boolean mineshaft) {}
     private static final java.util.WeakHashMap<Thread,RoadCache> ROAD_CACHES=new java.util.WeakHashMap<>();
     private static final ThreadLocal<RoadCache> roadsByWorker=ThreadLocal.withInitial(()->{
         RoadCache c=new RoadCache();
@@ -346,7 +390,8 @@ public final class DynamicTreeWorldgen {
                     boolean terrainMatching=piece instanceof PoolElementStructurePiece pool
                             && pool.getElement().getProjection()==StructureTemplatePool.Projection.TERRAIN_MATCHING;
                     boolean building=!terrainMatching && bb.getYSpan()>=2;
-                    list.add(new PieceGuard(bb,building));
+                    list.add(new PieceGuard(bb,building,
+                            start.getStructure() instanceof net.minecraft.world.level.levelgen.structure.structures.MineshaftStructure));
                 }
             }
             if(!list.isEmpty())out=list;
@@ -356,6 +401,23 @@ public final class DynamicTreeWorldgen {
         cache.pieceCenterZ=center.z();
         cache.regionPieces=out;
         return out;
+    }
+
+    /** A vanilla vegetation patch can run from a neighbouring chunk before or after a shaft.
+     * Reserve only the column of the actual passage and its floor and ceiling. Other
+     * columns of the same patch remain eligible, including beside the piece's side walls. */
+    public static boolean mineShaftReserved(WorldGenLevel level, BlockPos p, int depth) {
+        for (PieceGuard g : regionPieces(level, p)) {
+            if (g.mineshaft() && overlapsShaft(g.box(), p, depth)) return true;
+        }
+        return false;
+    }
+
+    static boolean overlapsShaft(BoundingBox box, BlockPos p, int depth) {
+        int reach = Math.max(1, depth - 1);
+        return p.getX() >= box.minX() && p.getX() <= box.maxX()
+                && p.getZ() >= box.minZ() && p.getZ() <= box.maxZ()
+                && p.getY() + reach >= box.minY() && p.getY() - reach <= box.maxY();
     }
 
     static boolean structureBlocked(WorldGenLevel level, BlockPos p) {
@@ -388,7 +450,7 @@ public final class DynamicTreeWorldgen {
         if(network!=null)for(var road:network.roadsAt(state,field,cx,cz)) {
             if(result==NO_ROAD)result=NO_ROAD.clone();
             int[] cells=result; int x0=cx<<4,z0=cz<<4;
-            road.line().cover(x0,z0,(x,z,ch,i,dist)->{int k=(z-z0)*16+x-x0;cells[k]=Math.max(cells[k],GROUND);});
+            road.line().corridor(x0,z0,(x,z,ch,i,dist)->{int k=(z-z0)*16+x-x0;cells[k]=Math.max(cells[k],GROUND);});
             for(var bridge:road.line().bridges)for(int dz=0;dz<16;dz++)for(int dx=0;dx<16;dx++)
                 if(bridge.contains(x0+dx,z0+dz))cells[dz*16+dx]=Math.max(cells[dz*16+dx],bridge.deck);
         }

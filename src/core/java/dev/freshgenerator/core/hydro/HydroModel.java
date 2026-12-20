@@ -1241,9 +1241,17 @@ public final class HydroModel {
                 case Group.BASIN -> {
                     if (g.isInterior(key)) {
                         // Sink basin: on along the flood tree to the sink, inside the basin only (no cycle through the rim).
-                        if (g.sink && g.toward != null && !inputs.sink(x(key), z(key))) {
+                        if (g.sink && g.toward != null) {
                             long next = g.toward.get(key);
-                            if (next != NONE && g.isInterior(next)) return next;
+                            if (next != NONE && g.isInterior(next)) {
+                                // The first node inside a rift may be halfway down
+                                // the wall. Keep its discharge in the same drainage
+                                // tree until the bed actually levels out. A ponor,
+                                // in contrast, is an underground intake.
+                                if (!inputs.sink(x(key), z(key))
+                                        || !g.ponor && h(next) <= h(key)
+                                        && inputs.sink(x(next), z(next))) return next;
+                            }
                         }
                         return BASIN_FLAG;
                     }

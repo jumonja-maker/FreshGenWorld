@@ -55,11 +55,7 @@ public final class VillageFixtures {
                         // Overlapping street processors + house foundations can bury dirt_path under stone/walls
                         // or leave grass/flowers sitting on top of dirt_path without a neighbor update.
                         if (state.is(Blocks.DIRT_PATH)) {
-                            if (!state.canSurvive(level, at)) {
-                                level.setBlock(at, Blocks.DIRT.defaultBlockState(), FLAGS);
-                            } else {
-                                clearUnsurvivableFloraAbove(level, bounds, x, y, z);
-                            }
+                            reconcilePath(level, bounds, at, state);
                             continue;
                         }
                         if (!houseOrCenter) continue;
@@ -103,16 +99,23 @@ public final class VillageFixtures {
             if (s.isAir() || s.is(BlockTags.LEAVES) || s.is(BlockTags.LOGS) || s.is(Blocks.SNOW)) continue;
             if (s.getFluidState().isEmpty() && s.getCollisionShape(level, at).isEmpty()) continue;
             if (s.is(Blocks.DIRT_PATH)) {
-                if (!s.canSurvive(level, at)) {
-                    level.setBlock(at, Blocks.DIRT.defaultBlockState(), FLAGS);
-                } else {
-                    clearUnsurvivableFloraAbove(level, bounds, x, y, z);
-                }
+                reconcilePath(level, bounds, at, s);
             } else if (s.is(Blocks.COBBLESTONE) || s.is(Blocks.MOSSY_COBBLESTONE)
                     || s.is(Blocks.SMOOTH_SANDSTONE) || s.is(Blocks.SANDSTONE)) {
                 clearUnsurvivableFloraAbove(level, bounds, x, y, z);
             }
             return;
+        }
+    }
+
+    static void reconcilePath(WorldGenLevel level, BoundingBox bounds, BlockPos at, BlockState path) {
+        if (path.canSurvive(level, at)) {
+            clearUnsurvivableFloraAbove(level, bounds, at.getX(), at.getY(), at.getZ());
+        } else if (!level.getBlockState(at.above()).is(Blocks.PACKED_ICE)) {
+            // Keep the paving under a pile stamped before the street. VillagePassages.finish
+            // needs it to identify and clear that column after decoration. Other solid
+            // obstructions (e.g. building foundations) still require ordinary dirt.
+            level.setBlock(at, Blocks.DIRT.defaultBlockState(), FLAGS);
         }
     }
 
@@ -162,7 +165,16 @@ public final class VillageFixtures {
     /** A short snowy street post can put a lantern at head height in front of a door.
      * Swap the hanging seat for the top of the same fence, with no new post or bracket. */
     private static void clearDoorway(StructureStart start, WorldGenLevel level, BoundingBox bounds, BlockPos pos) {
-        if (!bounds.isInside(pos) || !bounds.isInside(pos.above(2))) return;
+        if (!bounds.isInside(pos) || !bounds.isInside(pos.below())) return;
+        // A rotated hay pile can overlap either side of the door at foot height,
+        // including the stair on its outside. Remove only the conflicting stack.
+        // Keeping an upper bale would leave it suspended over the cleared step.
+        BlockPos feet = pos.below();
+        for (BlockPos q = feet; bounds.isInside(q); q = q.above()) {
+            if (level.getBlockState(q).is(Blocks.HAY_BLOCK)) level.setBlock(q, Blocks.AIR.defaultBlockState(), FLAGS);
+            else if (!q.equals(feet)) break;
+        }
+        if (!bounds.isInside(pos.above(2))) return;
         BlockState lamp = level.getBlockState(pos);
         if (!lamp.is(Blocks.LANTERN) || !lamp.getValue(BlockStateProperties.HANGING)
                 || !lamp.getFluidState().isEmpty() || !level.getBlockState(pos.above()).is(Blocks.SPRUCE_FENCE)) return;

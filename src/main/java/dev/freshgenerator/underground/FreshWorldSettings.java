@@ -25,12 +25,15 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.LinkOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.Locale;
+import java.util.function.Predicate;
 
 /**
  * Per-world persistence and O(1) lookup of {@link FreshWorldConfig}.
@@ -308,23 +311,80 @@ public final class FreshWorldSettings {
         }
     }
 
-    /** Atomically writes {@code config} into {@code <worldRoot>/freshgenerator_world.json}. */
-    public static void saveToWorld(Path worldRoot, FreshWorldConfig config) {
-        if (worldRoot == null || config == null) return;
+    /** Publish only a complete config which survives the same read path as server startup. */
+    public static boolean saveToWorld(Path worldRoot, FreshWorldConfig config) {
+        if (worldRoot == null || config == null) return false;
+        return saveValidated(worldConfigFile(worldRoot), toJson(config),
+                json -> config.equals(fromJson(json, FreshWorldConfig.VILLAGE_FORMULA_LEGACY)));
+    }
+
+    /** Common commit protocol for the world and particle settings. Temporary files share
+     * the target's filesystem. Neither malformed output nor a blocked path replaces a good file. */
+    public static boolean saveValidated(Path target, String json, Predicate<String> verify) {
+        if (target == null) return false;
         Path tmp = null;
         try {
-            Files.createDirectories(worldRoot);
-            Path target = worldConfigFile(worldRoot);
-            tmp = worldRoot.resolve(FreshWorldConfig.FILE_NAME + ".tmp");
-            Files.writeString(tmp, toJson(config), StandardCharsets.UTF_8);
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
-            tmp = null;
-        } catch (IOException e) {
-            LOG.warn("FreshGenerator: failed to save world config in {}: {}", worldRoot, e.toString());
-        } finally {
-            if (tmp != null) {
-                try { Files.deleteIfExists(tmp); } catch (IOException ignored) { }
+            Path parent = target.toAbsolutePath().getParent();
+            Files.createDirectories(parent);
+            // Do not replace directories or follow a world-supplied link.
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)
+                    && !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Not a regular config file: " + target);
             }
+            tmp = Files.createTempFile(parent, target.getFileName() + ".", ".tmp");
+            Files.writeString(tmp, json, StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
+            if (Files.size(tmp) > MAX_CONFIG_BYTES || !verify.test(Files.readString(tmp))) {
+                throw new IOException("Config failed readback");
+            }
+            try {
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                replaceWithBackup(tmp, target);
+            }
+            return true;
+        } catch (IOException | RuntimeException e) {
+            LOG.warn("FreshGenerator: failed to save config {}: {}", target, e.toString());
+            return false;
+        } finally {
+            discardTemporary(tmp);
+        }
+    }
+
+    /** Keep the backup for manual recovery if a non-atomic provider also fails to restore it. */
+    static void replaceWithBackup(Path tmp, Path target) throws IOException {
+        if (Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
+            Files.move(tmp, target);
+            return;
+        }
+        Path backup = Files.createTempFile(target.toAbsolutePath().getParent(), target.getFileName() + ".", ".bak");
+        boolean keepBackup = false;
+        try {
+            Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException | RuntimeException failure) {
+                try {
+                    if (Files.notExists(target) || Files.mismatch(backup, target) != -1) {
+                        Files.copy(backup, target, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                } catch (IOException | RuntimeException restoreFailure) {
+                    keepBackup = true;
+                    failure.addSuppressed(restoreFailure);
+                    LOG.error("FreshGenerator: retained original config at {}", backup, restoreFailure);
+                }
+                throw failure;
+            }
+        } finally {
+            if (!keepBackup) discardTemporary(backup);
+        }
+    }
+
+    private static void discardTemporary(Path file) {
+        if (file == null) return;
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException | SecurityException cleanup) {
+            LOG.warn("FreshGenerator: could not remove temporary file {}", file, cleanup);
         }
     }
 

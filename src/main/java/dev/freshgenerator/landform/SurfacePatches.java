@@ -15,7 +15,7 @@ final class SurfacePatches {
         final String id;
         final Holder<Biome> biome;
         final double ground;
-        final boolean provisional;
+        final boolean provisional, pocket;
         // Monotone proofs. A fallback reading an unresolved shore must never publish a proof using that shore.
         volatile boolean large;
         volatile String target;
@@ -24,8 +24,12 @@ final class SurfacePatches {
             this(x, z, id, null, ground, flags, provisional);
         }
         Node(int x, int z, String id, Holder<Biome> biome, double ground, int flags, boolean provisional) {
+            this(x, z, id, biome, ground, flags, provisional, false);
+        }
+        Node(int x, int z, String id, Holder<Biome> biome, double ground, int flags, boolean provisional, boolean pocket) {
             this.x = x; this.z = z; this.id = id; this.biome = biome; this.ground = ground;
             this.flags = flags; this.provisional = provisional;
+            this.pocket = pocket && !provisional;
         }
     }
 
@@ -143,6 +147,38 @@ final class SurfacePatches {
         return idx < 0 ? null : voteBiomes[idx];
     }
 
+    /** Each exposed edge must see the same large dry component ID directly or
+     * through exactly one small neighbour. Only raw graph nodes and monotone
+     * connectivity proofs are read. In particular no resolved target participates. */
+    private Node enclosed(int size) {
+        Node habitat = null;
+        for (int i = 0; i < size; i++) {
+            Node a = cluster[i];
+            if (a.flags != 0) return null;
+            for (int d = 0; d < 4; d++) {
+                if (contains(cluster, size, a.x + DX[d], a.z + DZ[d])) continue;
+                Node rim = adjacent(a, d);
+                if (rim.flags != 0) return null;
+                if (large(rim)) {
+                    if (habitat != null && !habitat.id.equals(rim.id)) return null;
+                    habitat = rim;
+                } else {
+                    boolean backed = false;
+                    for (int k = 0; k < 4; k++) {
+                        Node next = adjacent(rim, k);
+                        if (next.flags != 0) return null;
+                        if (!large(next)) continue;
+                        if (habitat != null && !habitat.id.equals(next.id)) return null;
+                        habitat = next;
+                        backed = true;
+                    }
+                    if (!backed) return null;
+                }
+            }
+        }
+        return habitat;
+    }
+
     private int chooseIndex(Node start, boolean single) {
         cluster[0] = start;
         int n = 1, vCount = 0;
@@ -156,7 +192,7 @@ final class SurfacePatches {
                 if (!large(b)) {
                     if ((b.flags & OCEAN) != 0) continue;
                     if (single && !b.id.equals(start.id)) continue;
-                    if (n == (single ? BORDER : CLUSTER)) return -1;
+                    if (n == (single ? SMALL : CLUSTER)) return -1;
                     cluster[n++] = b;
                     top = Math.max(top, b.ground);
                 } else {
@@ -184,6 +220,20 @@ final class SurfacePatches {
                     }
                 }
             }
+        }
+        // A broad patch can contact us through a single raw fringe of other tiny
+        // labels. The fringe is not evidence of a second habitat on its own. For
+        // larger islands, and islands with no direct mature neighbour, require a
+        // *complete* one-habitat rim proof. A seven-cell transition, a shore, or
+        // even one unclassified side still fails this test.
+        if (single && (n > BORDER || vCount == 0)) {
+            Node rim = enclosed(n);
+            if (rim == null) return -1;
+            voteIds[0] = rim.id;
+            voteBiomes[0] = rim.biome;
+            voteCounts[0] = 1;
+            voteFlags[0] = rim.flags;
+            vCount = 1;
         }
         int count = 0, best = 0, bestIdx = -1;
         String winner = null;

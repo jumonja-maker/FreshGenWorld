@@ -268,6 +268,7 @@ final class CaveDressing {
     /** A stalactite from the roof over (x, y, z) - its root rock turned to dripstone now and then - and the stalagmite the
      * drops build under it on the floor; where the room is low they meet in a column. */
     private static void speleothems(Ctx ctx, long seed, int x, int y, int z, BlockState root) {
+        if (TerrainSupport.unsupportedCeiling(ctx.level, ctx.chunk, new BlockPos(x, y + 1, z))) return;
         int run = ctx.airDown(x, y, z, 24);
         if (run < 3) return;
         int floorY = y - run;   // the block under the air run

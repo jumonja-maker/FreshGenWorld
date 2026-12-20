@@ -191,9 +191,18 @@ public final class TreeSiteForces {
         if (species == TreeSpecies.MANGROVE) return TreeEcotype.STILT;
         boolean hardy = species == TreeSpecies.BIRCH || species == TreeSpecies.SPRUCE || species == TreeSpecies.PINE;
         if (biome.equals("mire") && hardy) return TreeEcotype.BOG_DWARF;
-        if ((hardy || alpine) && (snow > .84 && (alpine || exposure > .62)
-                || (biome.equals("tundra") || biome.equals("paramo")))) return TreeEcotype.KRUMMHOLZ;
-        if (exposure > .60 && (hardy || biome.startsWith("windswept_") || alpine
+        // Convex ground alone can give a sheltered forest a very high exposure score.
+        // Reserve wind-pruned forms for open habitats. Ordinary stands still respond
+        // to light, competition and wind through their branches, not a shorter trunk.
+        boolean windswept = biome.startsWith("windswept_");
+        boolean openRidge = alpine || windswept || switch (biome) {
+            case "stony_peaks", "jagged_peaks", "frozen_peaks", "arid_highlands", "cold_steppe",
+                 "stony_shore", "beach", "snowy_beach", "snowy_plains" -> true;
+            default -> false;
+        };
+        if (openRidge && (hardy || alpine) && (snow > .84 && (alpine || exposure > .62)
+                || biome.equals("tundra") || biome.equals("paramo"))) return TreeEcotype.KRUMMHOLZ;
+        if (openRidge && exposure > .60 && (hardy || windswept || alpine
                 || species == TreeSpecies.ACACIA && biome.equals("arid_highlands"))) return TreeEcotype.FLAGGED;
         if (biome.equals("cloud_forest")) return TreeEcotype.CLOUD;
         if (wet) return TreeEcotype.WETLAND;

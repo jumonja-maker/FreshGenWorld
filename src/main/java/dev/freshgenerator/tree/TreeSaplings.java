@@ -59,6 +59,23 @@ public final class TreeSaplings {
         if(b.is(Blocks.AZALEA)||b.is(Blocks.FLOWERING_AZALEA))return TreeSpecies.AZALEA;
         return null;
     }
+    /** Capture the exact cohort before sampling the site. Wild dispersal starts in air. */
+    static BlockState[] candidates(ServerLevel world,BlockPos origin,TreeSpecies species,boolean giant) {
+        BlockState first=world.getBlockState(origin);
+        if(first.isAir())return giant ? null : new BlockState[0];
+        if(!(first.is(saplingBlock(species)) || species==TreeSpecies.AZALEA && first.is(Blocks.FLOWERING_AZALEA))
+                || first.is(Blocks.MANGROVE_PROPAGULE) && first.getValue(MangrovePropaguleBlock.HANGING)
+                || giant && !groupSpecies(species))return null;
+        var states=new BlockState[giant?4:1];
+        for(int i=0;i<states.length;i++){
+            var p=origin.offset(i&1,0,i>>1);
+            if(!world.hasChunkAt(p) || !world.getWorldBorder().isWithinBounds(p))return null;
+            var state=world.getBlockState(p);
+            if(!state.is(first.getBlock()) || !state.canSurvive(world,p))return null;
+            states[i]=state;
+        }
+        return states;
+    }
     private static boolean groupSpecies(TreeSpecies s){
         return s==TreeSpecies.DARK_OAK||s==TreeSpecies.PALE_OAK||s==TreeSpecies.SPRUCE||s==TreeSpecies.PINE||s==TreeSpecies.JUNGLE;
     }
@@ -79,31 +96,32 @@ public final class TreeSaplings {
                     world.getBrightness(LightLayer.SKY,p.above()),
                     world.getBrightness(LightLayer.BLOCK,p.above()),
                     bonemeal))return true;
-        }else if(world.getMaxLocalRawBrightness(p.above())<9){
+        }else if(!bonemeal && world.getMaxLocalRawBrightness(p.above())<9){
             return true;
         }
         BlockPos anchor=p;boolean group=false;
         if(groupSpecies(species)){
             // Stable NW corner, regardless of which of four saplings receives a tick.
-            search:for(int dx=-1;dx<=0;dx++)for(int dz=-1;dz<=0;dz++){
-                var q=p.offset(dx,0,dz);if(!world.hasChunkAt(q)||!world.hasChunkAt(q.east())||!world.hasChunkAt(q.south())||!world.hasChunkAt(q.east().south()))continue;
-                if(world.getWorldBorder().isWithinBounds(q) && world.getWorldBorder().isWithinBounds(q.east().south())
-                        && world.getBlockState(q).is(state.getBlock())&&world.getBlockState(q.east()).is(state.getBlock())
-                        &&world.getBlockState(q.south()).is(state.getBlock())&&world.getBlockState(q.east().south()).is(state.getBlock())){
-                    anchor=q;group=true;break search;
+            search:for(int k=0;k<4;k++){
+                int dx=(k>>1)-1, dz=(k&1)-1;
+                var q=p.offset(dx,0,dz);
+                if(!world.getWorldBorder().isWithinBounds(q) || !world.getWorldBorder().isWithinBounds(q.east().south()))continue;
+                boolean missing=false;
+                for(int i=0;i<4;i++){
+                    var member=q.offset(i&1,0,i>>1);
+                    if(!world.hasChunkAt(member))missing=true;
+                    else if(!world.getBlockState(member).is(state.getBlock()))continue search;
                 }
+                // A partly unloaded square must not become a single tree or change its anchor.
+                if(missing)return true;
+                anchor=q;group=true;break search;
             }
             if(group && !anchor.equals(p)) {
                 var anchoredSpecies=species(world,anchor,state);
                 if(anchoredSpecies!=null)species=anchoredSpecies;
             }
         }
-        if(LiveTreeGrowthRuntime.plant(world,anchor,species,group,bonemeal)&&group){
-            for(int dx=0;dx<2;dx++)for(int dz=0;dz<2;dz++)if(dx+dz>0){
-                var q=anchor.offset(dx,0,dz);
-                if(world.getBlockState(q).is(state.getBlock()))world.removeBlock(q,false);
-            }
-        }
+        LiveTreeGrowthRuntime.plant(world,anchor,species,group,bonemeal);
         return true;
     }
 }

@@ -70,4 +70,77 @@ class SurfacePatchesTest {
         Grid definitive = (x,z) -> x==0 && z==0 ? center : cell(x,z,"forest");
         assertEquals("forest", at(definitive,0,0));
     }
+
+    @Test void narrowTransitionCannotIsolateAnIslandBehindOneUnresolvedFringe() {
+        // Original pre-river labels at a taiga / snowy-slope junction. The upper
+        // eight tundra cells have thirteen direct forest edges and one through
+        // a small plains label. The isolated lower forest cell has no direct
+        // mature neighbour at all. Exercise both along reversed axes.
+        String[] data = {
+                "FFFFFFFFFFFFFFFFFFFFFFF",
+                "FFFFFFFFFFFFFFFFFFFFFFF",
+                "FFFFFFFFFFFFFFFFFFFFFFF",
+                "FFFFFFFFFFFFFFFFFFFFFFF",
+                "FFFFFFFFFFFFFFFFFFFFFFF",
+                "FFFFFFFFFFFFFFFFFFFFFFF",
+                "FFFFFFFFFFFFFFFFFFFFFFF",
+                "FFFFFFFFTTTTFFFFFFFFFFF",
+                "FFFFFFFFTTTFFFFFFFFFFFF",
+                "FFFFFFFFFFTFFFPSTFFFFFF",
+                "FFFFFFFFFfPFFfSSSPfFFFF",
+                "FFFFFFFFFffPfPSSSSSPffF",
+                "FffFFFFFFFfPPPSSSSSSSSS",
+                "PSSSPfFFfPPPPfPSSSSSSSS",
+                "SSSSSSPPSSSSSfFfSSSSSSS",
+                "SSSSSSSSSSSSSSPPSSSSSSS",
+                "SSSPfPSSSSSSSSSSSSSSSSS",
+                "SSSSPfSSSSSSSSSSSSSSSSS",
+                "SSSSSSSSSSSSSSSSSSSSSSS",
+                "SSSSSSSSSSSSSMMSSSSMSSS",
+                "SSSSSSSSSSSSMMMSSSMMSSS",
+                "SSSSSSSSSSSSSMMMSSMMMSM",
+                "SSSSSSSSSSSMMMMMMMMMMMM"
+        };
+        for (int dir : new int[]{-1, 1}) {
+            Grid grid = (x,z) -> {
+                int i = dir * (x + 31), j = z - 7;
+                String label = i >= 0 && i < 23 && j >= 0 && j < 23
+                        ? data[j].substring(i, i + 1) : "outside";
+                return cell(x, z, label);
+            };
+            for (int j = 7; j <= 9; j++) for (int i = 8; i <= 11; i++)
+                if (data[j].charAt(i) == 'T') assertEquals("F", at(grid, dir*i - 31, j + 7));
+            assertEquals("S", at(grid, dir*14 - 31, 21));
+        }
+    }
+
+    @Test void onlyConfirmedWaterCellsCanAnswerAnUnloadedBiomeQuery() {
+        var original = net.minecraft.core.Holder.<net.minecraft.world.level.biome.Biome>direct(null);
+        var other = net.minecraft.core.Holder.<net.minecraft.world.level.biome.Biome>direct(null);
+        var pocket = net.minecraft.core.Holder.<net.minecraft.world.level.biome.Biome>direct(null);
+        var cells = new IslandBiomes.SpeckleCache();
+        var column = new IslandBiomes.SurfaceCell(-7, 23, original, 60);
+        int slot = IslandBiomes.SpeckleCache.slot(-7, 23);
+        cells.table.setRelease(slot, column);
+        assertNull(column.knownPocket(original));
+        var pending = new Node(-7, 23, "guess", other, 60, 0, true, true);
+        column.publish(pending);
+        assertNull(column.resolved);
+        assertNull(column.knownPocket(original));
+        var resolved = new Node(-7, 23, "land", pocket, 60, 0, false, true);
+        column.publish(resolved);
+        assertSame(pocket, column.knownPocket(original));
+        assertNull(column.knownPocket(other));
+        column.publish(pending);
+        assertSame(resolved, column.resolved);
+        assertSame(pocket, column.knownPocket(original));
+        var shifted = new IslandBiomes.SurfaceCell(-7 + 128, 23, original, 60);
+        assertEquals(slot, IslandBiomes.SpeckleCache.slot(shifted.qx, shifted.qz));
+        cells.table.setRelease(slot, shifted);
+        assertNull(cells.get(-7, 23));
+        assertNull(cells.get(121, 23).knownPocket(original));
+        shifted.publish(new Node(121, 23, "land", other, 60, 0, false));
+        assertNull(shifted.knownPocket(original));
+        assertNull(new IslandBiomes.SpeckleCache().get(-7, 23));
+    }
 }

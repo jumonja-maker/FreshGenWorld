@@ -127,7 +127,7 @@ public final class IslandBiomes {
     /** Shared thread-safe direct-mapped memo of surface biomes and large-patch membership across chunks of one world
      * (128x128 quart cells = 512x512 blocks conflict-free): pure functions of (qx, qz, state, source, speckleGround). */
     private static final int SP_BITS = 7, SP_MASK = (1 << SP_BITS) - 1;
-    private static final class SurfaceCell {
+    static final class SurfaceCell {
         final int qx, qz;
         final Holder<Biome> biome;
         final double ground;
@@ -136,8 +136,15 @@ public final class IslandBiomes {
         SurfaceCell(int qx, int qz, Holder<Biome> biome, double ground) {
             this.qx = qx; this.qz = qz; this.biome = biome; this.ground = ground;
         }
+        void publish(SurfacePatches.Node node) {
+            if (!node.provisional) resolved = node;
+        }
+        Holder<Biome> knownPocket(Holder<Biome> raw) {
+            var node = resolved;
+            return biome == raw && node != null && node.pocket ? node.biome : null;
+        }
     }
-    private static final class SpeckleCache {
+    static final class SpeckleCache {
         final java.util.concurrent.atomic.AtomicReferenceArray<SurfaceCell> table = new java.util.concurrent.atomic.AtomicReferenceArray<>(1 << (2 * SP_BITS));
         static int slot(int qx, int qz) { return (qx & SP_MASK) | ((qz & SP_MASK) << SP_BITS); }
         SurfaceCell get(int qx, int qz) {
@@ -334,7 +341,7 @@ public final class IslandBiomes {
                     SurfacePatches.Node node = hit.resolved;
                     if (node == null) {
                         node = makeNode(qx, qz, rawB, b, base, coast);
-                        if (!node.provisional) hit.resolved = node;
+                        hit.publish(node);
                     }
                     setPatchCoast(coast);
                     Holder<Biome> out = patches.resolveBiome(node);
@@ -343,6 +350,10 @@ public final class IslandBiomes {
                 }
                 return cohere(b, coast, qx, qz);
             }
+        }
+        if (fallback && !shallow) {
+            Holder<Biome> pocket = knownPocket(rawB, qx, qz);
+            if (pocket != null) return pocket;
         }
         Holder<Biome> b = beforeFilter(rawB, qx, qy, qz, base, depth, seaFree, coast);
         if (!shallow || !boundGround()) return b;
@@ -364,6 +375,13 @@ public final class IslandBiomes {
         }
         if (coast != null && coast.isKnownOnly()) knownOnly = true;
         return beforeFilter(rawB, qx, qy, qz, base, base, seaFree, coast);
+    }
+
+    /** A prepared closed-water answer for the very same world, column and source biome.
+     * Misses remain provisional. This lookup never samples ground or traces a shore. */
+    public Holder<Biome> knownPocket(Holder<Biome> raw, int qx, int qz) {
+        SurfaceCell hit = sharedSpeckle.get(qx, qz);
+        return hit == null ? null : hit.knownPocket(raw);
     }
 
     private void cacheResolve(int slot, long key, Holder<Biome> rawB, double base, CoastBiomes coast, Holder<Biome> out) {
@@ -394,7 +412,10 @@ public final class IslandBiomes {
             flags |= SurfacePatches.KEEP;
         boolean provisional = coast == null || coast.provisional(rawBiome, ground)
                 || coast.provisional(b, ground) || zoneT == null;
-        return new SurfacePatches.Node(qx, qz, id, b, ground, flags, provisional);
+        // Only the completed shore vote applies to the whole water column.
+        // The ordinary land label is depth dependent, even at the same X/Z.
+        boolean pocket = coast != null && !coast.isKnownOnly() && coast.settled();
+        return new SurfacePatches.Node(qx, qz, id, b, ground, flags, provisional, pocket);
     }
 
     private Holder<Biome> beforeFilter(Holder<Biome> b, int qx, int qy, int qz, double base, double depth,
@@ -432,7 +453,7 @@ public final class IslandBiomes {
         boolean seaFree = (index.flags(raw.biome) & (F_OCEAN | F_BEACH)) != 0 && landforms.seaFree(x, z);
         Holder<Biome> b = beforeFilter(raw.biome, qx, qy, qz, raw.ground, raw.ground, seaFree, patchCoast);
         var node = makeNode(qx, qz, raw.biome, b, raw.ground, patchCoast);
-        if (!node.provisional) raw.resolved = node;
+        raw.publish(node);
         return node;
     }
 

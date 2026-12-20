@@ -61,8 +61,9 @@ abstract class VillageDetailsMixin implements VillageDetails.Tagged {
         VillageFixtures.adjust(village, level, bounds);
         if (freshgenerator$villageTier > 0 && dev.freshgenerator.underground.FreshWorldSettings.of(level).villageDetailsEnabled()) {
             VillageDetails.place(village, freshgenerator$villageTier, level, bounds, chunk);
-            VillageFixtures.clearDoorways(village, level, bounds);
         }
+        // Freeing the entrance is a safety pass for all managed tiers, independent of extra lights.
+        VillageFixtures.clearDoorways(village, level, bounds);
         VillageResidents.clearWalls(level, chunk, pending, first);
     }
 }

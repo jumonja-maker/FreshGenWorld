@@ -182,6 +182,7 @@ final class HydroShore {
     static HydroShore build(HydroModel m, HydroModel.Group g, HydroLakes.Mask mask) {
         int level = mask.level;
         if (level < FLOOR + 1 || mask.count < MIN_COLUMNS) return null;
+        double variation = HydroClimate.smooth(30000, 80000, mask.count);
         int i0 = Math.floorDiv(mask.x0 - REACH, HydroModel.SPACING), i1 = Math.floorDiv(mask.x0 + mask.w + REACH, HydroModel.SPACING);
         int j0 = Math.floorDiv(mask.z0 - REACH, HydroModel.SPACING), j1 = Math.floorDiv(mask.z0 + mask.h + REACH, HydroModel.SPACING);
         long[] pits = g.pits;
@@ -197,11 +198,11 @@ final class HydroShore {
             double hu = m.h(n), hv = m.h(v);
             // Under the lake or high above the band: nothing to cut there.
             if (Math.max(hu, hv) < level - 2 || Math.min(hu, hv) > level + BAND1 + DEPTH_MAX) continue;
-            double[] dn = hollow(m, n, depthMemo);
+            double[] dn = hollow(m, n, depthMemo, variation);
             if (dn[0] <= 0) continue;
             double up = 0, upW = HW0;
             for (Object d : m.donors(n)) if (d instanceof Long u && m.channel(u) != 2) {
-                double[] du = hollow(m, u, depthMemo);
+                double[] du = hollow(m, u, depthMemo, variation);
                 if (du[0] > up) { up = du[0]; upW = du[1]; }
             }
             up = Math.min(up, dn[0]);
@@ -262,7 +263,7 @@ final class HydroShore {
      * sides across it) - and a seeded share elsewhere (on an even slope every node drains the same way and the lines lie
      * side by side: equal cuts made a comb of parallel fingers); shallower on gentle ground (SLOPE_REF: a cut as deep on a
      * slope of 0.02 drowned a finger 150 blocks long). */
-    private static double[] hollow(HydroModel m, long n, java.util.HashMap<Long, double[]> memo) {
+    private static double[] hollow(HydroModel m, long n, java.util.HashMap<Long, double[]> memo, double variation) {
         double[] v = memo.get(n);
         if (v != null) return v;
         double cells = Math.max(1, m.area(n) / HydroModel.CELL_KM2);
@@ -280,10 +281,17 @@ final class HydroShore {
             }
             depth *= shape * Math.min(1, slope / SLOPE_REF);
         }
-        // Its sides come down at about HW_D blocks per block of its depth.
-        v = new double[]{depth, HW0 + HW_D * depth};
+        v = new double[]{depth, hollowWidth(m.seed, n, depth, variation)};
         memo.put(n, v);
         return v;
+    }
+
+    // Let adjacent valleys of the same depth have different flanks. Sample once at
+    // each drainage node so neighbouring segments share endpoints and taper smoothly.
+    static double hollowWidth(long seed, long node, double depth, double variation) {
+        if (variation == 0 || depth == 0) return HW0 + HW_D * depth;
+        double u = (HydroModel.hash(seed ^ 0x434F564557L, HydroModel.ni(node), HydroModel.nj(node)) >>> 11) * 0x1.0p-53;
+        return HW0 + HW_D * Math.min(DEPTH_MAX, depth * (1 + .26 * variation * (2 * u - 1)));
     }
     /** How much a node lies in a fold of the ground across the way it drains (to its neighbour t): the lattice heights of
      * the neighbours on both sides above its own (blocks). Lattice heights only - sampling the block ground across every

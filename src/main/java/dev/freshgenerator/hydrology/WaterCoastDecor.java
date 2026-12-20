@@ -261,9 +261,12 @@ final class WaterCoastDecor {
                         || top.is(Blocks.SAND) || top.is(Blocks.GRAVEL))) continue;
                 if (!ctx.clear(x, z, 4, 3) || ctx.nearArtificial(x, g, z)) continue;
                 double u = ctx.unit(0x532A_7031L, x, z);
-                if (u > 0.94 - 0.35 * c.wetDistance) continue;
+                // Damp alluvium trails the axis; leave the shoulders in the local soil.
+            double side = Math.abs(dx * hw[4] - dz * hw[3]);
+            double damp = Math.max(0, 1 - c.wetDistance / 1.7) / (1 + .20 * side * side);
+            if (u > .68 * damp) continue;
                 Block sediment = ctx.freezes(x, y, z) ? Blocks.ANDESITE
-                        : u < 0.32 && c.wetDistance < 0.9 ? Blocks.MUD : Blocks.COARSE_DIRT;
+                        : u < 0.19 * damp && c.wetDistance < 0.9 ? Blocks.MUD : Blocks.COARSE_DIRT;
                 ctx.set(x, g, z, sediment.defaultBlockState());
                 changed = true;
             }

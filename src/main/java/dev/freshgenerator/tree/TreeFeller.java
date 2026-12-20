@@ -272,6 +272,18 @@ public final class TreeFeller {
         leaves(read(level),wood).forEach((p,n)->{if(n==0)found.add(p);});
         return found;
     }
+    /** Ownership at a missing border is deliberately conservative for cutting. For growth
+     * such a leaf cannot safely be treated as either an obstacle or a replaceable leaf.
+     * Defer just this crown until the next pulse. No chunk is requested by this check. */
+    static Set<BlockPos> growthLeaves(ReadView view,Set<BlockPos> wood) {
+        var ownership=leaves(view,wood);
+        var found=new LinkedHashSet<BlockPos>();
+        for(var e:ownership.entrySet()) {
+            if(e.getValue()==7)return null;
+            if(e.getValue()==0)found.add(e.getKey());
+        }
+        return found;
+    }
     private static double volume(Map<BlockPos,Node> wood) {
         double v=0;
         for(Node n:wood.values()) if(!n.heart)v+=n.radius*n.radius/64.0;

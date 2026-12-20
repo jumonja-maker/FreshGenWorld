@@ -2,9 +2,11 @@ package dev.freshgenerator.hydrology;
 
 import dev.freshgenerator.core.hydro.BaseTerrain;
 import dev.freshgenerator.core.hydro.HydroField;
+import dev.freshgenerator.core.hydro.HydroModel;
 import net.minecraft.core.Holder;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
@@ -49,6 +51,7 @@ public final class CoastBiomes {
     private final RandomState state;
     private final SeaReach sea;
     private final BaseTerrain terrain;
+    private final HydroField field;
     private Climate.Sampler climate;
     /** Per quart column of the chunk (the biome of a column is filled cell by cell, up to a hundred cells): the open-sea
      * answer (1 sea / 0 pocket), the flat-lowland answer (-1 unknown) and the replacement biomes, each computed once.
@@ -62,8 +65,9 @@ public final class CoastBiomes {
     /** Only answers SeaReach already knows (the level's fallback resolver runs on the server thread). */
     private final boolean knownOnly;
 
-    private CoastBiomes(MultiNoiseBiomeSource source, RandomState state, BaseTerrain terrain, boolean knownOnly) {
-        this.source = source; this.state = state; this.terrain = terrain; this.knownOnly = knownOnly;
+    private CoastBiomes(MultiNoiseBiomeSource source, RandomState state, HydroField field, boolean knownOnly) {
+        this.source = source; this.state = state; this.field = field; this.knownOnly = knownOnly;
+        this.terrain = field.model().terrain();
         this.sea = SeaReach.of(state, terrain);
         java.util.Arrays.fill(keys, Long.MIN_VALUE);
     }
@@ -75,7 +79,7 @@ public final class CoastBiomes {
     /** knownOnly: the fallback resolver of the level (server thread) - no exploration, no flatness sampling there. */
     public static CoastBiomes of(RandomState state, NoiseGeneratorSettings settings, BiomeSource source, HydroField field, boolean knownOnly) {
         if (!(source instanceof MultiNoiseBiomeSource multi) || field == null) return null;
-        return new CoastBiomes(multi, state, field.model().terrain(), knownOnly);
+        return new CoastBiomes(multi, state, field, knownOnly);
     }
 
     public boolean isKnownOnly() { return knownOnly; }
@@ -238,6 +242,113 @@ public final class CoastBiomes {
     }
     /** Marker of "no replacement" in the per-column caches. */
     private static final Holder<Biome> NONE = Holder.direct(null);
+
+    /** A wet quart centre can supply the biome of a dry block high on a cliff. Use the game's
+     * seeded three-dimensional selection to find just the cells read on dry ground, at the feet
+     * or one block above. Keep this outside the height-independent land and coast memos. */
+    private ShoreProjection projection;
+    Holder<Biome> dryEdge(Holder<Biome> biome, int qx, int qy, int qz) {
+        if (knownOnly || qy < ((HydroModel.SEA_WATER - 2) >> 2) || !biome.is(BiomeTags.IS_OCEAN)) return biome;
+        if (projection == null) projection = new ShoreProjection(state.seed(), field::terrainAt);
+        ShoreProjection.Edge edge = projection.edge(terrain, qx, qz);
+        if (!edge.layers.get(qy)) return biome;
+        if (edge.land == null) {
+            int ax = edge.x >> 2, az = edge.z >> 2;
+            Climate.TargetPoint t = surface(ax, az, edge.height);
+            Holder<Biome> b = source.getNoiseBiome(new Climate.TargetPoint(t.temperature(), t.humidity(),
+                    t.continentalness(), t.erosion(), 0, t.weirdness()));
+            if (b.is(BiomeTags.IS_OCEAN) || b.is(BiomeTags.IS_RIVER)) {
+                // landAround deliberately excludes beaches. At the waterline that
+                // fallback used to insert grass between dry sand and shallow sand.
+                b = adjacentShore(ax, az, edge);
+                if (b == null) b = landAround(ax, az, edge.height, QUARTS_AROUND);
+                if (b == null) b = source.getNoiseBiome(new Climate.TargetPoint(t.temperature(), t.humidity(),
+                        INLAND, PLAIN_EROSION, 0, PLAIN_WEIRDNESS));
+            }
+            edge.land = b.is(BiomeTags.IS_OCEAN) || b.is(BiomeTags.IS_RIVER) ? NONE : b;
+        }
+        return edge.land == NONE ? biome : edge.land;
+    }
+
+    private Holder<Biome> adjacentShore(int ax, int az, ShoreProjection.Edge edge) {
+        if (edge.height > FLAT_TOP) return null;
+        Holder<Biome> rock = null;
+        for (int step = 1; step <= 2; step++) {
+            for (int[] dir : DIRS) {
+                int x = ax + step * dir[0], z = az + step * dir[1];
+                double h = terrain.at((x << 2) + 2, (z << 2) + 2);
+                if (h < WATER || h > FLAT_TOP) continue;
+                Holder<Biome> b = source.getNoiseBiome(surface(x, z, h));
+                if (b.is(BiomeTags.IS_BEACH)) return b;
+                if (stony(b)) rock = b;
+            }
+            if (rock != null) return rock;
+        }
+        return null;
+    }
+
+    static final class ShoreProjection {
+        @FunctionalInterface interface Height { double at(int x, int z); }
+        static final class Edge {
+            final java.util.BitSet layers = new java.util.BitSet();
+            int qx, qz, x, z;
+            double height;
+            Holder<Biome> land;
+        }
+        private final Edge[] edges = new Edge[16];
+        private final BiomeManager manager;
+        private final Height finalSurface;
+        private Edge active;
+
+        ShoreProjection(long seed, Height finalSurface) {
+            this.finalSurface = finalSurface;
+            manager = new BiomeManager((qx, qy, qz) -> {
+                if (qx == active.qx && qz == active.qz) active.layers.set(qy);
+                return NONE;
+            }, BiomeManager.obfuscateSeed(seed));
+        }
+
+        Edge edge(BaseTerrain terrain, int qx, int qz) {
+            int slot = (qx & 3) | ((qz & 3) << 2);
+            Edge e = edges[slot];
+            if (e == null) edges[slot] = e = new Edge();
+            else if (e.qx == qx && e.qz == qz) return e;
+            e.qx = qx; e.qz = qz; e.layers.clear(); e.land = null;
+            int cx = (qx << 2) + 2, cz = (qz << 2) + 2;
+            // The possible footprint is [-4,+3] around the centre. Bound the bilinear field
+            // by its grid corners first so open water needs no block or biome projection.
+            if (!nearLand(terrain, cx, cz)) return e;
+            active = e;
+            int closest = Integer.MAX_VALUE;
+            for (int z = cz - 4; z <= cz + 3; z++) for (int x = cx - 4; x <= cx + 3; x++) {
+                // Grade low bluffs first. A dry lip can be several blocks lower
+                // than its grid interpolation, enough to select another quart in Y.
+                if (terrain.at(x, z) <= HydroModel.SEA_WATER) continue;
+                double h = finalSurface.at(x, z);
+                if (h <= HydroModel.SEA_WATER) continue;
+                int top = (int) Math.ceil(h) - 1;
+                for (int y = top; y <= top + 2; y++) manager.getBiome(x, y, z);
+                // At a dry centre right at sea level, a surface sand patch can
+                // expose the adjacent shallow block after biome assignment.
+                // Protect both layers touching the lip, never a submerged centre.
+                if (x == cx && z == cz && top == HydroModel.SEA_WATER) {
+                    e.layers.set(top >> 2);
+                    e.layers.set((top + 2) >> 2);
+                }
+                int d = (x - cx) * (x - cx) + (z - cz) * (z - cz);
+                if (d < closest) {
+                    closest = d; e.x = x; e.z = z; e.height = h;
+                }
+            }
+            return e;
+        }
+
+        private static boolean nearLand(BaseTerrain terrain, int cx, int cz) {
+            for (int z = cz - 6; z <= cz + 6; z += 4) for (int x = cx - 6; x <= cx + 6; x += 4)
+                if (terrain.corner(x, z) > HydroModel.SEA_WATER) return true;
+            return false;
+        }
+    }
 
     /** Points of a pocket's shore read for its biome. */
     static final int SHORE_SAMPLES = 32;

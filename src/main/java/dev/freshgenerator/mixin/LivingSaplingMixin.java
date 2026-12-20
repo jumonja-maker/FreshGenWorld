@@ -24,7 +24,6 @@ abstract class LivingSaplingMixin {
         if((state.is(net.minecraft.world.level.block.Blocks.DARK_OAK_SAPLING)||state.is(net.minecraft.world.level.block.Blocks.PALE_OAK_SAPLING))
                 && reader instanceof ServerLevel server
                 && dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(server,server.getChunkSource().getGenerator())
-                && server.getMaxLocalRawBrightness(p.above())>=9
                 && dev.freshgenerator.tree.DynamicRootySoilBlock.Substrate.from(server.getBlockState(p.below()))!=null)
             ci.setReturnValue(true);
     }

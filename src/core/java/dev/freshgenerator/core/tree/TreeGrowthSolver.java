@@ -40,7 +40,7 @@ public final class TreeGrowthSolver {
     private double stemX, stemZ;
     private int age, top, level, maxRealizedHeight;
     private int[] remap = new int[64];
-    private boolean dirty = true, stiltRootsGrown, groundRootsGrown, buttressRootsGrown, stalled, crownDivided, slopeSwept;
+    private boolean dirty = true, stiltRootsGrown, groundRootsGrown, buttressRootsGrown, stalled, crownDivided, leaderBent;
     private TreeSiteForces.RootRay[] cachedRootRays;
     // One record per active shoot, never one per voxel. Reused through all pulses.
     private final Bud[] buds = new Bud[384];
@@ -71,8 +71,18 @@ public final class TreeGrowthSolver {
         this.space = Objects.requireNonNull(space);
         this.type = site.ecotype(species);
         int capacity = site.heightLimit(species);
-        double heightSpread = species == TreeSpecies.JUNGLE ? (0.82 + 0.28 * noise(0x71A2)) : (0.87 + 0.18 * noise(0x71A2));
+        // A shared site index describes the stand, not an identical leader length for every stem.
+        // Keep the old centre of the distribution and the species ceiling, including on rich sites.
+        double heightSpread = switch (species) {
+            case JUNGLE -> 0.82 + 0.28 * noise(0x71A2);
+            case BIRCH -> 0.79 + 0.31 * noise(0x71A2);
+            case POPLAR -> 0.83 + 0.26 * noise(0x71A2);
+            default -> 0.85 + 0.22 * noise(0x71A2);
+        };
         int rawHeight = capacity >= 10 ? (int) Math.round(capacity * heightSpread) : capacity;
+        boolean slender = species == TreeSpecies.BIRCH || species == TreeSpecies.POPLAR;
+        int leaderFloor = slender ? (int) Math.ceil(.80 * (capacity - 1)) : 0;
+        rawHeight = Math.max(rawHeight, leaderFloor + 1);
         height = Math.clamp(rawHeight, Math.min(2, capacity), Math.min(TreeVoxelGraph.MAX_Y - 3, species.maxHeight()));
         // Prop roots rise up to five blocks. Large tropical trees also need a
         // substantial buttress. On other broad trunks retain the natural collar
@@ -120,10 +130,9 @@ public final class TreeGrowthSolver {
         if (decurrentCrown && c > 0.55) {
             rawLeader = Math.max(rawLeader, Math.min(height - 2, (int) Math.ceil(0.72 * capacity)));
         }
-        // Keep BIRCH/POPLAR excurrent leader reliably >= 0.80 * (capacity - 1).
-        if (species == TreeSpecies.BIRCH || species == TreeSpecies.POPLAR) {
-            int floor = (int) Math.ceil(0.84 * (capacity - 1));
-            rawLeader = Math.max(rawLeader, Math.min(height - 1, floor));
+        if (slender) {
+            // Preserve a continuous central leader even on the short tail of a stand.
+            rawLeader = Math.max(rawLeader, leaderFloor);
         }
         leaderHeight = Math.max(1, Math.min(height - 1 - (species == TreeSpecies.BIRCH || species == TreeSpecies.POPLAR ? 0 : pad), rawLeader));
 
@@ -138,6 +147,7 @@ public final class TreeGrowthSolver {
         if ((type == TreeEcotype.WETLAND || type == TreeEcotype.RIPARIAN) && c < 0.48 && !dwarf) {
             clearFrac = Math.min(clearFrac, species.openClearFraction() + 0.08);
         }
+        if (!dwarf && species == TreeSpecies.BIRCH) clearFrac += .10 * (noise(0xB17C) - .60);
         int minClear = dwarf || species == TreeSpecies.AZALEA
                 || (species == TreeSpecies.SPRUCE && c < 0.25) ? 1
                 : (c < 0.25 && height <= 12) ? 3
@@ -152,12 +162,31 @@ public final class TreeGrowthSolver {
 
     public int age() { return age; }
 
+    // Sample the fast extension phase more often. Keep the final 36-pulse tree and the soil clock.
+    private static final int[] STAGE_PULSES = {1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 24, 27, 31, MAX_AGE};
+
     public static int pulsesForStage(int stage) {
         if (stage < 1 || stage > 15) throw new IllegalArgumentException("Soil stage must be 1..15");
-        return 1 + (35 * (stage - 1) + 7) / 14;
+        return STAGE_PULSES[stage - 1];
     }
 
     public TreeVoxelGraph growToStage(int stage) { return growTo(pulsesForStage(stage)); }
+
+    /** A half step uses a real intermediate shoot graph. Its position depends only on the
+     * individual and species, so shade, chunk reloads and weather cannot move it mid-step. */
+    public static int intermediatePulse(TreeSpecies species, long seed, int stage) {
+        if (stage < 1 || stage >= 15) return 0;
+        boolean rapid = switch (species) {
+            case SPRUCE, BIRCH, POPLAR -> stage <= 11;
+            case PINE, JUNGLE -> stage <= 6 || stage >= 9;
+            case AZALEA -> stage <= 5 || stage >= 8 && stage <= 11;
+            case ACACIA, CHERRY -> stage >= 6 && stage <= 13;
+            case MANGROVE -> stage >= 4 && stage <= 12;
+            case OAK, DARK_OAK, PALE_OAK -> stage >= 7;
+        };
+        if (!rapid && stage != 1 && (GradientNoise.mix(seed + stage * 0x9e3779b97f4a7c15L) & 3) != 0) return 0;
+        return (pulsesForStage(stage) + pulsesForStage(stage + 1)) / 2;
+    }
 
     public TreeVoxelGraph growTo(int pulses) {
         if (pulses < age || pulses > MAX_AGE) throw new IllegalArgumentException("Cannot rewind or exceed tree age");
@@ -202,7 +231,8 @@ public final class TreeGrowthSolver {
         if (graph.size() == 0) return true;
 
         // Reserve final pulses for radial thickening and tertiary twig furcation after leader reaches ceiling.
-        int desired = Math.min(leaderHeight, (int) Math.ceil((age - 1) * leaderHeight / 26.0));
+        int desired = age == 2 ? Math.min(1, leaderHeight)
+                : Math.min(leaderHeight, (int) Math.ceil((age - 1) * leaderHeight / 26.0));
         while (!stalled && level < desired) advanceLeader();
         if (!crownDivided && level >= leaderHeight && top >= 0) {
             if (decurrentCrown) {
@@ -326,8 +356,8 @@ public final class TreeGrowthSolver {
      *   double-column Π-gate slope offsets; underground slope tension roots anchor them cleanly.
      * - Heavy broadleaves on truly steep hillsides (slope >= 0.58) form a single flush basal sweep at y = 1
      *   with grounded support directly below, then straighten vertically above.
-     * - Plagiotropic/crooked forms (ACACIA, CHERRY, KRUMMHOLZ, FLAGGED) bend gradually and emit balancing
-     *   lateral shoots at deflection points so shifts read as organic forks rather than sheared pipes.
+     * - A woody leader can turn once, at the rooted collar or near a crown fork.
+     *   Wind shapes the shoots instead of translating the trunk one block at a time.
      */
     private void advanceLeader() {
         int h = level + 1;
@@ -338,11 +368,11 @@ public final class TreeGrowthSolver {
         boolean straightOrthotropic = species == TreeSpecies.SPRUCE || species == TreeSpecies.POPLAR
                 || species == TreeSpecies.PINE || species == TreeSpecies.JUNGLE || species == TreeSpecies.BIRCH;
         boolean crookedSpecies = species == TreeSpecies.ACACIA || species == TreeSpecies.CHERRY
-                || species == TreeSpecies.AZALEA || dwarf() || type == TreeEcotype.FLAGGED;
+                || species == TreeSpecies.AZALEA;
         boolean steepSlope = !straightOrthotropic && species != TreeSpecies.PALE_OAK
                 && species != TreeSpecies.MANGROVE && site.slope() >= 0.58;
 
-        if (steepSlope && h == 1 && !slopeSwept) {
+        if (steepSlope && h == 1) {
             // Geotropic pistol-butt sweep downslope flush at y=1 (no tall twin-column gap).
             stemX += 0.62 * site.downX();
             stemZ += 0.62 * site.downZ();
@@ -353,25 +383,18 @@ public final class TreeGrowthSolver {
                 if (tx != curX && tz != curZ) {
                     if (Math.abs(site.downX()) >= Math.abs(site.downZ())) tz = curZ; else tx = curX;
                 }
-                slopeSwept = true;
             }
-        } else if (crookedSpecies && !(species == TreeSpecies.PALE_OAK && h <= 4)) {
+        } else if (!leaderBent && crookedSpecies && h >= Math.max(2, clear - 1)) {
             double heading = TAU * noise(7);
             double lean = species == TreeSpecies.ACACIA ? .26 : species == TreeSpecies.CHERRY ? .12 : .06;
-            double windPush = (dwarf() || type == TreeEcotype.FLAGGED) ? .34 : .0;
-            if (h >= Math.max(2, clear - 1) || dwarf() || type == TreeEcotype.FLAGGED) {
-                stemX += site.stemX(u) * 0.45 + lean * Math.cos(heading) + windPush * site.windX();
-                stemZ += site.stemZ(u) * 0.45 + lean * Math.sin(heading) + windPush * site.windZ();
-                int nx = (int) Math.round(stemX), nz = (int) Math.round(stemZ);
-                if (nx != curX || nz != curZ) {
-                    tx = curX + Integer.signum(nx - curX);
-                    tz = curZ + Integer.signum(nz - curZ);
-                    if (tx != curX && tz != curZ) {
-                        if (Math.abs(stemX - curX) >= Math.abs(stemZ - curZ)) tz = curZ; else tx = curX;
-                    }
-                }
+            stemX += site.stemX(u) * 0.45 + lean * Math.cos(heading);
+            stemZ += site.stemZ(u) * 0.45 + lean * Math.sin(heading);
+            int nx = (int) Math.round(stemX), nz = (int) Math.round(stemZ);
+            if (nx != curX || nz != curZ) {
+                if (Math.abs(stemX - curX) >= Math.abs(stemZ - curZ)) tx += Integer.signum(nx - curX);
+                else tz += Integer.signum(nz - curZ);
             }
-        } else if (!straightOrthotropic && h > clear && !(species == TreeSpecies.PALE_OAK && h <= 4)) {
+        } else if (!leaderBent && !straightOrthotropic && h > clear && !(species == TreeSpecies.PALE_OAK && h <= 4)) {
             // Subtle phototropic crown drift ONLY inside the leafy crown above clear, never on the bare bole.
             double drift = 0.22;
             stemX += drift * site.stemX(u);
@@ -384,9 +407,14 @@ public final class TreeGrowthSolver {
         }
 
         int beforeTop = top;
-        boolean shifted = (tx != curX || tz != curZ);
         int i = traceLeaderStep(top, tx, h, tz);
         if (graph.y(i) != h) { stalled = true; return; }
+        boolean shifted = graph.x(i) != curX || graph.z(i) != curZ;
+        if (shifted) {
+            leaderBent = true;
+            stemX = graph.x(i);
+            stemZ = graph.z(i);
+        }
         // Solid collar wedge under a steep-slope pistol-butt shift so the base never looks like a floating Z-step.
         if (shifted && h == 1 && steepSlope && graph.x(i) == tx && graph.z(i) == tz) {
             int gy = ground(tx, tz);
@@ -463,7 +491,12 @@ public final class TreeGrowthSolver {
             if (vigor < 0.7 && limbs > 3 && noise(0xC040 + j) > vigor) continue;
             a = Math.atan2(vz + 0.45 * lz, vx + 0.45 * lx);
             // Major scaffold limbs sweep both outward AND upward to form broad asymmetric sub-domes.
-            double reachScale = species == TreeSpecies.ACACIA ? 0.98 : 0.84;
+            double reachScale = switch (species) {
+                case ACACIA -> .98;
+                case DARK_OAK -> .91;
+                case PALE_OAK -> .72;
+                default -> .84;
+            };
             int reach = Math.clamp((int) Math.round((remaining * reachScale + 1.8)
                     * spreadFactor * (0.80 + 0.38 * noise(0xC060 + j))), 3, 12);
             double targetClimb = remaining * (0.84 + 0.24 * noise(0xC080 + j));
@@ -603,7 +636,11 @@ public final class TreeGrowthSolver {
             int x = graph.x(p), z = graph.z(p);
             double lx = (light(x + 1, h, z) - light(x - 1, h, z)) / 15.0;
             double lz = (light(x, h, z + 1) - light(x, h, z - 1)) / 15.0;
-            a = Math.atan2(vz + .55 * lz, vx + .55 * lx);
+            // Exposed crowns stream downwind. Retain the species' whorl spacing,
+            // individual shoot angles and the light response on both sides.
+            double sweep = type == TreeEcotype.FLAGGED || type == TreeEcotype.KRUMMHOLZ
+                    ? (.20 + .22 * t) * site.exposure() : 0;
+            a = Math.atan2(vz + .55 * lz + sweep * site.windZ(), vx + .55 * lx + sweep * site.windX());
             int len = Math.clamp((int) Math.round(span * vigor * (.80 + .34 * noise(k + 206))), 1, 11);
             double angle = Math.toRadians(species.minAngleDegrees() + noise(k + 208)
                     * (species.maxAngleDegrees() - species.minAngleDegrees()));
@@ -903,10 +940,20 @@ public final class TreeGrowthSolver {
         if (age == 1 && graph.size() == 1) {
             boolean up = free(0, 1, 0) && space.foreignBranchDistance(0, 1, 0) > 0;
             if (up) graph.leafCandidate(0, 1, 0);
-            int start = (int) (4 * noise(948)), count = 1 + (int) (3 * noise(949));
+            int start = (int) (4 * noise(948));
+            int count = switch (species) {
+                case BIRCH, POPLAR, PINE -> 1 + (int) (2 * noise(949));
+                case SPRUCE, DARK_OAK, JUNGLE, AZALEA -> 2 + (int) (2 * noise(949));
+                default -> 1 + (int) (3 * noise(949));
+            };
             for (int j = 0; j < count; j++) {
-                int d = 2 + (start + j) % 4, x = TreeVoxelGraph.DX[d], z = TreeVoxelGraph.DZ[d];
-                int y = up ? 1 : 0;
+                // Paired laterals on narrow shoots, a low whorl on spruce, a spreading fan on oak.
+                int offset = switch (species) {
+                    case BIRCH, POPLAR, PINE -> start ^ j;
+                    default -> (start + j) % 4;
+                };
+                int d = 2 + offset, x = TreeVoxelGraph.DX[d], z = TreeVoxelGraph.DZ[d];
+                int y = up && species != TreeSpecies.SPRUCE && species != TreeSpecies.AZALEA ? 1 : 0;
                 if (free(x, y, z) && space.foreignBranchDistance(x, y, z) > 0) graph.leafCandidate(x, y, z);
             }
             graph.finishFoliage();
@@ -934,7 +981,7 @@ public final class TreeGrowthSolver {
         // Conical needle spire at the apex of spruces so boreal/alpine trees end in a crisp pointed tip.
         if (species == TreeSpecies.SPRUCE && age >= 3 && top >= 0) {
             int tx = graph.x(top), ty = graph.y(top), tz = graph.z(top);
-            int spire = type == TreeEcotype.KRUMMHOLZ ? 1 : (height >= 26 ? 3 : 2);
+            int spire = type == TreeEcotype.KRUMMHOLZ || age < 9 ? 1 : (height >= 26 && age >= 20 ? 3 : 2);
             for (int dy = 1; dy <= spire; dy++) {
                 if (free(tx, ty + dy, tz) && space.foreignBranchDistance(tx, ty + dy, tz) > 0)
                     graph.leafCandidate(tx, ty + dy, tz);
@@ -959,14 +1006,31 @@ public final class TreeGrowthSolver {
                 || (species == TreeSpecies.SPRUCE && site.competition() < 0.25);
         int adultMinLeafY = lowSkirtAllowed ? 1
                 : Math.max(height >= 12 ? 4 : (height >= 8 ? 3 : 2), clear - (species == TreeSpecies.BIRCH ? 2 : 1));
-        int minLeafY = Math.min(adultMinLeafY, Math.max(actualMaxWoodY >= 3 ? 2 : 1, actualMaxWoodY - 1));
+        // A juvenile keeps a short green section below its tip until lateral branches take over.
+        // Lift it progressively, never leave those temporary sprays on the mature bole.
+        int juvenileDepth = age < 24 ? Math.min(5, 1 + actualMaxWoodY / 4) : 1;
+        int minLeafY = Math.min(adultMinLeafY, Math.max(actualMaxWoodY >= 3 ? 2 : 1, actualMaxWoodY - juvenileDepth));
         int maxLeafY = Math.min(TreeVoxelGraph.MAX_Y,
                 Math.max(height, actualMaxWoodY + 1) + (species == TreeSpecies.SPRUCE ? 3 : species.leafDepth() + 1));
-        boolean tinySapling = !dwarf() && species != TreeSpecies.AZALEA
+        boolean tinySapling = !dwarf() && (species != TreeSpecies.AZALEA || age <= 5)
                 && (age <= 5 || (age <= 12 && actualMaxWoodY <= 4) || (graph.radius(0) <= 1 && actualMaxWoodY <= 6));
-        boolean youngSapling = !tinySapling && !dwarf() && species != TreeSpecies.AZALEA
+        boolean youngSapling = !tinySapling && !dwarf() && (species != TreeSpecies.AZALEA || age <= 9)
                 && (age <= 9 || (age <= 16 && actualMaxWoodY <= 6) || (graph.radius(0) <= 2 && actualMaxWoodY <= 8));
 
+        if (!dwarf() && age < 24 && top >= 0 && level <= clear + 3) {
+            for (int h = Math.max(minLeafY, level - juvenileDepth); h < level; h++) {
+                int stem = leaders[h];
+                if (stem < 0) continue;
+                for (int d = 2; d < 6; d++) {
+                    int x = graph.x(stem) + TreeVoxelGraph.DX[d], z = graph.z(stem) + TreeVoxelGraph.DZ[d];
+                    if (noise(0x52B0 + 7L * h + d) < species.porosity() + .10 * Math.max(0, level - clear)) continue;
+                    if (free(x, h, z) && space.foreignBranchDistance(x, h, z) > 0) graph.leafCandidate(x, h, z);
+                }
+            }
+        }
+        // Attach the inner leaves first. Stable per-cell thresholds fill the outer layer
+        // gradually instead of opening the whole pad at one age or rerolling it every tick.
+        double opening = (MAX_AGE - age) / (double) MAX_AGE;
         for (int i = 0; i < graph.size(); i++) {
             if (graph.kind(i) == Kind.ROOT) continue;
             boolean tip = graph.connections(i) == 0 || (Integer.bitCount(graph.connections(i)) == 1 && i != 0);
@@ -1025,8 +1089,8 @@ public final class TreeGrowthSolver {
                 if (species != TreeSpecies.SPRUCE && tip && projection < -.72) continue;
                 long k = (long) (x + a + 17) * 73471L + (ly + 19) * 19211L + (z + c + 17) * 92801L;
                 double hole = species.porosity() + .09 * (md - 2) - .11 * projection;
-                if (tinySapling) hole += .26;
-                else if (youngSapling) hole += .20;
+                if (md > 1) hole += opening * (md == 3 ? .68 : .30);
+                if (tinySapling) hole += .06;
                 if (type == TreeEcotype.DRY) hole += .09;
                 if (species == TreeSpecies.SPRUCE && b == 1 && a == 0 && c == 0) hole = 0;
                 if (md > 1 && noise(k + 71321) < hole) continue;

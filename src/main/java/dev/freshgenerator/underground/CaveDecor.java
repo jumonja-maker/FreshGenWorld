@@ -9,6 +9,7 @@ import dev.freshgenerator.core.hydro.HydroModel;
 import dev.freshgenerator.hydrology.HydrologyDensity;
 import dev.freshgenerator.landform.LandformDensity;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.registries.Registries;
@@ -126,7 +127,7 @@ public record CaveDecor() implements Feature {
         // The halls of the cave biomes (after the lakes: their shores take clay and dripleaf, the ice halls freeze them):
         // the forest of the garden halls, the ice of the ice halls, the columns of the dripstone halls.
         if (any && halls != null) {
-            CaveGardenDecor.dress(level, generator, chunk, x0, z0, minY, seed, kind, decorAllowed, cells, ground, halls, boxes, p);
+            CaveGardenDecor.dress(level, generator, chunk, x0, z0, minY, seed, kind, decorAllowed, cells, ground, halls, boxes, voids, p);
             CaveHallDecor.dress(level, chunk, x0, z0, minY, seed, kind, decorAllowed, cells, halls, boxes, ice, p);
         }
         boolean[] tubed = tubes(level, chunk, landforms, field, x0, z0, minY, cells, decorAllowed, checkBiomeFilter ? cfg : null, seed, surface, ground, cols, boxes, p, q);
@@ -423,10 +424,15 @@ public record CaveDecor() implements Feature {
         return g > 1e-4 && Math.abs(n) < VEIN * g;
     }
 
+    // A non-replaceable block (e.g. a sculk vein) may have no face that can bear rock or contain a pool.
+    private static boolean rockFace(WorldGenLevel level, BlockPos pos, BlockState state, Direction face) {
+        return CaveWater.solid(state) && !state.hasBlockEntity() && state.isFaceSturdy(level, pos, face);
+    }
+
     /** The hot bottom in the open: basalt dripped from the roof (short pendants and, where the hall is low, columns down
      * to the floor) and blackstone knobs on the floor - the shapes of cooled lava, after the rock is dressed. Only in air
      * of hot cells, only inside the chunk; the lava and magma of the floor are left as they are. */
-    private static void hotRock(WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk, int[] kind, boolean[] decorAllowed, int cells, int x0, int z0, int minY,
+    static void hotRock(WorldGenLevel level, net.minecraft.world.level.chunk.ChunkAccess chunk, int[] kind, boolean[] decorAllowed, int cells, int x0, int z0, int minY,
                                 long seed, BlockPos.MutableBlockPos p) {
         int top = minY + cells * 4;
         for (int cy = 0; cy < cells; cy++) {
@@ -444,13 +450,13 @@ public record CaveDecor() implements Feature {
                     if (!here.isAir()) continue;
                     BlockState above = block(chunk, dx, y + 1, dz);
                     double u = unit(seed ^ 0x6A7EL, x, y, z);
-                    if (CaveWater.solid(above) && !above.is(Blocks.MAGMA_BLOCK)) {
+                    if (!above.isAir() && !above.is(Blocks.MAGMA_BLOCK) && rockFace(level, p.set(x, y + 1, z), above, Direction.DOWN)) {
                         // Pendants in clusters, a column where the floor is close.
                         if (noise(seed, 19, x, z, 11) < 0.05 || u > 0.09) continue;
                         int run = 0;
                         while (run < 8 && y - run > minY + DEEP_LAVA + 1 && block(chunk, dx, y - run, dz).isAir()) run++;
                         BlockState under = block(chunk, dx, y - run, dz);
-                        boolean floor = run < 8 && CaveWater.solid(under);
+                        boolean floor = run < 8 && rockFace(level, p.set(x, y - run, z), under, Direction.UP);
                         int len = floor && run <= 4 && u < 0.03 ? run : Math.min(run - 2, 1 + (int) (u * 30));
                         boolean allAllowed = true;
                         for (int i = 0; i < len && allAllowed; i++) {
@@ -461,7 +467,8 @@ public record CaveDecor() implements Feature {
                     } else {
                         BlockState below = block(chunk, dx, y - 1, dz);
                         // A knob of blackstone on a plain floor (never on the lava or its crust).
-                        if (u < 0.012 && CaveWater.solid(below) && !below.is(Blocks.MAGMA_BLOCK) && block(chunk, dx, y + 1, dz).isAir()
+                        if (u < 0.012 && !below.is(Blocks.MAGMA_BLOCK) && rockFace(level, p.set(x, y - 1, z), below, Direction.UP)
+                                && above.isAir()
                                 && hotFloorSafe(seed, x, z))
                             level.setBlock(p.set(x, y, z), u < 0.006 ? Blocks.BLACKSTONE.defaultBlockState() : BASALT_Y, 2);
                     }
@@ -476,13 +483,13 @@ public record CaveDecor() implements Feature {
     /** Blocks under the open surface of a column that keep their own rock. */
     static final int SURFACE_KEEP = 3;
     /** Whether a liquid at (x, y, z) stays in place: rock or liquid beside it and rock under it. */
-    private static boolean held(WorldGenLevel level, int x, int y, int z, BlockPos.MutableBlockPos q) {
-        for (int[] d : SIDES) {
-            BlockState n = level.getBlockState(q.set(x + d[0], y, z + d[1]));
-            if (n.isAir() || !n.getFluidState().isEmpty() && !n.getFluidState().isSource()) return false;
+    static boolean held(WorldGenLevel level, int x, int y, int z, BlockPos.MutableBlockPos q) {
+        for (Direction side : Direction.Plane.HORIZONTAL) {
+            BlockState n = level.getBlockState(q.set(x + side.getStepX(), y, z + side.getStepZ()));
+            if (n.getFluidState().isEmpty() ? !rockFace(level, q, n, side.getOpposite()) : !n.getFluidState().isSource()) return false;
         }
         BlockState below = level.getBlockState(q.set(x, y - 1, z));
-        return !below.isAir() && below.getFluidState().isEmpty();
+        return rockFace(level, q, below, Direction.UP);
     }
     private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
@@ -691,7 +698,7 @@ public record CaveDecor() implements Feature {
      * mineral water over half a million years): amethyst beams leaning out of the floor and walls into the open hall,
      * budding amethyst in them, druses at their tips, calcite at their feet. Rare: a chunk whose sulfur cells below Y-55
      * hold a large open space. */
-    private static void crystals(WorldGenLevel level, int[] kind, boolean[] decorAllowed, int cells, int x0, int z0, int minY, long seed, BlockPos.MutableBlockPos p) {
+    static void crystals(WorldGenLevel level, int[] kind, boolean[] decorAllowed, int cells, int x0, int z0, int minY, long seed, BlockPos.MutableBlockPos p) {
         long id = GradientNoise.mix(seed ^ 0x3C6EF372FE94F82BL ^ GradientNoise.mix(x0 * 0x9E3779B97F4A7C15L + z0 * 0xC2B2AE3D27D4EB4FL));
         if (GradientNoise.unit(id, 1, 0) >= CRYSTAL_CHANCE) return;
         // Bases: rock next to open air in deep sulfur cells.
@@ -702,8 +709,9 @@ public record CaveDecor() implements Feature {
             p.set(x, y, z);
             if (!level.getBlockState(p).isAir()) continue;
             open++;
-            if (allowedAt(decorAllowed, cells, x0, z0, minY, x, y, z)
-                    && !level.getBlockState(p.set(x, y - 1, z)).isAir() && unit(id, x, y, z) < 0.02) bases.add(new int[]{x, y, z});
+            if (!allowedAt(decorAllowed, cells, x0, z0, minY, x, y, z) || unit(id, x, y, z) >= 0.02) continue;
+            BlockState floor = level.getBlockState(p.set(x, y - 1, z));
+            if (rockFace(level, p, floor, Direction.UP)) bases.add(new int[]{x, y, z});
         }
         if (open < 600) return;
         RandomSource r = RandomSource.create(id);

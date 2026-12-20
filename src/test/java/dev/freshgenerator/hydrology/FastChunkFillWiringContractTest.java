@@ -14,6 +14,7 @@ import net.minecraft.util.Interval;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Aquifer;
+import net.minecraft.world.level.levelgen.NoiseColumn;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.NoiseSettings;
@@ -86,6 +87,37 @@ class FastChunkFillWiringContractTest {
     private static HolderGetter<NormalNoise> vanillaNoises() {
         return net.minecraft.data.registries.VanillaRegistries.createWorldLookup()
                 .lookupOrThrow(net.minecraft.core.registries.Registries.NOISE);
+    }
+
+    @Test
+    void skyClipKeepsEntirePillarsAcrossTheBadlandsChunkEdge() {
+        var lookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+        var settings = lookup.lookupOrThrow(net.minecraft.core.registries.Registries.NOISE_SETTINGS)
+                .getOrThrow(NoiseGeneratorSettings.OVERWORLD).value();
+        var state = RandomState.createForTesting(vanillaNoises(), 3165637719379302752L, settings);
+        var extensions = state.materialSystem().surfaceExtensions();
+        int truncated = 0;
+        for (int z0 : new int[]{2368, 2384}) {
+            var chunk = new DensityVolume(16, 432, 16, 2672, -112, z0);
+            int oldTop = z0 == 2384 ? 88 : 112;
+            int top = FastChunkFill.includeBadlandsPillars(extensions, chunk, oldTop);
+            assertEquals(0, top & 3);
+            assertEquals(320, FastChunkFill.includeBadlandsPillars(extensions, chunk, 320));
+            int highest = oldTop - 1;
+            for (int x = 2672; x < 2688; x++) for (int z = z0; z < z0 + 16; z++) {
+                var full = new NoiseColumn(-112, 432);
+                var reduced = new NoiseColumn(-112, top + 112);
+                full.setSolid(79);
+                reduced.setSolid(79);
+                extensions.extendErodedBadlands(full, x, z);
+                extensions.extendErodedBadlands(reduced, x, z);
+                if (full.topBlockY() >= oldTop) truncated++;
+                highest = Math.max(highest, full.topBlockY());
+                assertEquals(full.topBlockY(), reduced.topBlockY());
+            }
+            assertTrue(top > highest && top <= highest + 4);
+        }
+        assertTrue(truncated > 0, "The original ceiling must actually cut a pillar in this fixture");
     }
 
     @Test

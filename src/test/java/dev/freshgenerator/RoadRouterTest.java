@@ -20,6 +20,16 @@ class RoadRouterTest {
                 x0, z0, x1, z1, RoadGraph.FACTOR * Math.hypot(x1 - x0, z1 - z0) + 2 * RoadGraph.REACH);
     }
 
+    @Test void aCornerContactAcrossADiagonalWallCannotClaimAThroughRoute() {
+        for (int sign : new int[]{-1,1}) {
+            RoadLine blocked = plan(land((x,z) -> sign*x+z == 300 ? 90.0 : 68.0),0,0,sign*300,300);
+            assertTrue(blocked == null || !blocked.continuous);
+            RoadLine step = plan(land((x,z) -> sign*x+z == 300 ? 69.0 : 68.0),0,0,sign*300,300);
+            assertNotNull(step);
+            assertTrue(step.continuous);
+        }
+    }
+
     @Test void aPlainGivesAWornPathWithGaps() {
         RoadLine r = plan(land((x, z) -> 64.3), 0, 0, 400, 40);
         assertNotNull(r);
@@ -470,6 +480,7 @@ class RoadRouterTest {
         RoadLine r = router.plan(5, SEED, List.of(new RoadRouter.Exit(0, 0, 0)), List.of(new RoadRouter.Exit(400, 0, 0)), 0, 0, 400, 0, 700);
         assertNotNull(r, router.outcome);
         assertTrue(router.outcome.contains("gaps"), router.outcome);
+        assertFalse(r.continuous, "a broken approach is not a continuous link");
         assertNoPaintedStep(r, step);
     }
 

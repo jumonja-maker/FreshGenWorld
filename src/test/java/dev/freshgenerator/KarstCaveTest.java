@@ -299,7 +299,7 @@ class KarstCaveTest {
             }
             default: {
                 double a = eval(o.get("left"), v), b = eval(o.get("right"), v);
-                return switch (t) { case "minecraft:add" -> a + b; case "minecraft:sub" -> a - b; case "minecraft:mul" -> a * b;
+                return switch (t) { case "minecraft:add" -> a + b; case "minecraft:sub" -> a - b; case "minecraft:mul" -> a * b; case "minecraft:div" -> a / b;
                     case "minecraft:min" -> Math.min(a, b); case "minecraft:max" -> Math.max(a, b); default -> throw new AssertionError(t); };
             }
         }

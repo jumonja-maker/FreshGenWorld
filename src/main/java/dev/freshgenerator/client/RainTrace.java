@@ -1,6 +1,9 @@
 package dev.freshgenerator.client;
 
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
@@ -41,6 +44,10 @@ final class RainTrace {
             return (step > 0 ? cell + 1 - p : p - cell) * dt;
         }
 
+        double exit() {
+            return Math.min(1.0, Math.min(nextX, Math.min(nextY, nextZ)));
+        }
+
         boolean advance() {
             if (x == endX && y == endY && z == endZ) return false;
             double t = Math.min(nextX, Math.min(nextY, nextZ));
@@ -52,6 +59,65 @@ final class RainTrace {
             if (nextZ == t) { z += stepZ; nextZ = z == endZ ? Double.POSITIVE_INFINITY : nextZ + dtZ; }
             return true;
         }
+    }
+
+    /** First intersection with the two triangles of the local fluid surface, including side entry.
+     * Heights at NW, NE, SW and SE use the same neighbouring levels as the vanilla fluid mesh.
+     * The relative height is linear on either side of the NW-SE diagonal. */
+    static double surfaceEntry(double begin, double end,
+                               double x, double y, double z, double dx, double dy, double dz,
+                               double nw, double ne, double sw, double se) {
+        double a = clearance(begin, x, y, z, dx, dy, dz, nw, ne, sw, se);
+        if (a <= 0.0) return begin;
+        if (dx != dz) {
+            double split = (z - x) / (dx - dz);
+            if (split > begin && split < end) {
+                double b = clearance(split, x, y, z, dx, dy, dz, nw, ne, sw, se);
+                if (b <= 0.0) return begin + (split - begin) * a / (a - b);
+                begin = split;
+                a = b;
+            }
+        }
+        double b = clearance(end, x, y, z, dx, dy, dz, nw, ne, sw, se);
+        return b <= 0.0 ? begin + (end - begin) * a / (a - b) : Double.POSITIVE_INFINITY;
+    }
+
+    private static double clearance(double t, double x, double y, double z, double dx, double dy, double dz,
+                                    double nw, double ne, double sw, double se) {
+        double u = x + dx * t, v = z + dz * t;
+        double h = nw + (u > v ? u * (ne - nw) + v * (se - ne) : v * (sw - nw) + u * (se - sw));
+        return y + dy * t - h;
+    }
+
+    static double fluidEntry(BlockGetter level, BlockPos pos, FluidState fluid, Cells cell,
+                             double x, double y, double z, double dx, double dy, double dz) {
+        double h = fluid.getHeight(level, pos);
+        if (h >= 1.0) return cell.entry;
+        Fluid type = fluid.getType();
+        double n = height(level, pos.north(), type), s = height(level, pos.south(), type);
+        double w = height(level, pos.west(), type), e = height(level, pos.east(), type);
+        return surfaceEntry(cell.entry, cell.exit(), x - pos.getX(), y - pos.getY(), z - pos.getZ(), dx, dy, dz,
+                corner(level, pos, type, h, n, w, -1, -1), corner(level, pos, type, h, n, e, 1, -1),
+                corner(level, pos, type, h, s, w, -1, 1), corner(level, pos, type, h, s, e, 1, 1));
+    }
+
+    private static double height(BlockGetter level, BlockPos pos, Fluid type) {
+        var block = level.getBlockState(pos);
+        var fluid = block.getFluidState();
+        return fluid.is(type) ? fluid.getHeight(level, pos) : block.isSolid() ? -1 : 0;
+    }
+
+    private static int weight(double h) {
+        return h < 0 ? 0 : h >= 0.8 ? 10 : 1;
+    }
+
+    private static double corner(BlockGetter level, BlockPos pos, Fluid type, double center, double a, double b,
+                                 int dx, int dz) {
+        if (a >= 1 || b >= 1) return 1;
+        double c = a > 0 || b > 0 ? height(level, pos.offset(dx, 0, dz), type) : -1;
+        if (c >= 1) return 1;
+        return (weight(center) * center + weight(a) * a + weight(b) * b + weight(c) * c)
+                / (weight(center) + weight(a) + weight(b) + weight(c));
     }
 
     static BlockHitResult clip(BlockGetter blocks, Vec3 top, Vec3 bottom) {

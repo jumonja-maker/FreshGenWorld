@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Compiles a per-world immutable graph; never replaces the normal Overworld or placement registries. */
 public final class WorldgenCompiler {
-    static final String MINECRAFT_VERSION = "26.4.1";
+    static final String MINECRAFT_VERSION = System.getProperty("freshgenerator.minecraftVersion", "26.4.1");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     private static final List<String> LOCAL_REGISTRIES = List.of("density_function", "material_rule", "material_condition");
     private final VanillaAssets vanilla;

@@ -8,6 +8,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -25,6 +26,11 @@ public final class AridHighlandsSoil {
 
     public static void apply(ChunkAccess chunk, RandomState state, NoiseGeneratorSettings settings,
                              java.util.Set<net.minecraft.core.Holder<Biome>> possibleBiomes) {
+        apply(chunk, state, settings, null, possibleBiomes);
+    }
+
+    public static void apply(ChunkAccess chunk, RandomState state, NoiseGeneratorSettings settings,
+                             BiomeSource source, java.util.Set<net.minecraft.core.Holder<Biome>> possibleBiomes) {
         if (possibleBiomes != null) {
             boolean present = false;
             for (var b : possibleBiomes) if (b.is(BIOME)) { present = true; break; }
@@ -36,14 +42,14 @@ public final class AridHighlandsSoil {
             }
             if (!present) return;
         }
-        applyPresent(chunk, state, settings);
+        applyPresent(chunk, state, settings, source);
     }
 
     public static void apply(ChunkAccess chunk, RandomState state, NoiseGeneratorSettings settings) {
         apply(chunk, state, settings, null);
     }
 
-    private static void applyPresent(ChunkAccess chunk, RandomState state, NoiseGeneratorSettings settings) {
+    private static void applyPresent(ChunkAccess chunk, RandomState state, NoiseGeneratorSettings settings, BiomeSource source) {
         HydroField field = HydrologyDensity.field(state, settings);
         if (field == null) return;
         int x0 = chunk.getPos().getMinBlockX(), z0 = chunk.getPos().getMinBlockZ();
@@ -51,16 +57,40 @@ public final class AridHighlandsSoil {
         GradientNoise noise = DecorClearance.noiseOf(state.seed());
         var pos = new BlockPos.MutableBlockPos();
         var c = new HydroField.Column();
+        MesaRim rim = null;
+        int ceiling = chunk.getHighestSectionPosition() + 15;
+        boolean refreshHeights = false;
         for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
             int x = x0 + dx, z = z0 + dz;
             int y = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, dx, dz);
+            // During fillChunk some protochunks still report minY-1 even though
+            // their sections contain the whole cliff. Read the actual sky-facing
+            // block only for the mesa pass. Leave unrelated profiles unchanged.
+            boolean missingHeight = y < chunk.getMinY();
+            if (missingHeight && source != null) {
+                if (rim == null) rim = new MesaRim(state, source, field.model().terrain(), x0, z0);
+                if (!rim.nearBadlands(x, z)) continue;
+                y = ceiling;
+                while (y >= settings.seaLevel() && chunk.getBlockState(pos.set(x, y, z)).isAir()) y--;
+            }
             if (y < settings.seaLevel() || !chunk.getBiome(x, y, z).is(BIOME)) continue;
             if (!replaceable(chunk.getBlockState(pos.set(x, y, z)).getBlock())) continue;
             field.column(x, z, c);
             if (c.wetIncludingSea() || c.wetDistance < 2 || Math.abs(y - c.terrain) > 5) continue;
             double bank = c.nearWater >= y - 4 ? 1 - smooth(2, 15, c.wetDistance) : 0;
             double sl = relief.slope(dx, dz);
-            Profile p = profile(noise, x, y, z, sl, relief.hollow(dx, dz),
+            double hollow = relief.hollow(dx, dz);
+            if (source != null && c.kind == HydroField.NONE && !c.seaFree && bank == 0) {
+                if (rim == null) rim = new MesaRim(state, source, field.model().terrain(), x0, z0);
+                int cover = rim.cover(noise, x, z, sl, hollow);
+                if (cover >= 0) {
+                    boolean cut = rim.paint(chunk, pos, noise, x, y, z, sl, hollow, c, cover);
+                    refreshHeights |= cut && !missingHeight;
+                    continue;
+                }
+            }
+            if (missingHeight) continue;
+            Profile p = profile(noise, x, y, z, sl, hollow,
                     relief.dry(dx, dz), bank);
             // Keep StrataRule horizontal cliff bands intact on steep bare rock faces.
             if (sl >= .75 && p.soil == 0) continue;
@@ -77,6 +107,9 @@ public final class AridHighlandsSoil {
                 if (old != next) chunk.setBlockState(pos, next.defaultBlockState());
             }
         }
+        // Empty maps will be populated by the terrain task after this pass.
+        if (refreshHeights) Heightmap.primeHeightmaps(chunk, java.util.EnumSet.of(
+                Heightmap.Types.WORLD_SURFACE_WG, Heightmap.Types.OCEAN_FLOOR_WG));
     }
 
     static boolean replaceable(Block b) {

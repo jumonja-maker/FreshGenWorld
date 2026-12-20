@@ -851,41 +851,108 @@ public final class HydroReach {
     static final double SINK_STEP = 2;
     /** Plunge pool at the foot of the wall where the reach falls into a sink: {x, z, radius, water level}, an empty
      * array when there is none, null until measured. */
-    private volatile double[] riftPool;
-    private static final double[] NO_POOL = new double[0];
-    /** The pool of a wet reach falling into a sink (a rift): POOL_IN blocks inside the wall on its centreline, POOL_R
-     * plus half the channel width across, water one block under the lowest ground round it (the floor holds it), or
-     * null. The water of the waterfall lands in it instead of spreading over the dry floor. */
-    double[] riftPool(HydroModel m) {
-        double[] p = riftPool;
-        if (p == null) {
-            p = NO_POOL;
-            double sa = sinkArc(m);
-            if (wet && intoSink(m) && sa > 0 && sa < length) {
-                double[] c = pointAt(Math.min(length, sa + POOL_IN));
-                double r = POOL_R + width(sa) / 2, low = Double.POSITIVE_INFINITY;
-                for (int k = 0; k < 16; k++) {
-                    double a = k * Math.PI / 8;
-                    low = Math.min(low, m.terrain.at((int) Math.floor(c[0] + Math.cos(a) * (r + 1.5)), (int) Math.floor(c[1] + Math.sin(a) * (r + 1.5))));
-                }
-                double level = Math.floor(low) - 1;
-                // A river of the sink's own drainage passing the pool: the pool takes its water level and is one water
-                // body with it (a pool above it drained into its channel: seed 424242 X-7796 Z-1166, 309 blocks).
-                double[] pr = new double[3];
-                for (int dj = -2; dj <= 2; dj++) for (int di = -2; di <= 2; di++) {
-                    HydroReach q = m.reach(HydroModel.nodeAt((int) Math.floor(c[0]) + di * HydroModel.SPACING, (int) Math.floor(c[1]) + dj * HydroModel.SPACING));
-                    if (q == null || q == this || !q.wet || !q.fromSink(m)) continue;
-                    q.project(c[0], c[1], pr);
-                    if (pr[0] < r + 4) level = Math.min(level, q.waterLevel(m, pr[1]));
-                }
-                if (level > HydroModel.SEA_LEVEL - 60) p = new double[]{c[0], c[1], r, level};
-            }
-            riftPool = p;
+    // A spill follows the thalweg across the wall to its receiving reach. The
+    // profile is sampled from uncarved terrain, never by recursive field queries.
+    record Spill(double start, double stop, int[] stages, double halfWidth,
+                 int footX, int footZ, int stage, int radius, double[] scour) {
+        /** The jet flares below the brink and loses its cutting force in the pool. */
+        double impact(int brink, double ground) {
+            return HydroClimate.smooth(6, 24, (double) brink - stage)
+                    * HydroClimate.smooth(1, 6, brink - ground)
+                    * HydroClimate.smooth(1, 4, ground - stage);
         }
-        return p.length == 0 ? null : p;
+        int level(double arc) {
+            double u = (arc - start) / Math.max(1.e-6, stop - start);
+            return stages[(int) Math.round(Math.clamp(u, 0., 1.) * (stages.length - 1))];
+        }
+        double depth(int x, int z) {
+            int dx = x - footX, dz = z - footZ;
+            return Math.abs(dx) <= radius && Math.abs(dz) <= radius
+                    ? scour[(dz + radius) * (2 * radius + 1) + dx + radius] : 0.;
+        }
     }
-    static final double POOL_IN = 2.5, POOL_R = 7.0, POOL_DEPTH = 2;
-    /** Whether the reach's nodes lie in a sink: bit 1 the upstream node, bit 2 the downstream one; -1 until measured. */
+
+    private static final double[] NO_POOL = new double[0];
+    private static final Spill NO_SPILL = new Spill(0,0,new int[0],0,0,0,0,0,new double[0]);
+    private volatile Spill spill;
+
+    Spill spill(HydroModel m) {
+        Spill s = spill;
+        if (s == null) spill = s = planSpill(m);
+        return s == NO_SPILL ? null : s;
+    }
+
+    private Spill planSpill(HydroModel m) {
+        double sa = sinkArc(m);
+        if (!wet || !intoSink(m) || !Double.isFinite(sa) || length < 1) return NO_SPILL;
+        double start = Math.max(0, sa - SINK_STEP);
+        int n = Math.max(1, (int) Math.ceil(length - start));
+        int[] levels = new int[n + 1];
+        HydroReach receiver = next(m);
+        int exit = receiver != null && receiver.fromSink(m) ? receiver.waterLevel(m, 0) : HydroModel.NO_WATER;
+        int lip = waterLevel(m, start);
+        if (lip == HydroModel.NO_WATER) return NO_SPILL;
+        double half = Math.clamp(width(start) * .46, 1.24, 5.);
+        int steepest = 0, landing = n;
+        double[] h = new double[n + 1];
+        for (int i = 0; i <= n; i++) {
+            double[] p = pointAt(start + (length - start) * i / n);
+            h[i] = m.terrain.at(p[0], p[1]);
+            int surface = (int) Math.floor(h[i] - .65);
+            int last = i == 0 ? lip : levels[i-1];
+            levels[i] = Math.min(last, Math.max(exit, surface));
+            if (i > 0 && last - levels[i] > steepest) {
+                steepest = last - levels[i];
+                landing = i;
+            }
+        }
+        if (exit != HydroModel.NO_WATER) levels[n] = Math.min(levels[n], exit);
+        // Follow the jet past the steep face until the first bench. The footprint
+        // grows through reachable floor cells only, never across a rib or lip.
+        while (landing < n && h[landing] - h[landing + 1] > .55) landing++;
+        double[] p = pointAt(start + (length - start) * landing / n);
+        int x = (int)Math.round(p[0]), z = (int)Math.round(p[1]);
+        int level = levels[landing];
+        // An open bench cannot impound a second, perched pond. If the
+        // receiver is close enough for the scour to reach it, grade the
+        // plunge pool to that outlet, without carving through a high sill.
+        if (exit != HydroModel.NO_WATER && level > exit && h[landing] - exit <= 3.2) {
+            level = exit;
+            for (int i = landing; i <= n; i++) levels[i] = Math.min(levels[i], level);
+        }
+        int radius = (int) Math.ceil(Math.clamp(half + Math.sqrt(Math.max(0, lip - level)) * .65, 2., 9.));
+        int side = 2 * radius + 1;
+        double[] depth = new double[side * side];
+        int[] fifo = new int[depth.length];
+        int count = 1;
+        fifo[0] = radius * side + radius;
+        boolean[] seen = new boolean[depth.length];
+        seen[fifo[0]] = true;
+        int[] steps = {1, -1, side, -side};
+        double energy = HydroClimate.smooth(6, 24, (double) lip - level);
+        // A high fall widens the apron within the receiving basin. Keep the
+        // four-block high bank intact even at the largest drop.
+        double rim = 3.2 + .8 * energy;
+        for (int i = 0; i < count; i++) {
+            int cell = fifo[i], dx = cell % side - radius, dz = cell / side - radius;
+            double u = Math.hypot(dx, dz) / radius;
+            if (u >= 1 || !m.inputs.sink(x + dx, z + dz)) continue;
+            double above = m.terrain.at(x + dx, z + dz) - level;
+            if (above < -.45 || above >= rim || steepest < 1) continue;
+            double weight = (1 - HydroClimate.smooth(.23 + .20 * energy, 1., u))
+                    * (1 - HydroClimate.smooth(rim - 2, rim, above));
+            depth[cell] = weight * Math.min(4.5, Math.max(0., above) + .75 + .23 * radius);
+            // Dry rim cells may be weathered but cannot conduct water
+            // into a detached patch on the opposite side.
+            if (depth[cell] < above) continue;
+            for (int step : steps) if (!seen[cell + step]) {
+                seen[cell + step] = true;
+                fifo[count++] = cell + step;
+            }
+        }
+        return new Spill(start, length, levels, half, x, z, level, radius, depth);
+    }
+
     private volatile int sinkNodes = -1;
     private int sinkNodes(HydroModel m) {
         int v = sinkNodes;
@@ -924,6 +991,16 @@ public final class HydroReach {
         startKnown = true;
     }
 
+    private double shoulderLimit(HydroModel m, double arc) {
+        double[] a = pointAt(Math.max(0, arc - 1)), b = pointAt(Math.min(length, arc + 1));
+        double[] center = pointAt(arc);
+        double dx = b[0] - a[0], dz = b[1] - a[1];
+        double reach = (.5 * width(arc) + 1.3) / Math.max(.001, Math.hypot(dx, dz));
+        double left = m.terrain.at(center[0] + dz * reach, center[1] - dx * reach);
+        double right = m.terrain.at(center[0] - dz * reach, center[1] + dx * reach);
+        return Math.min(left, right) - .35;
+    }
+
     private Profile wetCore(HydroModel m) {
         double wf = m.water(from), wt = endLevel(m, true);
         int top = (int) Math.floor(wf), bottom = (int) Math.floor(wt);
@@ -946,7 +1023,9 @@ public final class HydroReach {
             perched = bigLip(top, extra);
             fallArcs = new double[]{perched}; fallDrop = new double[]{Math.min(drop, big)}; fallKnick = new boolean[1];
         }
-        else if (k >= 3) {
+        // Rift reaches already follow a resolved rock face. Adding another
+        // synthetic knickpoint here doubles the drop and excavates a hanging pool.
+        else if (k >= 3 && !fromSink(m)) {
             int bi = -1, bj = -1; double bestDrop = 0;
             for (int i = 0; i < center.length; i++) for (int j = i + 1; j < center.length && s[j] - s[i] <= 6; j++) {
                 double d = center[i] - center[j];
@@ -1042,6 +1121,12 @@ public final class HydroReach {
                         * (1 - HydroClimate.smooth(3.5, 6, w0));
                 r -= rough * Math.sin(Math.PI * arc / length) * (.82 + .78 * noise1(arc / 4.5 + 50));
             }
+            if (fromSink(m)) {
+                // Use the bed of the gully itself. The running minimum and
+                // shoulder checks below still enforce downhill flow.
+                double[] p = pointAt(arc);
+                r = Math.min(wf, m.terrain.at(p[0], p[1]) - .65);
+            }
             ramp[b] = r;
         }
         int[] water = new int[blocks];
@@ -1051,9 +1136,13 @@ public final class HydroReach {
         boolean held = end == INTO_LAKE || end == INTO_SEA;
         int floorLevel = end == TERMINAL ? Integer.MIN_VALUE / 2 : bottom;
         int sample = 0;
+        boolean canyon = fromSink(m);
         for (int b = 0; b < blocks; b++) {
             double arc = Math.min(length, b);
             while (sample < s.length && s[sample] <= arc + 1e-9) { ceiling = Math.min(ceiling, Math.min(bankCeil[sample], extra[sample])); sample++; }
+            // The coarse samples can straddle the foot of a cliff. Observe both
+            // actual shoulders before retaining a level across that drop.
+            if (canyon) ceiling = Math.min(ceiling, shoulderLimit(m, arc));
             int w = (int) Math.floor(ramp[b] + 1e-9);
             w = (int) Math.min(w, held ? Math.max(bottom, Math.floor(ceiling)) : Math.floor(ceiling));
             w = Math.max(w, floorLevel);
@@ -1288,6 +1377,13 @@ public final class HydroReach {
                         double zq = xb <= qfp ? qLevel + Math.min(0.4 + 1.6 * xb, qb + 0.4) : qLevel + qb + 0.4 + q.riseAt(pr[1], xb - qfp);
                         c = zq - 1 - 1e-6;
                     }
+                    // On the floor of a rift, the far bank is cut only where
+                    // the other channel actually fits. Its extrapolated floodplain
+                    // cannot set the stage halfway up an unrelated wall.
+                    if (xb > 0 && fromSink(m) && q.fromSink(m)) {
+                        double shoulder = m.terrain.at(bx, bz) - 1;
+                        c += HydroClimate.smooth(0, 3, xb) * Math.max(0, shoulder - c);
+                    }
                     out[i] = Math.min(out[i], Math.max(bottom, c));
                 }
             }
@@ -1360,7 +1456,10 @@ public final class HydroReach {
         double radiusSquared(double bx, double bz) {
             double dx = bx - x, dz = bz - z;
             double a = (dx * ux + dz * uz) / along, b = (dx * uz - dz * ux) / across;
-            return a * a + b * b;
+            // Seep lines converge towards the uphill end. Deflect the centre line
+            // inside the hollow without detaching the channel from its source.
+            b += 0.21 * a * (1 - a * a) * (ux - uz);
+            return a * a + b * b * (1.0 + 0.45 * Math.max(-1, Math.min(1, a)));
         }
     }
     private static final Seep NO_SEEP = new Seep(0, 0, 0, 0, 1, 1, HydroModel.NO_WATER);
@@ -1373,27 +1472,70 @@ public final class HydroReach {
         return pool == NO_SEEP ? null : pool;
     }
 
+    // Estimate a shallow perched table from local contributing area and
+    // infiltration. This is a headwater proxy, not a groundwater simulation.
+    record Swale(double x, double z, double ux, double uz, double run, double bend,
+                 double table, int stage) {
+        double erode(int bx, int bz, double ground) {
+            double along = (bx - x) * ux + (bz - z) * uz;
+            if (along <= 0 || along >= run || ground <= stage + .4) return ground;
+            double u = along / run;
+            double lateral = (bx - x) * uz - (bz - z) * ux - bend * u * (1 - u);
+            double edge = Math.abs(lateral) / (2.7 - 1.65 * u);
+            if (edge >= 1) return ground;
+            double incision = Math.min(1.75, Math.max(0, ground - stage - 1.0 - 1.25 * u));
+            return ground - incision * (1 - HydroClimate.smooth(.05, 1, edge))
+                    * (1 - HydroClimate.smooth(.22, 1, u));
+        }
+    }
+
+    private volatile Swale approach;
+    Swale approach(HydroModel m) {
+        Swale plan = approach;
+        if (plan != null) return plan;
+        if (!wet || headRun <= 0 || length < 4 || fromSink(m) || resurgence(m) != null) return null;
+        long donor = m.mainDonor(from);
+        double[] a = donor == HydroModel.NONE ? null : m.pathPoint(donor);
+        double[] b = pointAt(Math.min(6, length));
+        double dx = a == null ? px[0] - b[0] : a[0] - px[0];
+        double dz = a == null ? pz[0] - b[1] : a[1] - pz[0];
+        double len = Math.hypot(dx, dz);
+        if (len < .01) return null;
+        dx /= len; dz /= len;
+        double h = m.terrain.at(px[0], pz[0]);
+        double left = m.terrain.at(px[0] + 6 * dz, pz[0] - 6 * dx);
+        double right = m.terrain.at(px[0] - 6 * dz, pz[0] + 6 * dx);
+        double upslope = m.terrain.at(px[0] + 8 * dx, pz[0] + 8 * dz) - h;
+        double hollow = HydroClimate.smooth(.10, 1.9, Math.min(left, right) - h);
+        double retention = 1 - Math.clamp(m.inputs.infiltration((int)Math.floor(px[0]), (int)Math.floor(pz[0])), 0., 1.);
+        double recharge = HydroClimate.smooth(.38, 1.45, m.flow(from) / Math.max(.02, m.area(from))) * retention;
+        double storage = recharge * (.32 + .68 * hollow) * HydroClimate.smooth(-.2, 1.2, upslope);
+        int level = waterLevel(m, 0);
+        double table = level + 1.1 + storage * 2.4;
+        approach = plan = new Swale(px[0], pz[0], dx, dz, 8 + 5 * recharge,
+                Math.clamp(right - left, -3., 3.), table, level);
+        return plan;
+    }
+
     private Seep planSeep(HydroModel m) {
         if (length <= 4 || m.slope(from) >= 0.12 || resurgence(m) != null || fromSink(m)) return NO_SEEP;
         int water = waterLevel(m, 0);
         if (water < HydroModel.SEA_WATER) return NO_SEEP;
-        long donor = m.mainDonor(from);
-        double[] upstream = donor == HydroModel.NONE ? null : m.pathPoint(donor);
-        double[] next = pointAt(Math.min(6, length));
-        double dx = upstream == null ? px[0] - next[0] : upstream[0] - px[0];
-        double dz = upstream == null ? pz[0] - next[1] : upstream[1] - pz[0];
-        double len = Math.hypot(dx, dz);
-        if (len < 1e-6) return NO_SEEP;
-        dx /= len; dz /= len;
-        long hash = HydroModel.hash(widthSeed, 4341, 97);
-        double b = 1.75 + (hash & 1023) / 1024.0 + Math.min(0.6, m.flow(from));
-        double a = b + 0.6 + ((hash >>> 10) & 1023) / 720.0;
-        double offset = b * (((hash >>> 20) & 1023) / 2048.0 - 0.25);
-        double cx = px[0] + dx * a * 0.49 + dz * offset, cz = pz[0] + dz * a * 0.49 - dx * offset;
+        Swale s = approach(m);
+        if (s == null) return NO_SEEP;
+        double h = m.terrain.at(px[0], pz[0]);
+        double wet = Math.clamp((s.table - water - 1.1) / 2.4, 0., 1.);
+        if (wet < .06 || s.table < h) return NO_SEEP;
+        double dx = s.ux, dz = s.uz;
+        double flow = m.flow(from), area = m.area(from);
+        double b = 1.14 + .48 * wet + .35 * HydroClimate.smooth(.12, .5, flow);
+        double a = 2.82 + 1.4 * wet + .80 * HydroClimate.smooth(.05, .32, area);
+        double offset = .30 * Math.clamp(s.bend, -1.0, 1.0);
+        double cx = px[0] + dx * a * .54 + dz * offset, cz = pz[0] + dz * a * .54 - dx * offset;
         Seep result = new Seep(cx, cz, dx, dz, a, b, water);
         // Never build a raised source on a floodplain, a sea bank or the edge of a sink.
         double[] pr = new double[2];
-        int pad = (int) Math.ceil(a) + 2;
+        int pad = (int) Math.ceil(1.7 * a) + 1;
         for (int z = (int) cz - pad; z <= (int) cz + pad; z++)
             for (int x = (int) cx - pad; x <= (int) cx + pad; x++) {
                 double normalized = result.radiusSquared(x, z);
@@ -1581,6 +1723,29 @@ public final class HydroReach {
         evaluate(m, x, z, d, arc, arc, out, bars);
     }
     /** As above, with the valley side (beyond the channel) shaped by the side arc of project. */
+    // Distinguish a free face from the apron below it. A fast sheet narrows
+    // over the lip and spreads when it strikes a bench. Use the same profile
+    // for the two banks but let their actual rock elevations limit widening.
+    static double cascadeSpread(int above, int stage, int below, double half) {
+        double drop = Math.max(0, above - stage);
+        double incoming = HydroClimate.smooth(2, 10, drop);
+        double runout = 1 - HydroClimate.smooth(1, 8, stage - below);
+        return Math.min(3.4, Math.sqrt(half * drop) * .55) * incoming * (.46 + .54 * runout);
+    }
+
+    private double cascadeWidth(HydroModel m, double x, double z, double arc,
+                                int stage, double half, double spread) {
+        int i = 0;
+        while (i + 2 < s.length && s[i + 1] < arc) i++;
+        double dx = px[i + 1] - px[i], dz = pz[i + 1] - pz[i];
+        double side = Math.copySign(1., dx * (z - pz[i]) - dz * (x - px[i]));
+        double contour = noise1(arc * .31 + side * 37.2);
+        double resistance = m.terrain.at(x, z) - stage;
+        double room = (1 - HydroClimate.smooth(1., 4., resistance))
+                    * HydroClimate.smooth(-2.2, -.3, resistance);
+        return half + spread * room * Math.clamp(.89 + .58 * contour, .4, 1.36);
+    }
+
     void evaluate(HydroModel m, double x, double z, double d, double arc, double sideArc, double[] out, boolean bars) {
         Profile p = profile(m);
         double half = width(arc) / 2, carve;
@@ -1595,6 +1760,18 @@ public final class HydroReach {
             out[4] = p.holdAt(at);
             double ref = p.floorAt(at);
             double bed = p.bedAt(at);
+            double spread = 0;
+            if (fromSink(m) && at < length - 1 && half > MIN_HALF && d <= half + 4.7) {
+                // Retain part of the fan as the grade eases. A short hard cut in
+                // the influence otherwise pinches the flow just below impact.
+                double impact = cascadeSpread(p.waterAt(at - 5), w, p.waterAt(at + 3), half);
+                double runout = cascadeSpread(p.waterAt(at - 11), w, p.waterAt(at + 3), half);
+                spread = .66 * impact + .34 * runout;
+                if (spread > 0) {
+                    half = cascadeWidth(m, x, z, arc, w, half, spread);
+                    if (d < half) bed -= Math.min(1.6, .48 * spread) * (1 - d / half);
+                }
+            }
             if (coastal && w <= HydroModel.SEA_WATER + 8 && !p.fall() && half > 1.5) {
                 // The inside bend builds a shelf, the outside scours deeper. A shallow riffle
                 // remains between pools. Never raise the bed or move the hydraulic steps.
@@ -1606,7 +1783,14 @@ public final class HydroReach {
             // A closed terminal end has no channel left (half = 0): its column is valley floor, never 0/0.
             if (half > MIN_HALF && d <= half) {
                 double u = d / half;
-                carve = bed + (w + 0.4 - bed) * u * u;
+                double edge = .4 - .55 * HydroClimate.smooth(.25, 1.7, spread);
+                carve = bed + (w + edge - bed) * u * u;
+                if (carve <= w && u < .76 && bed == w - 1 && spread == 0 && bars
+                        && gentleCreek(p, arc, half, w)) {
+                    // Keep the wet outline. Scour only the submerged core, biased to the outside of a bend.
+                    double turn = sideCurvature(x, z, arc);
+                    carve -= creekScour(u, turn, noise1(arc / 9 + 61), creekWeight(arc, half));
+                }
                 water = w; channel = true;
             } else {
                 double xb = d - half, fpa = floodplainAt(sideArc), bank = bankAt(sideArc), side = sideArc == arc ? ref : p.floorAt(sideArc);
@@ -1634,10 +1818,14 @@ public final class HydroReach {
                 // blocks upstream plus 0.4 (a bank top at that block): the flowing water of a riffle step still
                 // stays in the channel.
                 if (bars && xb <= fpa && half > MIN_HALF) {
-                    double inner = innerBend(x, z, arc);
+                    double turn = sideCurvature(x, z, arc);
+                    double inner = HydroClimate.smooth(BAR_K0, BAR_K1, turn);
                     if (inner > 0) {
                         double bar = p.holdAt(at) + 0.4 + xb / (BAR_RUN + BAR_PER_WIDTH * 2 * half);
                         carve += (Math.min(carve, bar) - carve) * inner;
+                    }
+                    if (xb < 3.5 && bed == w - 1 && spread == 0 && gentleCreek(p, arc, half, w)) {
+                        carve = creekBank(carve, w, xb, turn, noise1(arc / 11 + 83), creekWeight(arc, half));
                     }
                 }
             }
@@ -1662,6 +1850,34 @@ public final class HydroReach {
             }
         }
         out[0] = carve; out[1] = water; out[2] = channel ? 1 : 0; out[3] = inPool ? 1 : 0;
+    }
+
+    // Work between hydraulic controls only. Coastal reaches already have a separate scour profile.
+    private boolean gentleCreek(Profile p, double arc, double half, int w) {
+        return !coastal && end == INTO_CHANNEL && headRun == 0 && !p.fall()
+                && (valley == HydroClimate.Valley.LOWLAND || valley == HydroClimate.Valley.HILL)
+                && half > 1.2 && half < 3 && p.holdAt(arc) == w && p.waterAt(arc + 4) == w;
+    }
+
+    private double creekWeight(double arc, double half) {
+        return HydroClimate.smooth(1, 5, Math.min(arc, length - arc))
+                * HydroClimate.smooth(1.2, 1.6, half) * (1 - HydroClimate.smooth(2.4, 3, half));
+    }
+
+    // A broad pool separated from the next one by an uncut riffle. The extra depth stays below one block.
+    static double creekScour(double u, double turn, double noise, double weight) {
+        double bend = HydroClimate.smooth(BAR_K0, BAR_K1, Math.abs(turn));
+        double pool = HydroClimate.smooth(.04, .54, noise + .32 * bend);
+        double bias = .79 - .62 * Math.copySign(bend, turn) * u;
+        return weight * pool * Math.min(.98, bias) * (1 - HydroClimate.smooth(.36, .76, u));
+    }
+
+    // Soften the short rise behind the waterline, retaining a steeper outer bank and the existing point bars.
+    static double creekBank(double carve, int water, double edge, double turn, double noise, double weight) {
+        double outer = HydroClimate.smooth(BAR_K0, BAR_K1, -turn);
+        double ramp = water + .69 + .52 * edge + .26 * noise + .67 * outer;
+        double cut = Math.clamp(carve - ramp, 0, 1);
+        return carve - cut * weight * (1 - HydroClimate.smooth(1.5, 3.5, edge));
     }
 
     static double poolApron(Profile p, double x, double z, double arc, double edge, double carve) {
@@ -1727,6 +1943,10 @@ public final class HydroReach {
     /** 0..1: how much a column lies on the inner side of a bend (signed curvature of the centreline at the arc,
      * BAR_K0..BAR_K1 radians per block, toward the column's side). */
     double innerBend(double x, double z, double arc) {
+        return HydroClimate.smooth(BAR_K0, BAR_K1, sideCurvature(x, z, arc));
+    }
+
+    private double sideCurvature(double x, double z, double arc) {
         int lo = 0, hi = s.length - 1;
         while (hi - lo > 1) { int mid = (lo + hi) >>> 1; if (s[mid] <= arc) lo = mid; else hi = mid; }
         double sl = s[hi] - s[lo], f = sl < 1e-9 ? 0 : Math.max(0, Math.min(1, (arc - s[lo]) / sl));
@@ -1734,7 +1954,7 @@ public final class HydroReach {
         double cx = px[lo] + tx * f, cz = pz[lo] + tz * f;
         double side = tx * (z - cz) - tz * (x - cx);
         double k = bend[lo] + (bend[hi] - bend[lo]) * f;
-        return HydroClimate.smooth(BAR_K0, BAR_K1, Math.signum(side) * k);
+        return Math.signum(side) * k;
     }
     static final double BAR_K0 = 0.003, BAR_K1 = 0.015, BAR_RUN = 2, BAR_PER_WIDTH = 0.5;
 

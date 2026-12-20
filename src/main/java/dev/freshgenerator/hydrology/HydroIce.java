@@ -69,6 +69,8 @@ public final class HydroIce {
         var landforms = dev.freshgenerator.landform.LandformDensity.world(state, noise.generatorSettings().value());
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
         int ox = origin.getX() & ~15, oz = origin.getZ() & ~15;
+        // A decision for one curtain must not freeze another one's lip in this scan.
+        java.util.ArrayList<BlockPos> curtains = null;
         for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) {
             int x = ox + i, z = oz + j, top = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z) - 1;
             freezeUnderCanopy(level, generator, field, snow, c, p, x, top, z);
@@ -94,26 +96,36 @@ public final class HydroIce {
                 if (landforms == null || !landforms.nearRift(x, z, 8)) continue;
                 self = (int) Math.ceil(c.terrain) - 2;
             }
-            int curtain = HydroModel.NO_WATER, lx = 0, lz = 0;
+            int curtain = HydroModel.NO_WATER, lips = 0;
             for (int d = 0; d < 4; d++) {
                 field.column(x + DX[d], z + DZ[d], n);
-                if (!n.wetIncludingSea()) continue;
                 int w = n.effectiveWater();
-                if (w != HydroModel.NO_WATER && w >= self + 2 && w > curtain) { curtain = w; lx = x + DX[d]; lz = z + DZ[d]; }
+                if (w == HydroModel.NO_WATER || w < self + 2 || w < curtain) continue;
+                if (w > curtain) { curtain = w; lips = 0; }
+                lips |= 1 << d;
             }
             if (curtain != top) continue;
-            BlockPos lip = new BlockPos(lx, curtain, lz);
-            boolean frozen = cap || level.getBlockState(lip).is(Blocks.ICE);
-            if (!frozen && level.getFluidState(lip).is(Fluids.WATER) && level.getFluidState(lip).isSource())
-                frozen = shouldFreeze(level, generator, lip, dev.freshgenerator.climate.SnowCover.shouldFreeze(
-                        snow, level, lip, false, level.getBiome(lip.above()).value().shouldFreeze(level, lip, false)));
+            boolean frozen = cap;
+            for (int d = 0; !frozen && d < 4; d++) {
+                if ((lips & (1 << d)) == 0) continue;
+                BlockPos lip = new BlockPos(x + DX[d], curtain, z + DZ[d]);
+                var stateAtLip = level.getBlockState(lip);
+                var fluid = stateAtLip.getFluidState();
+                frozen = stateAtLip.is(Blocks.ICE) || (fluid.is(Fluids.WATER) && fluid.isSource()
+                        && shouldFreeze(level, generator, lip, dev.freshgenerator.climate.SnowCover.shouldFreeze(
+                        snow, level, lip, false, level.getBiome(lip.above()).value().shouldFreeze(level, lip, false))));
+            }
             if (!frozen) continue;
             for (int y = top - (cap ? 1 : 0); y > self; y--) {
                 p.setY(y);
                 if (!flowingWater(level.getBlockState(p))) break;
                 // Packed ice: plain ice melts beside a light and left a column of water sources (code audit 26.11 KO-06).
-                level.setBlock(p, Blocks.PACKED_ICE.defaultBlockState(), 2);
+                if (curtains == null) curtains = new java.util.ArrayList<>();
+                curtains.add(p.immutable());
             }
+        }
+        if (curtains != null) for (BlockPos pos : curtains) {
+            if (flowingWater(level.getBlockState(pos))) level.setBlock(pos, Blocks.PACKED_ICE.defaultBlockState(), 2);
         }
     }
     /** Snow layers left standing on ice (audit 29.11: 104-157 per 96-block window of ice spikes and snowy slopes, in rows
