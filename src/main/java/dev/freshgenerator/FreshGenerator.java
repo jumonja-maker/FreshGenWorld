@@ -73,7 +73,7 @@ public final class FreshGenerator implements ModInitializer {
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents.LOAD.register((server, level) -> {
             var chunks = level.getChunkSource();
             var cfg = dev.freshgenerator.underground.FreshWorldSettings.of(level);
-            if (cfg.villageRoadsEnabled() && cfg.villageFrequencyPercent() > 0
+            if (cfg.villageRoadsEnabled() && cfg.villageGridEnabled()
                     && chunks.getGenerator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noise
                     && dev.freshgenerator.underground.FreshWorld.is(noise) && level.structureManager().shouldGenerateStructures())
                 dev.freshgenerator.road.RoadNetwork.of(level, noise, chunks.randomState());

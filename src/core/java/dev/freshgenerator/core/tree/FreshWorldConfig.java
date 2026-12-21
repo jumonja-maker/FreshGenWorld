@@ -365,6 +365,8 @@ public final class FreshWorldConfig {
     // ---- Tab 5 getters ----
     public VillageSizeMode villageSizeMode() { return villageSizeMode; }
     public int villageFrequencyPercent() { return villageFrequencyPercent; }
+    /** A local 0% remains saved for later, but cannot veto an externally managed village grid. */
+    public boolean villageGridEnabled() { return yieldStructureSets || villageFrequencyPercent > 0; }
     public int villageSpreadFormulaVersion() { return villageSpreadFormulaVersion; }
     public boolean villageRoadsEnabled() { return villageRoadsEnabled; }
     public boolean villageDetailsEnabled() { return villageDetailsEnabled; }

@@ -56,13 +56,15 @@ public final class StructureSets {
     /** Filters raw registry elements before biome matching (must return {@code Holder.Reference} elements only). */
     public static Stream<Holder.Reference<StructureSet>> filter(Stream<Holder.Reference<StructureSet>> sets) {
         Context ctx = ACTIVE.get();
-        boolean useFg = ctx != null && ctx.currentWorld && !ctx.config.yieldStructureSets();
-        int villageFreq = ctx == null ? 100 : ctx.config.villageFrequencyPercent();
+        boolean delegated = ctx != null && ctx.config.yieldStructureSets();
+        boolean useFg = ctx != null && ctx.currentWorld && !delegated;
+        boolean disableVillages = ctx != null && !ctx.config.villageGridEnabled();
         return sets.filter(h -> {
             var id = h.key().identifier();
             String path = id.getPath();
             if (!NAMES.contains(path)) return true;
-            if (path.equals("villages") && villageFreq <= 0) return false;
+            // A third-party set can share the path "villages" without belonging to either grid.
+            if (disableVillages && (MC_VILLAGES_ID.equals(id) || FG_VILLAGES_ID.equals(id))) return false;
             String ns = id.getNamespace();
             if (ns.equals("freshgenerator")) return useFg;
             if (ns.equals("minecraft")) return !useFg;
@@ -75,16 +77,16 @@ public final class StructureSets {
      * 1) Merges any third-party structures injected into {@code minecraft:villages} (such as Nature's Spirit villages)
      *    into active {@code freshgenerator:villages} so modded villages are never lost;
      * 2) Scales village spacing/separation when {@code villageFrequencyPercent != 100}.
-     * On a pure default world with no third-party entries in {@code minecraft:villages}, returns {@code list} unchanged.
+     * Delegation keeps the selected registry holders and their placements intact, even at 0%.
      */
     public static List<Holder<StructureSet>> adaptList(List<Holder<StructureSet>> list, HolderLookup<StructureSet> lookup) {
         Context ctx = ACTIVE.get();
-        if (ctx == null || list.isEmpty()) return list;
+        if (ctx == null || ctx.config.yieldStructureSets() || list.isEmpty()) return list;
         FreshWorldConfig cfg = ctx.config;
         int freqPct = cfg.villageFrequencyPercent();
         if (freqPct <= 0) return list;
 
-        boolean useFg = ctx.currentWorld && !cfg.yieldStructureSets();
+        boolean useFg = ctx.currentWorld;
         Optional<Holder.Reference<StructureSet>> mcVillagesOpt =
                 lookup.get(ResourceKey.create(Registries.STRUCTURE_SET, MC_VILLAGES_ID));
 

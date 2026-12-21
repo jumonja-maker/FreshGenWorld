@@ -264,7 +264,7 @@ public final class RoadNetwork {
     }
     private static RoadNetwork create(ServerLevel level, NoiseBasedChunkGenerator generator) {
         var cfg = dev.freshgenerator.underground.FreshWorldSettings.of(level);
-        if (cfg.villageFrequencyPercent() <= 0) return ABSENT;
+        if (!cfg.villageGridEnabled()) return ABSENT;
         Holder<StructureSet> activeSet = null;
         for (Holder<StructureSet> candidate : level.getChunkSource().getGeneratorState().possibleStructureSets()) {
             if (dev.freshgenerator.hydrology.StructureSets.isVillageSet(candidate)) {
@@ -272,6 +272,7 @@ public final class RoadNetwork {
                 break;
             }
         }
+        if (activeSet == null && cfg.yieldStructureSets()) return ABSENT;
         if (activeSet == null) {
             var fallback = level.registryAccess().lookupOrThrow(Registries.STRUCTURE_SET)
                     .get(ResourceKey.create(Registries.STRUCTURE_SET, VILLAGES));

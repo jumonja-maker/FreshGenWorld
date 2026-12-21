@@ -30,7 +30,7 @@ public record VillageRoads() implements Feature {
         if (!level.getLevel().structureManager().shouldGenerateStructures()) return false;
         RandomState state = level.getLevel().getChunkSource().randomState();
         var cfg = dev.freshgenerator.underground.FreshWorldSettings.of(state);
-        if (!cfg.villageRoadsEnabled() || cfg.villageFrequencyPercent() <= 0) return false;
+        if (!cfg.villageRoadsEnabled() || !cfg.villageGridEnabled()) return false;
         HydroField field = HydrologyDensity.field(state, noise.generatorSettings().value());
         if (field == null) return false;
         RoadNetwork network = RoadNetwork.of(level.getLevel(), noise, state);

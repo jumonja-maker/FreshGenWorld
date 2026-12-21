@@ -12,7 +12,7 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = '1.0.6'
+VERSION = '1.0.6+fix'
 MINECRAFT_VERSION = '26.4.1'
 API_FLOORS = {'26.4': '>=0.169.0', '26.4.1': '>=0.170.0'}
 CANDIDATE = ROOT / f'build/libs/FreshGenerator-Fabric-{MINECRAFT_VERSION}-{VERSION}.jar'
@@ -244,8 +244,9 @@ WORLD_EDITOR_ADDED = frozenset({
 })
 # 26.4.1: fit bamboo and garden patches, finalize centre-chunk support during FEATURES.
 SUPPORT_MIXINS = ('BambooGrowthMixin', 'GardenPatchMixin', 'VegetationSupportMixin', 'VillagePileMixin', 'MineshaftRoofMixin',
-                  'GeodeFloodMixin', 'BadlandsBandAccessor')
+                  'GeodeFloodMixin', 'BadlandsBandAccessor', 'CliffTemplateCacheMixin')
 SUPPORT_ADDED = frozenset(CLASS + 'mixin/' + name + '.class' for name in SUPPORT_MIXINS) | frozenset({
+    CLASS + 'compat/CliffTemplateCache.class',
     # Forest placements reserve the predicted crown before writing any blocks.
     CLASS + 'forest/CrownCompetition.class',
     CLASS + 'forest/CrownCompetition$Anchor.class',

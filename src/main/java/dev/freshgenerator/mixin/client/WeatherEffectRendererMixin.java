@@ -28,6 +28,7 @@ import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -50,6 +51,7 @@ public abstract class WeatherEffectRendererMixin {
     @Shadow private GpuBuffer vertexBuffer;
     @Shadow private PrimitiveTopology primitiveTopology;
     @Shadow private int indexCount;
+    @Unique private int freshgenerator$weatherVertexSize;
 
     @Shadow protected abstract void prepareInstances(VertexConsumer out, List<ColumnInstance> columns, Vec3 cam, float alpha, int radius, float intensity);
     @Shadow protected abstract void uploadVertexBuffer(ByteBuffer data);
@@ -79,15 +81,19 @@ public abstract class WeatherEffectRendererMixin {
 
         int snowQuads = state.snowColumns.size();
         int totalQuads = rainQuads + snowQuads;
-        int bytes = totalQuads * DefaultVertexFormat.PARTICLE.getVertexSize() * 4;
-        try (ByteBufferBuilder builder = ByteBufferBuilder.exactlySized(bytes)) {
+        // Iris can widen PARTICLE when constructing BufferBuilder. Allow the first frame
+        // after a format change to grow, then reserve the observed stride up front.
+        int stride = Math.max(DefaultVertexFormat.PARTICLE.getVertexSize(), freshgenerator$weatherVertexSize);
+        try (ByteBufferBuilder builder = new ByteBufferBuilder(totalQuads * 4 * stride)) {
             BufferBuilder buffer = new BufferBuilder(builder, PrimitiveTopology.QUADS, DefaultVertexFormat.PARTICLE);
             PhysicalRainRenderer.emitQuads(buffer, cameraPos, rainQuads, FreshWeatherState.partialTick(state));
             if (snowQuads > 0) {
                 prepareInstances(buffer, state.snowColumns, cameraPos, 0.8f, state.radius, state.intensity);
             }
             try (MeshData mesh = buffer.buildOrThrow()) {
-                uploadVertexBuffer(mesh.vertexBuffer());
+                ByteBuffer vertices = mesh.vertexBuffer();
+                freshgenerator$weatherVertexSize = vertices.remaining() / mesh.drawState().vertexCount();
+                uploadVertexBuffer(vertices);
                 primitiveTopology = mesh.drawState().primitiveTopology();
                 indexCount = mesh.drawState().indexCount();
             }

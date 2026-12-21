@@ -4,9 +4,14 @@ import dev.freshgenerator.core.tree.FreshWorldConfig;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * Runtime detector of installed third-party worldgen, biome, structure, tree, weather,
@@ -19,7 +24,8 @@ public final class ModCompatDetector {
         TREE_MOD,
         STRUCTURE_MOD,
         SEASON_SNOW_MOD,
-        PERFORMANCE_MOD
+        PERFORMANCE_MOD,
+        OVERWORLD_RESOURCE
     }
 
     public record KnownMod(String modId, String displayName, ModGroup group, String noteKey) { }
@@ -30,6 +36,7 @@ public final class ModCompatDetector {
             // Global Overworld terrain generators
             new KnownMod("tectonic", "Tectonic", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
             new KnownMod("terralith", "Terralith", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
+            new KnownMod("clifftree", "CliffTree", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
             new KnownMod("continents", "Continents", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
             new KnownMod("mr_lithosphere", "Lithosphere", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
             new KnownMod("lithosphere", "Lithosphere", ModGroup.TERRAIN_GENERATOR, "worldeditor.freshgenerator.compat.note.terrain"),
@@ -59,6 +66,7 @@ public final class ModCompatDetector {
             new KnownMod("tidal_towns", "Tidal Towns", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.decor_ok"),
             new KnownMod("explorify", "Explorify", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.decor_ok"),
             new KnownMod("moogs_voyager_structures", "Moog's Structures", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.decor_ok"),
+            new KnownMod("mvs", "Moog's Voyager Structures", ModGroup.STRUCTURE_MOD, "worldeditor.freshgenerator.compat.note.decor_ok"),
 
             // Seasons & snow mods
             new KnownMod("sereneseasons", "Serene Seasons", ModGroup.SEASON_SNOW_MOD, "worldeditor.freshgenerator.compat.note.seasons"),
@@ -70,22 +78,59 @@ public final class ModCompatDetector {
             new KnownMod("sodium", "Sodium", ModGroup.PERFORMANCE_MOD, "worldeditor.freshgenerator.compat.note.perf_ok"),
             new KnownMod("iris", "Iris Shaders", ModGroup.PERFORMANCE_MOD, "worldeditor.freshgenerator.compat.note.perf_ok"),
             new KnownMod("lithium", "Lithium", ModGroup.PERFORMANCE_MOD, "worldeditor.freshgenerator.compat.note.perf_ok"),
+            new KnownMod("noisiumed", "Noisiumed", ModGroup.PERFORMANCE_MOD, "worldeditor.freshgenerator.compat.note.perf_ok"),
             new KnownMod("noisium", "Noisium", ModGroup.PERFORMANCE_MOD, "worldeditor.freshgenerator.compat.note.perf_ok")
     );
 
     private ModCompatDetector() { }
 
+    // Fabric's mod list stays fixed for the session. Only inspect it on the first editor open.
+    private static final class Installed {
+        static final List<DetectedMod> MODS = discover();
+    }
+
     public static List<DetectedMod> detectInstalled() {
-        FabricLoader loader = FabricLoader.getInstance();
+        return Installed.MODS;
+    }
+
+    private static List<DetectedMod> discover() {
         List<DetectedMod> out = new ArrayList<>();
-        for (KnownMod km : KNOWN_MODS) {
-            Optional<ModContainer> mod = loader.getModContainer(km.modId());
-            if (mod.isPresent()) {
-                String ver = mod.get().getMetadata().getVersion().getFriendlyString();
-                out.add(new DetectedMod(km.modId(), km.displayName(), ver, km.group(), km.noteKey()));
-            }
+        for (ModContainer mod : FabricLoader.getInstance().getAllMods()) {
+            var meta = mod.getMetadata();
+            detect(meta.getId(), meta.getName(), meta.getVersion().getFriendlyString(),
+                    meta.getProvides(), mod::findPath).ifPresent(out::add);
         }
+        out.sort(Comparator.comparing(DetectedMod::group).thenComparing(DetectedMod::displayName));
         return List.copyOf(out);
+    }
+
+    static Optional<DetectedMod> detect(String id, String name, String version, Collection<String> provides,
+                                        Function<String, Optional<Path>> findPath) {
+        if (id.equals("minecraft") || id.equals("freshgenerator") || id.equals("fabricloader") || id.equals("java")) {
+            return Optional.empty();
+        }
+        KnownMod alias = null;
+        for (KnownMod known : KNOWN_MODS) {
+            if (known.modId().equals(id)) {
+                return Optional.of(new DetectedMod(id, known.displayName(), version, known.group(), known.noteKey()));
+            }
+            if (alias == null && provides.contains(known.modId())) alias = known;
+        }
+        if (alias != null) {
+            return Optional.of(new DetectedMod(alias.modId(), name, version, alias.group(), alias.noteKey()));
+        }
+
+        // A bundled file may be shadowed by another data pack. Report it without changing settings.
+        try {
+            if (findPath.apply("data/minecraft/worldgen/noise_settings/overworld.json")
+                    .filter(Files::isRegularFile).isPresent()) {
+                return Optional.of(new DetectedMod(id, name, version, ModGroup.OVERWORLD_RESOURCE,
+                        "worldeditor.freshgenerator.compat.status.overworld_resource"));
+            }
+        } catch (RuntimeException unavailable) {
+            // An inaccessible optional mod root must not prevent opening the editor.
+        }
+        return Optional.empty();
     }
 
     /** This screen edits a draft. An installed mod and an enabled switch do not prove an integration ran. */
@@ -107,6 +152,7 @@ public final class ModCompatDetector {
             case SEASON_SNOW_MOD -> cfg.snowLineEnabled() ? "snow_overlap" : "snow_off";
             case STRUCTURE_MOD -> cfg.yieldStructureSets() ? "structures_external" : "structures_local";
             case PERFORMANCE_MOD -> "detected";
+            case OVERWORLD_RESOURCE -> "overworld_resource";
         };
     }
 
@@ -160,19 +206,13 @@ public final class ModCompatDetector {
                     }
                 }
                 case SEASON_SNOW_MOD -> hasSeasonSnow = true;
-                case PERFORMANCE_MOD -> { }
+                case PERFORMANCE_MOD, OVERWORLD_RESOURCE -> { }
             }
         }
 
-        if (hasExternalTerrain) {
-            if (!before.yieldTerrainToExternalMod()) {
-                builder.yieldTerrainToExternalMod(true);
-                changes++;
-            }
-            if (!before.allowLivingSystemsOnForeignTerrain()) {
-                builder.allowLivingSystemsOnForeignTerrain(true);
-                changes++;
-            }
+        if (hasExternalTerrain && !before.yieldTerrainToExternalMod()) {
+            builder.yieldTerrainToExternalMod(true);
+            changes++;
         }
         if (hasTerraBlender && !before.terraBlenderCompatEnabled()) {
             builder.terraBlenderCompatEnabled(true);

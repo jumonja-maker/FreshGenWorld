@@ -5,6 +5,7 @@
   "plugin": "dev.freshgenerator.mixin.FreshMixinPlugin",
   "compatibilityLevel": "JAVA_25",
   "mixins": [
+    "CliffTemplateCacheMixin",
     "ForestPlacementMixin",
     "BambooGrowthMixin",
     "GardenPatchMixin",

@@ -14,6 +14,13 @@ public final class FreshMixinPlugin implements IMixinConfigPlugin {
     @Override public String getRefMapperConfig() { return null; }
 
     @Override public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if ("dev.freshgenerator.mixin.CliffTemplateCacheMixin".equals(mixinClassName)) {
+            var loader = FabricLoader.getInstance();
+            return loader.getModContainer("clifftree")
+                    .filter(mod -> "4.1.0".equals(mod.getMetadata().getVersion().getFriendlyString())).isPresent()
+                    && loader.getModContainer("lithostitched")
+                    .filter(mod -> "2.0.8".equals(mod.getMetadata().getVersion().getFriendlyString())).isPresent();
+        }
         if ("dev.freshgenerator.mixin.DhChunkHashMixin".equals(mixinClassName)) {
             // Verify the exact DH class before applying the chunk hash optimisation.
             try {

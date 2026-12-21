@@ -370,7 +370,8 @@ public final class FreshWorldEditorScreen extends Screen {
         y += 13;
 
         addLabel(Component.literal("• " + Component.translatable(
-                "worldeditor.freshgenerator.summary.villages",
+                c.yieldStructureSets() ? "worldeditor.freshgenerator.summary.villages_external"
+                        : "worldeditor.freshgenerator.summary.villages",
                 villageModeText(c.villageSizeMode()).getString(),
                 c.villageFrequencyPercent(),
                 c.geologyOresEnabled() ? "ON" : "OFF").getString()),
@@ -605,12 +606,15 @@ public final class FreshWorldEditorScreen extends Screen {
                         (btn, val) -> { builder.villageSizeMode(val); refreshSnapshot(); });
         addScrolled(modeBtn, y);
 
-        addScrolled(new IntSlider(rightX, colW,
+        IntSlider frequency = new IntSlider(rightX, colW,
                 "worldeditor.freshgenerator.villages.frequency", "%",
                 FreshWorldConfig.MIN_VILLAGE_FREQUENCY, FreshWorldConfig.MAX_VILLAGE_FREQUENCY, 5,
                 () -> liveSnapshot.villageFrequencyPercent(),
                 v -> { builder.villageFrequencyPercent(v); refreshSnapshot(); },
-                "worldeditor.freshgenerator.villages.frequency.tooltip"), y);
+                c.yieldStructureSets() ? "worldeditor.freshgenerator.villages.frequency.external"
+                        : "worldeditor.freshgenerator.villages.frequency.tooltip");
+        frequency.active = !c.yieldStructureSets();
+        addScrolled(frequency, y);
         y += ROW_H + ROW_GAP;
 
         addScrolled(onOffButton(leftX, colW,
@@ -1169,7 +1173,7 @@ public final class FreshWorldEditorScreen extends Screen {
         }
 
         // Village & road marker on lowland bench
-        if (c.villageFrequencyPercent() > 0) {
+        if (c.villageGridEnabled()) {
             double vx = 0.31;
             double vy = c.previewTerrainY(vx);
             if (vy >= 63.0) {
