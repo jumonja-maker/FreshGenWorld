@@ -40,7 +40,7 @@ abstract class MinecraftServerWorldConfigMixin implements FreshWorldSettings.Ser
         FreshWorldConfig current = this.freshgenerator$worldConfig;
         if (current != null) return current;
         Path root = this.storageSource != null ? this.storageSource.getLevelPath(LevelResource.ROOT) : null;
-        FreshWorldConfig loaded = FreshWorldSettings.loadForWorld(root, this.isDedicatedServer());
+        FreshWorldConfig loaded = FreshWorldSettings.loadForServer(root, this.isDedicatedServer());
         this.freshgenerator$worldConfig = loaded;
         FreshWorldSettings.setActiveServerConfig(loaded);
         return loaded;

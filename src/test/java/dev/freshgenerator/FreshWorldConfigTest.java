@@ -54,6 +54,29 @@ class FreshWorldConfigTest {
     }
 
     @Test
+    void flowerChoiceIsIndependentOfGrassAndCompatibleWithOlderWorlds() {
+        assertTrue(FreshWorldConfig.INTENDED.flowersEnabled());
+        var old = FreshWorldSettings.fromJson("""
+                {"biomesAndOres":{"disabledBiomeDecor":{"*":["ground_flora"]}}}
+                """);
+        assertTrue(old.flowersEnabled());
+        assertFalse(old.isDecorEnabled("minecraft:plains", DecorCategory.GROUND_FLORA));
+        assertTrue(FreshWorldSettings.fromJson("{}").flowersEnabled());
+
+        var off = FreshWorldConfig.builder().flowersEnabled(false).build();
+        assertFalse(off.flowersEnabled());
+        assertFalse(off.isIntendedDefault());
+        assertEquals(1, off.countOverrides());
+        assertNotEquals(FreshWorldConfig.INTENDED, off);
+        assertEquals(off, off.toBuilder().build());
+        assertFalse(off.hasDensityGraphOverrides());
+        assertTrue(off.isDecorEnabled("minecraft:plains", DecorCategory.GROUND_FLORA));
+        assertEquals(off, off.toBuilder().clearAllDisabledDecor().build());
+        assertEquals(FreshWorldConfig.INTENDED, off.toBuilder().resetToIntended().build());
+        assertEquals(off, FreshWorldSettings.fromJson(FreshWorldSettings.toJson(off)));
+    }
+
+    @Test
     void clampingAndSoftTopCompressionProtectWorldCeiling() {
         FreshWorldConfig extreme = FreshWorldConfig.builder()
                 .mountainScalePercent(999)
@@ -138,6 +161,7 @@ class FreshWorldConfigTest {
                 .geologyOresEnabled(false)
                 .fgLandBiomesEnabled(false)
                 .fgCaveBiomesEnabled(false)
+                .flowersEnabled(false)
                 .setDecorEnabled("freshgenerator:monsoon_forest", DecorCategory.UNDERSTORY, false)
                 .setDecorEnabled("freshgenerator:monsoon_forest", DecorCategory.FUNGI_LITTER, false)
                 .setDecorEnabled("*", DecorCategory.CAVE_DECOR, false)
@@ -160,6 +184,8 @@ class FreshWorldConfigTest {
         FreshWorldConfig loadedB = FreshWorldSettings.loadForWorld(worldB, false);
 
         assertEquals(custom, loadedA);
+        assertFalse(loadedA.flowersEnabled());
+        assertTrue(loadedB.flowersEnabled());
         assertTrue(loadedB.isIntendedDefault());
         assertEquals(FreshWorldConfig.INTENDED, loadedB);
 

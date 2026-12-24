@@ -20,6 +20,11 @@ abstract class DeadwoodReplacementMixin {
     @ModifyReturnValue(method = "setBlockState(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;I)Lnet/minecraft/world/level/block/state/BlockState;",
             at = @At("RETURN"), require = 1)
     private BlockState freshgenerator$forgetTreeData(BlockState old, BlockPos pos, BlockState next, int flags) {
+        if (old != null && old != next && old.getBlock() instanceof net.minecraft.world.level.block.VegetationBlock) {
+            LevelChunk chunk = (LevelChunk)(Object)this;
+            if (chunk.getLevel() instanceof ServerLevel)
+                dev.freshgenerator.flower.FlowerLife.replaced(chunk, pos, old);
+        }
         if (old == null || !(old.getBlock() instanceof DynamicBranchBlock
                 || old.getBlock() instanceof DynamicRootySoilBlock)) return old;
         LevelChunk chunk = (LevelChunk)(Object)this;

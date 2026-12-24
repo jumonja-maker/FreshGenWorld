@@ -665,6 +665,13 @@ public final class FreshWorldEditorScreen extends Screen {
                 "worldeditor.freshgenerator.biomes.fg_caves.tooltip",
                 c.fgCaveBiomesEnabled(),
                 v -> { builder.fgCaveBiomesEnabled(v); refreshSnapshot(); }), y);
+        y += ROW_H + ROW_GAP;
+
+        addScrolled(onOffButton(leftX, panelW,
+                "worldeditor.freshgenerator.biomes.flowers",
+                "worldeditor.freshgenerator.biomes.flowers.tooltip",
+                c.flowersEnabled(),
+                v -> { builder.flowersEnabled(v); refreshSnapshot(); }), y);
         y += ROW_H + ROW_GAP + 4;
 
         addLabel(Component.translatable("worldeditor.freshgenerator.biomes.decor_header"), y, 0xFFD9C98E);

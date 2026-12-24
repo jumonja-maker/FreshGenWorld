@@ -259,6 +259,23 @@ public final class LandBiomeCompiler {
         }
         surface.add("sequence", now);
         output.put(path, surface);
+        windsweptMargins(output);
+    }
+
+    // Break up the native grass / stone contour without moving the slope.
+    // Coarse soil stays on the grass side of the native 4/33 threshold. Rock
+    // patches remain rock, so a change of colour cannot create new rooting sites.
+    private static void windsweptMargins(Map<String, JsonElement> output) {
+        String path = VanillaAssets.path("material_rule", P + "biome_surface/windswept_hills");
+        JsonObject nativeRule = Objects.requireNonNull(output.get(path), path).getAsJsonObject();
+        double edge = nativeRule.getAsJsonObject("if_true").get("min_threshold").getAsDouble();
+        JsonObject margins = sequence(
+                noise("minecraft:surface", edge, edge + .05, block("minecraft:tuff")),
+                noise("minecraft:surface", edge - .04, edge, block("minecraft:coarse_dirt")));
+        JsonObject upland = obj("type", "minecraft:y_above", "anchor", obj("absolute", 72),
+                "add_stone_depth", false, "surface_depth_multiplier", 0);
+        output.put(path, sequence(cond("minecraft:not_underwater", cond(upland,
+                noise("minecraft:small_patch", -.25, 9, margins))), nativeRule));
     }
 
     /** Cold steppe (kastanozem): grass with patches of bare coarse soil and a gravel pavement, a dark topsoil of two blocks,

@@ -197,6 +197,7 @@ public record HydroDecor() implements Feature {
             int idx = scratch.banks[i];
             placed |= LakeBankPlants.place(ctx, x0 + (idx & 15), z0 + (idx >> 4), cols[idx], settingsArr[idx]);
         }
+        placed |= FlowerPatches.place(ctx, cols, settingsArr);
         return placed;
     }
 

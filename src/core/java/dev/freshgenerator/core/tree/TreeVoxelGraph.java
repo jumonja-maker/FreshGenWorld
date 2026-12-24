@@ -15,9 +15,9 @@ public final class TreeVoxelGraph {
     static final int[] DX = {0, 0, 0, 0, -1, 1}, DY = {-1, 1, 0, 0, 0, 0}, DZ = {0, 0, -1, 1, 0, 0};
     private static final Kind[] KINDS = Kind.values();
     private int[] cells = new int[64], parents = new int[64];
-    private byte[] kinds = new byte[64], edges = new byte[64], radii = new byte[64], rootRadii = new byte[64];
+    private byte[] kinds = new byte[64], edges = new byte[64], radii = new byte[64], prevRadii = new byte[64], rootRadii = new byte[64];
     private boolean[] rootFill = new boolean[64], solidRoot = new boolean[64];
-    private double[] conductingArea = new double[64];
+    private double[] conductingArea = new double[64], contRadii = new double[64];
     private int count;
     private final CellTable wood = new CellTable();
     private int[] leafCells = new int[64], queue = new int[64];
@@ -75,9 +75,10 @@ public final class TreeVoxelGraph {
             int n = count * 2;
             cells = Arrays.copyOf(cells, n); parents = Arrays.copyOf(parents, n);
             kinds = Arrays.copyOf(kinds, n); edges = Arrays.copyOf(edges, n);
-            radii = Arrays.copyOf(radii, n); rootRadii = Arrays.copyOf(rootRadii, n);
+            radii = Arrays.copyOf(radii, n); prevRadii = Arrays.copyOf(prevRadii, n); rootRadii = Arrays.copyOf(rootRadii, n);
             rootFill = Arrays.copyOf(rootFill, n); solidRoot = Arrays.copyOf(solidRoot, n);
             conductingArea = Arrays.copyOf(conductingArea, n);
+            contRadii = Arrays.copyOf(contRadii, n);
         }
         int i = count++;
         cells[i] = key(x, y, z); parents[i] = parent; kinds[i] = (byte)kind.ordinal();
@@ -106,88 +107,170 @@ public final class TreeVoxelGraph {
         count = n;
     }
 
-    /** Unquantized sapwood area is propagated once; rounding every internode would destroy taper. */
-    void thicken(double alpha, double exposure, double basalHeartwoodRadius, int matureHeight) {
-        thicken(alpha, exposure, basalHeartwoodRadius, matureHeight, matureHeight, 8, 0);
-    }
-
-    void thicken(double alpha, double exposure, double basalHeartwoodRadius, int matureHeight, int maxTrunkRadius) {
-        thicken(alpha, exposure, basalHeartwoodRadius, matureHeight, matureHeight, maxTrunkRadius, 0);
-    }
-
-    void thicken(double alpha, double exposure, double basalHeartwoodRadius, int matureHeight, int maxTrunkRadius,
-                 double buttressHeight) {
-        thicken(alpha, exposure, basalHeartwoodRadius, matureHeight, matureHeight, maxTrunkRadius, buttressHeight);
-    }
-
-    void thicken(double alpha, double exposure, double basalHeartwoodRadius, int realizedHeight, int targetHeight,
-                 int maxTrunkRadius, double buttressHeight) {
+    /**
+     * Two-phase DynamicTrees-caliber hydraulic Pipe Model + non-saturating trunk normalization:
+     * 1. Branches thicken along their own dendritic forks via r_cont = (sum r_child^alpha)^(1/alpha) + branchTaper,
+     *    giving major scaffold boughs genuine r = 5 -> 4 -> 3 -> 2 -> 1 taper instead of uniform r = 1..2 twigs.
+     * 2. Trunk forks step organically where real branches join; raw trunk pipe radius is normalized smoothly into
+     *    this individual's allometric target envelope so tall trees never saturate into uniform r = 7 tubes.
+     */
+    void thicken(double alpha, double branchTaper, double exposure, double basalHeartwoodRadius,
+                 int realizedHeight, int maxTrunkRadius, boolean tropicalCocoaTrunk) {
+        if (count == 0) return;
         int effHeight = Math.max(1, realizedHeight);
-        // Pass 1 (tip-to-base): propagate conducting sapwood area, heartwood, and Mattheck root-collar flare.
-        // Non-mangrove solid roots and vertical buttress fill (solidRoot/rootFill) are sized in Pass 2 so they
-        // thicken smoothly in lockstep with the trunk without ever causing sudden jumps in trunk radius.
-        Arrays.fill(radii, 0, count, (byte)1);
-        Arrays.fill(conductingArea, 0, count, 0);
+        double effBranchTaper = branchTaper * (0.94 + 0.24 * exposure);
+        double maxBranchCap = Math.max(1.5, Math.min(4.85, maxTrunkRadius - 1.5));
+
+        // Pass 1A (tip-to-base): compute continuous unrounded branch radii and raw hydraulic trunk pipe demand.
+        Arrays.fill(conductingArea, 0, count, 0.0);
+        Arrays.fill(contRadii, 0, count, 1.0);
         for (int i = count - 1; i >= 0; i--) {
             if (rootFill[i] || solidRoot[i]) continue;
-            boolean root = kind(i) == Kind.ROOT;
-            double area = Math.max(1, conductingArea[i]);
-            if (root) {
-                area = Math.max(area, Math.pow(Math.clamp(rootRadii[i], 1, 6), alpha));
-            } else if (conductingArea[i] > 0) {
-                area += (kind(i) == Kind.TRUNK ? 0.62 : 0.27) * (1 + exposure);
+            Kind k = kind(i);
+            double rCont;
+            double contributedArea;
+            if (k == Kind.ROOT) {
+                rCont = Math.clamp(rootRadii[i], 1, 6);
+                contributedArea = Math.pow(rCont, alpha);
+            } else if (conductingArea[i] <= 0.0) {
+                rCont = 1.0;
+                contributedArea = 1.0;
+            } else if (k == Kind.BRANCH) {
+                double rPipe = Math.pow(conductingArea[i], 1.0 / alpha);
+                rCont = Math.min(maxBranchCap, rPipe + effBranchTaper);
+                contributedArea = Math.pow(rCont, alpha);
+            } else {
+                // Trunk node: conserve branch hydraulic area + mild per-internode vascular gain
+                double trunkStepGain = 0.075 * (1.0 + 0.45 * exposure);
+                double rPipe = Math.pow(conductingArea[i], 1.0 / alpha) + trunkStepGain;
+                rCont = rPipe;
+                contributedArea = Math.pow(rCont, alpha);
             }
-            // The pipe model describes conducting sapwood. Mature trees also carry inert heartwood
-            // and an exponential Mattheck root-collar flare near the ground (strictly decreasing with y
-            // so monotonic upward taper r(child) <= r(parent) always holds).
-            double total = area;
-            if (kind(i) == Kind.TRUNK && conductingArea[i] >= 2) {
-                if (basalHeartwoodRadius > 0) {
-                    // Metzger/Gray parabolic taper profile up to 82% of realized height: fills all intermediate radii (r=3..7).
-                    double spanY = Math.max(4.0, 0.82 * effHeight);
-                    double u = Math.clamp(1.0 - y(i) / spanY, 0.0, 1.0);
-                    double fraction = Math.pow(u, 0.72);
-                    total += Math.pow(basalHeartwoodRadius * fraction, alpha);
-                }
-                if (effHeight >= 12 && y(i) <= 4 && conductingArea[i] >= 5) {
-                    double flareScale = Math.clamp((conductingArea[i] - 4.0) / 14.0, 0, 1);
-                    // Slender white-barked species (low heartwood) keep graceful slender root collars instead of oak-thick flares.
-                    double speciesFlare = basalHeartwoodRadius < 2.2 ? 0.45 : 1.0;
-                    double hFlare = Math.max(1.15, 0.08 * effHeight);
-                    double flareR = (1.10 + 0.90 * exposure + 0.75 * Math.clamp((effHeight - 12.0) / 22.0, 0, 1))
-                            * flareScale * speciesFlare * Math.exp(-y(i) / hFlare);
-                    if (flareR > 0.15) total += Math.pow(flareR, alpha);
-                }
-            }
-            double radius = Math.pow(total, 1.0 / alpha);
-            // A hard clip at eight left long columns of identical cubes under dense
-            // whorls. Keep the unrounded sapwood flow for the parent. Compress only
-            // the outer half of a thick stem into the available voxel widths, with
-            // a larger allowance for heartwood at the collar and less near the tip.
-            if (kind(i) == Kind.TRUNK && radius > 4.0 && (buttressHeight == 0 || y(i) > buttressHeight)) {
-                double y = Math.max(0, y(i));
-                double relative = Math.min(1.0, y / Math.max(1, effHeight));
-                double excess = radius - 4.0;
-                double capacity = (2.7 + .22 * basalHeartwoodRadius) * (.75 + .5 / (2 + y)) * (1 - .80 * relative);
-                double taper = buttressHeight == 0 ? 1 : Math.min(1.0, (y - buttressHeight) / 3.0);
-                radius = 4.0 + excess * capacity / Math.sqrt(capacity * capacity + taper * excess * excess);
-            }
-            radii[i] = (byte)Math.clamp(Math.round(radius), radii[i], root ? 6 : maxTrunkRadius);
+            contRadii[i] = rCont;
             int p = parents[i];
-            // Roots anchor the stem without injecting synthetic canopy area down multiple trunk joints.
-            if (p >= 0 && !root) {
-                if (radii[i] > radii[p]) radii[p] = radii[i];
-                conductingArea[p] += area;
+            if (p >= 0 && k != Kind.ROOT) {
+                conductingArea[p] += contributedArea;
             }
         }
-        // Pass 2 (base-to-tip, parent index guaranteed < child index): size non-mangrove solid roots and
-        // vertical buttress fill in lockstep with the trunk radius (never thicker than trunk collar - 1 or parent).
+
+        // Pass 1B (tip-to-base quantization, biomechanical bole taper & fork-collar continuity):
+        // Scale raw trunk pipe demand smoothly into [1 .. targetBoleCap] while coupling Metzger wind-cantilever taper
+        // and fork-collar continuity so boles never plateau into uniform tubes or drop in a cliff (e.g. r=6 -> r=3) at forks.
+        double rawBasePipe = Math.max(1.0, contRadii[0]);
+        double targetBoleBase = Math.min(maxTrunkRadius - 0.35,
+                Math.max(1.0, Math.pow(Math.pow(Math.min(rawBasePipe, 5.4), alpha)
+                        + Math.pow(Math.max(0.0, basalHeartwoodRadius), alpha), 1.0 / alpha)));
+
+        int highestTrunkIdx = 0;
+        for (int i = 1; i < count; i++) {
+            if (kind(i) == Kind.TRUNK && y(i) >= y(highestTrunkIdx)) highestTrunkIdx = i;
+        }
+        int highestTrunkY = y(highestTrunkIdx);
+        double apexMaxBranchContR = 0.0;
+        boolean apexHasBranches = false;
+        for (int i = 1; i < count; i++) {
+            if (kind(i) == Kind.BRANCH && parents[i] >= 0 && kind(parents[i]) == Kind.TRUNK
+                    && y(parents[i]) >= Math.max(1, highestTrunkY - 1)) {
+                apexHasBranches = true;
+                if (contRadii[i] > apexMaxBranchContR) apexMaxBranchContR = contRadii[i];
+            }
+        }
+        boolean trunkTaperedToTop = highestTrunkY >= 2;
+        double forkCeiling = Math.max(1.0, targetBoleBase - (highestTrunkY >= 4 ? 1.15 : 0.75));
+        double trunkApexTarget = apexHasBranches
+                ? Math.clamp(apexMaxBranchContR + 0.55, 1.0, forkCeiling)
+                : Math.min(1.45, targetBoleBase);
+
+        // Snapshot starting radii before this pulse so child->parent propagation can never cause > +2 jump in one pulse.
+        System.arraycopy(radii, 0, prevRadii, 0, count);
+
+        for (int i = count - 1; i >= 0; i--) {
+            if (rootFill[i] || solidRoot[i]) continue;
+            Kind k = kind(i);
+            boolean root = k == Kind.ROOT;
+            double displayR = contRadii[i];
+
+            if (k == Kind.TRUNK && conductingArea[i] > 0.0) {
+                int yi = y(i);
+                if (rawBasePipe > 1.05) {
+                    double norm = Math.clamp((displayR - 1.0) / (rawBasePipe - 1.0), 0.0, 1.0);
+                    double pipeMapped = 1.0 + (targetBoleBase - 1.0) * Math.pow(norm, 0.90);
+                    displayR = pipeMapped;
+                }
+                if (basalHeartwoodRadius > 0.0 && effHeight >= 4) {
+                    double spanY = Math.max(3.5, 0.90 * effHeight);
+                    double u = Math.clamp(1.0 - Math.max(0, yi) / spanY, 0.0, 1.0);
+                    double boleFloor = 1.0 + (targetBoleBase - 1.0) * Math.pow(u, 0.80);
+                    displayR = 0.48 * displayR + 0.52 * boleFloor;
+                }
+                if (effHeight >= 9 && yi < effHeight - 2 && yi < highestTrunkY) {
+                    double rem = (effHeight - 1 - yi) / (double) effHeight;
+                    double minStem = 1.35 + 0.125 * effHeight * Math.pow(rem, 0.96);
+                    displayR = Math.max(displayR, Math.min(maxTrunkRadius - 1.0, minStem));
+                }
+                // Continuous base-to-apex bole taper: never inflate a young climbing tip or arrive at a fork as a flat r=6 club!
+                if (trunkTaperedToTop && yi >= 1 && yi <= highestTrunkY && targetBoleBase > trunkApexTarget + 0.15) {
+                    double frac = Math.clamp(yi / (double) highestTrunkY, 0.0, 1.0);
+                    double collarEnvelope = targetBoleBase + (trunkApexTarget - targetBoleBase) * Math.pow(frac, 0.82);
+                    displayR = Math.min(displayR, collarEnvelope);
+                }
+                if (tropicalCocoaTrunk && effHeight >= 15 && yi >= 0 && yi <= 6 && basalHeartwoodRadius >= 3.4) {
+                    double cocoaBoost = 1.35 * Math.clamp(1.0 - yi / 7.5, 0.0, 1.0);
+                    displayR += cocoaBoost;
+                } else if (effHeight >= 10 && yi <= 1 && displayR >= 4.1) {
+                    double speciesFlare = basalHeartwoodRadius < 2.2 ? 0.38 : 0.82;
+                    double collar = speciesFlare * (yi == 0 ? 1.0 : (effHeight >= 18 ? 0.38 : 0.0))
+                            * Math.clamp((displayR - 3.8) / 3.0, 0.0, 1.0);
+                    displayR += collar;
+                }
+                double yPos = Math.max(0, yi);
+                boolean conifer = alpha <= 2.08 && branchTaper >= 0.23;
+                boolean slenderWhite = alpha <= 2.06 && !conifer;
+                double highFade = (conifer || slenderWhite)
+                        ? Math.clamp((yPos - 1.4) / 1.5, 0.0, 1.0)
+                        : Math.clamp((yPos - 6.2) / 2.4, 0.0, 1.0);
+                double effectiveCap = maxTrunkRadius - 0.65 * highFade * (maxTrunkRadius >= 8 ? 1.0 : 0.4);
+                if (displayR > effectiveCap) {
+                    displayR = effectiveCap;
+                }
+            } else if (k == Kind.BRANCH) {
+                displayR = Math.min(displayR, maxBranchCap);
+            }
+
+            int limit = root ? 6 : maxTrunkRadius;
+            int stepCap = Math.min(limit, prevRadii[i] + 2);
+            int floorR = Math.max(prevRadii[i], radii[i]);
+            int q = (int) Math.clamp(Math.round(displayR), Math.min(floorR, stepCap), stepCap);
+            radii[i] = (byte) Math.max(prevRadii[i], q);
+
+            int p = parents[i];
+            if (p >= 0 && !root) {
+                int pCap = Math.min(kind(p) == Kind.ROOT ? 6 : maxTrunkRadius, prevRadii[p] + 2);
+                if (radii[i] > radii[p]) {
+                    radii[p] = (byte) Math.min(pCap, radii[i]);
+                }
+            }
+        }
+
+        // Enforce strict monotonic child <= parent after +2 pulse rate-limiting, then size solid roots & buttress fill.
+        for (int i = 1; i < count; i++) {
+            if (kind(i) == Kind.ROOT) continue;
+            int p = parents[i];
+            if (p >= 0 && radii[i] > radii[p]) {
+                radii[i] = radii[p];
+            }
+        }
+        sizeSolidRoots();
+    }
+
+    /** Sizes non-mangrove solid surface roots and vertical buttress fill in lockstep with current trunk radii. */
+    void sizeSolidRoots() {
         for (int i = 0; i < count; i++) {
             if (!solidRoot[i] && !rootFill[i]) continue;
             int p = parents[i];
             int parentBound = p < 0 ? 6 : (kind(p) != Kind.ROOT ? Math.max(1, radii[p] - 1) : radii[p]);
             int limit = Math.min(rootRadii[i], parentBound);
-            radii[i] = (byte)Math.clamp(limit, 1, 6);
+            radii[i] = (byte) Math.clamp(limit, 1, 6);
         }
     }
 
@@ -235,6 +318,67 @@ public final class TreeVoxelGraph {
         leaves = out;
     }
 
+    /**
+     * Hollows 100%-enclosed deep interior leaves (distance >= 2, surrounded on all 6 cardinal sides by wood
+     * or surviving leaves) whenever every outward neighbor retains an alternate distance-preserving support path.
+     * Eliminates invisible buried cutout leaf quads (which Fancy graphics & Iris shadow cascades never cull!)
+     * without changing a single visible outer or underside leaf block or raising any leaf's DISTANCE.
+     */
+    void hollowBuriedInteriorLeaves() {
+        if (leaves <= 48) return;
+        boolean[] drop = null;
+        for (int i = 0; i < leaves; i++) {
+            int di = leafDistances[i];
+            if (di < 2) continue;
+            int x = leafX(i), y = leafY(i), z = leafZ(i);
+            boolean enclosed6 = true;
+            for (int d = 0; d < 6; d++) {
+                int nx = x + DX[d], ny = y + DY[d], nz = z + DZ[d];
+                if (indexAt(nx, ny, nz) >= 0) continue;
+                int nb = leafIndexAt(nx, ny, nz);
+                if (nb < 0 || (drop != null && drop[nb])) {
+                    enclosed6 = false;
+                    break;
+                }
+            }
+            if (!enclosed6) continue;
+            // Verify every outward dependent neighbor (leafDistances[nb] == di + 1) has another surviving support <= di
+            boolean safeForDependents = true;
+            for (int d = 0; d < 6; d++) {
+                int nb = leafIndexAt(x + DX[d], y + DY[d], z + DZ[d]);
+                if (nb < 0 || (drop != null && drop[nb]) || leafDistances[nb] <= di) continue;
+                int nx = leafX(nb), ny = leafY(nb), nz = leafZ(nb);
+                int needMaxDist = leafDistances[nb] - 1;
+                boolean hasOtherSupport = false;
+                for (int d2 = 0; d2 < 6; d2++) {
+                    int sx = nx + DX[d2], sy = ny + DY[d2], sz = nz + DZ[d2];
+                    int sLeaf = leafIndexAt(sx, sy, sz);
+                    if (sLeaf >= 0 && sLeaf != i && (drop == null || !drop[sLeaf]) && leafDistances[sLeaf] <= needMaxDist) {
+                        hasOtherSupport = true;
+                        break;
+                    }
+                }
+                if (!hasOtherSupport) {
+                    safeForDependents = false;
+                    break;
+                }
+            }
+            if (!safeForDependents) continue;
+            if (drop == null) drop = new boolean[leaves];
+            drop[i] = true;
+        }
+        if (drop == null) return;
+        foliage.clear();
+        int kept = 0;
+        for (int i = 0; i < leaves; i++) {
+            if (drop[i]) continue;
+            leafCells[kept] = leafCells[i];
+            leafDistances[kept] = leafDistances[i];
+            foliage.put(leafCells[kept], kept++);
+        }
+        leaves = kept;
+    }
+
     /** Removes isolated single-block diagonal leaf flecks hovering at the top/perimeter of a mature crown
      * (0 face-adjacent leaf neighbours and not directly capping a vertical wood tip from below). */
     void pruneIsolatedLeaves() {
@@ -261,7 +405,6 @@ public final class TreeVoxelGraph {
             foliage.put(leafCells[kept], kept++);
         }
         leaves = kept;
-        // Re-run BFS distance compaction so remaining leaves always carry exact shortest path 1..4.
         finishFoliage();
     }
 

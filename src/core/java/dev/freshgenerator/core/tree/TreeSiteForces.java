@@ -191,18 +191,9 @@ public final class TreeSiteForces {
         if (species == TreeSpecies.MANGROVE) return TreeEcotype.STILT;
         boolean hardy = species == TreeSpecies.BIRCH || species == TreeSpecies.SPRUCE || species == TreeSpecies.PINE;
         if (biome.equals("mire") && hardy) return TreeEcotype.BOG_DWARF;
-        // Convex ground alone can give a sheltered forest a very high exposure score.
-        // Reserve wind-pruned forms for open habitats. Ordinary stands still respond
-        // to light, competition and wind through their branches, not a shorter trunk.
-        boolean windswept = biome.startsWith("windswept_");
-        boolean openRidge = alpine || windswept || switch (biome) {
-            case "stony_peaks", "jagged_peaks", "frozen_peaks", "arid_highlands", "cold_steppe",
-                 "stony_shore", "beach", "snowy_beach", "snowy_plains" -> true;
-            default -> false;
-        };
-        if (openRidge && (hardy || alpine) && (snow > .84 && (alpine || exposure > .62)
-                || biome.equals("tundra") || biome.equals("paramo"))) return TreeEcotype.KRUMMHOLZ;
-        if (openRidge && exposure > .60 && (hardy || windswept || alpine
+        if ((hardy || alpine) && (snow > .84 && (alpine || exposure > .62)
+                || (biome.equals("tundra") || biome.equals("paramo")))) return TreeEcotype.KRUMMHOLZ;
+        if (exposure > .60 && (hardy || biome.startsWith("windswept_") || alpine
                 || species == TreeSpecies.ACACIA && biome.equals("arid_highlands"))) return TreeEcotype.FLAGGED;
         if (biome.equals("cloud_forest")) return TreeEcotype.CLOUD;
         if (wet) return TreeEcotype.WETLAND;
@@ -251,16 +242,16 @@ public final class TreeSiteForces {
         double canopy = !plantedGroup && highForest && upper && !dry && type != TreeEcotype.FLAGGED
                 ? intDepth * ramp(.38, .86, st.disturbanceShield()) : 0;
         double base = switch (species) {
-            case OAK -> 18.5 + 1.5 * canopy;
-            case DARK_OAK -> 17.5;
-            case PALE_OAK -> 16.5;
-            case BIRCH -> 16.5;
-            case POPLAR -> 17.5 + 3.5 * canopy;
-            case SPRUCE -> 18.0 + 6.5 * canopy;
-            case PINE -> 17.0 + 5.0 * canopy;
+            case OAK -> 21.5 + 3.5 * canopy;
+            case DARK_OAK -> 19.5 + 2.5 * canopy;
+            case PALE_OAK -> 18.5 + 2.5 * canopy;
+            case BIRCH -> 17.2 + 2.0 * canopy;
+            case POPLAR -> 18.8 + 5.8 * canopy;
+            case SPRUCE -> 20.8 + 7.6 * canopy;
+            case PINE -> 19.0 + 5.4 * canopy;
             // The tropical emergent already receives a separate giant envelope below.
-            case JUNGLE -> 19.0 + (st.stratum() == ForestStandModel.CanopyStratum.EMERGENT ? 2.5 : 5.0) * canopy;
-            case ACACIA -> 10.5;
+            case JUNGLE -> 20.8 + (st.stratum() == ForestStandModel.CanopyStratum.EMERGENT ? 2.4 : 5.8) * canopy;
+            case ACACIA -> 11.5;
             case CHERRY -> {
                 // Grove maturity is capped for open habitats. Only sheltered, well-fed trees
                 // can substantially overtop the lower canopy.
@@ -272,18 +263,18 @@ public final class TreeSiteForces {
                 double release = depth * shelter * (.35 + .65 * resource) * (.34 + .66 * upperShare);
                 double suppressed = ramp(.48, .94, competition()) * (1 - upperShare);
                 double bog = (1 - ramp(.5, 2.4, site.aboveWater)) * (1 - ramp(1, 5, site.wetDistance));
-                yield (11.0 + 3.0 * vigour + 9.0 * release) * (1 - .32 * suppressed)
+                yield (11.5 + 3.5 * vigour + 9.0 * release) * (1 - .32 * suppressed)
                         * (1 - .24 * bog) * (1 - .25 * snow);
             }
-            case MANGROVE -> 15.5;
+            case MANGROVE -> 16.5;
             case AZALEA -> 7.5;
         };
         double effMat = species == TreeSpecies.CHERRY ? .49 + .35 * mat : mat;
-        double h = base * (0.66 + 0.42 * sIdx) * (0.76 + 0.44 * effMat) * (0.86 + 0.24 * cohort);
+        double h = base * (0.70 + 0.40 * sIdx) * (0.78 + 0.42 * effMat) * (0.86 + 0.25 * cohort);
         // Smooth edge-to-interior stature ramp so forest margins taper naturally into open biomes and deep massifs grow tall.
         if (!plantedGroup && species != TreeSpecies.ACACIA && species != TreeSpecies.AZALEA
                 && species != TreeSpecies.MANGROVE && species != TreeSpecies.CHERRY) {
-            h *= (0.82 + 0.40 * intDepth);
+            h *= (0.79 + 0.43 * intDepth);
         }
         if (site.convexity < -.15 && exposure < .2 && site.moisture > .05) h *= 1.10 + .10 * cohort;
         double drought = dry ? .34 + .20 * ramp(-.25, .7, -site.moisture) : 0;
@@ -341,7 +332,7 @@ public final class TreeSiteForces {
             case GALLERY -> h * (1 + .22 * groundwater);
             case OPEN_GROWN -> species == TreeSpecies.OAK || species == TreeSpecies.BIRCH || species == TreeSpecies.POPLAR
                     || species == TreeSpecies.JUNGLE
-                    ? Math.min(h, 11 + 7 * cohort + 4 * intDepth + (species.maxHeight() - 22) * canopy) : h;
+                    ? Math.min(h, 13.0 + 5.8 * cohort + 5.5 * intDepth + (species.maxHeight() - 22) * canopy) : h;
             case STILT -> biome.equals("mangrove_swamp")
                     ? WetlandTrees.height(site, h, groundwater, exposure, true) : Math.max(h, 9 + 4 * cohort);
             case WETLAND -> biome.equals("swamp")
@@ -382,19 +373,19 @@ public final class TreeSiteForces {
         int hLim = heightLimit(species);
         boolean tropicalButtress = !stilt && species == TreeSpecies.JUNGLE
                 && (type == TreeEcotype.EMERGENT || (type == TreeEcotype.OLD_GROWTH && hLim >= 26));
-        boolean sloped = !stilt && !tropicalButtress && (slender ? slope >= .65 : slope >= .38);
+        boolean sloped = !stilt && !tropicalButtress && (slender ? slope >= .65 : slope >= .52);
         boolean temperateButtress = !stilt && !tropicalButtress && !sloped
                 && (species == TreeSpecies.OAK || species == TreeSpecies.DARK_OAK || species == TreeSpecies.PALE_OAK
                         || species == TreeSpecies.SPRUCE || species == TreeSpecies.PINE)
-                && ((type == TreeEcotype.OLD_GROWTH && hLim >= 22)
+                && ((type == TreeEcotype.OLD_GROWTH && hLim >= 23)
                         || ((species == TreeSpecies.DARK_OAK || species == TreeSpecies.PALE_OAK)
                                 && site.stand().stratum() != ForestStandModel.CanopyStratum.UNDERSTORY
-                                && hLim >= 14));
+                                && hLim >= 18));
         boolean skirt = !stilt && !tropicalButtress && !sloped && !temperateButtress
-                && !slender && (wet || (site.wetDistance <= 4 && site.aboveWater <= 2));
+                && !slender && hLim >= 16 && (wet || (site.wetDistance <= 3 && site.aboveWater <= 2));
         boolean veteranToe = !stilt && !tropicalButtress && !sloped && !temperateButtress && !skirt
-                && species == TreeSpecies.OAK && hLim >= 20
-                && (type == TreeEcotype.OPEN_GROWN || site.stand().maturity() > .72);
+                && species == TreeSpecies.OAK && hLim >= 22
+                && (type == TreeEcotype.OPEN_GROWN || site.stand().maturity() > .78);
         if (!stilt && !tropicalButtress && !sloped && !temperateButtress && !skirt && !veteranToe) {
             return new RootRay[0];
         }

@@ -653,6 +653,10 @@ public final class UndergroundRootSolver {
                 count++;
             }
             if (count < 2) continue;
+            BlockPos tip = nodes[count - 1].below();
+            if (DynamicBranchBlock.rootFooting(level, tip, level.getBlockState(tip))) {
+                masks[count - 1] |= 1 << Direction.DOWN.ordinal();
+            }
             if ((masks[0] & (1 << Direction.UP.ordinal())) == 0) {
                 BlockPos aboveWall = nodes[0].above().relative(towardWall);
                 if (DynamicTreeWorldgen.canReadTerrain(level, aboveWall) && level.getBlockState(aboveWall).isFaceSturdy(level, aboveWall, rimDir)) {
@@ -668,7 +672,6 @@ public final class UndergroundRootSolver {
                     writeRootBlock(level, nodes[i], rootBlock, radii[i], masks[i]);
                 }
             }
-            BlockPos tip = nodes[count - 1].below();
             if (canPlaceCaveAir(level, tip, protect) && unit(seed, 0x930L + k) < 0.70) {
                 level.setBlock(tip, Blocks.HANGING_ROOTS.defaultBlockState(), WRITE);
             }

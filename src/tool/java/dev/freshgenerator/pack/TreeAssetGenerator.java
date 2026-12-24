@@ -138,7 +138,18 @@ public final class TreeAssetGenerator {
             // The proximal face of a sleeve lies inside its core and is never drawn.
             if(sleeve && side.equals("south")) continue;
             JsonObject face=obj("texture",part.equals("cut") && side.equals("north")?"#end":"#side");
-            if(sleeve && (side.equals("east") || side.equals("west"))) face.addProperty("rotation",90);
+            if(sleeve) {
+                if(side.equals("east") || side.equals("west")) {
+                    face.add("uv",array(lo,0,hi,lo));
+                    face.addProperty("rotation",90);
+                } else if(side.equals("up") || side.equals("down")) {
+                    face.add("uv",array(lo,0,hi,lo));
+                } else {
+                    face.add("uv",array(lo,lo,hi,hi));
+                }
+            } else {
+                face.add("uv",array(lo,lo,hi,hi));
+            }
             if(sleeve && side.equals("north")) face.addProperty("cullface","north");
             faces.add(side,face);
         }
@@ -155,7 +166,20 @@ public final class TreeAssetGenerator {
         for(String side:FACES){
             if(sleeve && side.equals("south")) continue;
             JsonObject face=obj("texture","#side");
-            if(sleeve && (side.equals("east") || side.equals("west"))) face.addProperty("rotation",90);
+            if(sleeve) {
+                if(side.equals("east") || side.equals("west")) {
+                    face.add("uv",array(16-top,0,16,lo));
+                    face.addProperty("rotation",90);
+                } else if(side.equals("up") || side.equals("down")) {
+                    face.add("uv",array(lo,0,hi,lo));
+                } else {
+                    face.add("uv",array(lo,16-top,hi,16));
+                }
+            } else if(side.equals("up") || side.equals("down")) {
+                face.add("uv",array(lo,lo,hi,hi));
+            } else {
+                face.add("uv",array(lo,16-top,hi,16));
+            }
             if(sleeve && side.equals("north")) face.addProperty("cullface","north");
             if(side.equals("down")) face.addProperty("cullface","down");
             faces.add(side,face);

@@ -156,6 +156,8 @@ public final class TreeFeller {
         g.nodes.keySet().removeAll(keep);
         return g.nodes;
     }
+    static final int MAX_TREE_WOOD_NODES = 4096;
+
     /** Fire may remove side branches but must not leave the protected heart suspended.
      * Check the same reciprocal graph as a real cut, without building the leaf halo. */
     static boolean supportsHeart(LevelReader level, BlockPos pos) {
@@ -165,18 +167,18 @@ public final class TreeFeller {
             var n = view.wood(below);
             if (n != null && n.heart && pairedHeart(view, below)) return true; // top framing log
         }
-        for (var n : distal(view, pos.immutable(), 2048).values()) if (n.heart) return true;
+        for (var n : distal(view, pos.immutable(), MAX_TREE_WOOD_NODES).values()) if (n.heart) return true;
         return false;
     }
 
     /** Never infer a root from proximity. A strike can hit a leaning stem crossing another crown. */
     static BlockPos rootOf(ServerLevel level,BlockPos wood) {
-        var graph=discover(read(level),wood.immutable(),2048);
+        var graph=discover(read(level),wood.immutable(),MAX_TREE_WOOD_NODES);
         return graph.unsafe || graph.truncated || graph.root==null ? null : graph.root.below();
     }
 
     public static Set<BlockPos> ownedWood(WorldGenLevel level,BlockPos soil) {
-        return ownedWood(level,soil,2048);
+        return ownedWood(level,soil,MAX_TREE_WOOD_NODES);
     }
     public static Set<BlockPos> ownedWood(WorldGenLevel level,BlockPos soil,int maxNodes) {
         if(maxNodes<1)throw new IllegalArgumentException("Empty tree scan budget");
@@ -306,7 +308,7 @@ public final class TreeFeller {
         long epoch=view instanceof Level level?level.getGameTime()/10:Long.MIN_VALUE;
         var memo=lastWork;
         if(memo!=null&&memo.level.get()==view&&memo.epoch==epoch&&memo.pos.equals(pos)&&memo.state==state)return memo.work;
-        double value=work(volume(distal(read(view),pos.immutable(),1024)));
+        double value=work(volume(distal(read(view),pos.immutable(),2048)));
         lastWork=new WorkMemo(new WeakReference<>(view),epoch,pos.immutable(),state,value);
         return value;
     }

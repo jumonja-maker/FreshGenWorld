@@ -3,7 +3,6 @@ package dev.freshgenerator.tree;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.world.level.LevelReader;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.levelgen.feature.AbstractHugeMushroomFeature;
@@ -36,7 +35,18 @@ public final class VegetationSupport {
 
     private static boolean candidate(BlockState s) {
         return !s.isAir() && (s.getBlock() instanceof LeavesBlock && !s.getValue(LeavesBlock.PERSISTENT)
-                || s.hasProperty(BlockStateProperties.SNOWY) || floorPlant(s));
+                || s.hasProperty(BlockStateProperties.SNOWY) || clinging(s) || floorPlant(s));
+    }
+
+    private static boolean clinging(BlockState s) {
+        return s.is(Blocks.VINE) || s.is(Blocks.PALE_MOSS_CARPET);
+    }
+
+    // Both vanilla blocks recompute every face on an UP notification. This keeps
+    // supported hanging strands and any surviving faces of a partially cut vine.
+    static BlockState clingingShape(WorldGenLevel area, BlockPos p, BlockState s, RandomSource random) {
+        BlockPos above = p.above();
+        return s.updateShape(area, area, p, Direction.UP, above, area.getBlockState(above), random);
     }
 
     private static boolean wood(BlockState s) {
@@ -120,7 +130,7 @@ public final class VegetationSupport {
         return LeavesBlock.DECAY_DISTANCE;
     }
 
-    public static void finish(ChunkAccess center, LevelReader area) {
+    public static void finish(ChunkAccess center, WorldGenLevel area) {
         int cx = center.getPos().x(), cz = center.getPos().z();
         Function<BlockPos, BlockState> read = p -> (p.getX() >> 4) == cx && (p.getZ() >> 4) == cz
                 ? center.getBlockState(p) : area.getBlockState(p);
@@ -132,6 +142,8 @@ public final class VegetationSupport {
                 int recorded = s.getValue(LeavesBlock.DISTANCE);
                 if (recorded == LeavesBlock.DECAY_DISTANCE || distance(read, p, recorded, probe) != recorded)
                     changed.add(p.immutable());
+            } else if (clinging(s)) {
+                if (clingingShape(area, p, s, area.getRandom()) != s) changed.add(p.immutable());
             } else if (s.hasProperty(BlockStateProperties.SNOWY)
                     ? s.getValue(BlockStateProperties.SNOWY) != read.apply(probe.setWithOffset(p, Direction.UP)).is(BlockTags.SNOW)
                     : !s.canSurvive(area, p)) changed.add(p.immutable());
@@ -145,6 +157,8 @@ public final class VegetationSupport {
                 int d = distance(read, p, s.getValue(LeavesBlock.DISTANCE), probe);
                 next = d < LeavesBlock.DECAY_DISTANCE ? s.setValue(LeavesBlock.DISTANCE, d)
                         : s.getFluidState().createLegacyBlock();
+            } else if (clinging(s)) {
+                next = clingingShape(area, p, s, area.getRandom());
             } else if (s.hasProperty(BlockStateProperties.SNOWY)) {
                 next = s.setValue(BlockStateProperties.SNOWY, center.getBlockState(p.above()).is(BlockTags.SNOW));
             } else {
@@ -156,6 +170,16 @@ public final class VegetationSupport {
             if (s.getBlock() != next.getBlock()) {
                 // Both halves of a plant, and every dependent segment of a dripleaf.
                 changed.add(p.above());
+                changed.add(p.below());
+                if (s.getBlock() instanceof LeavesBlock) {
+                    for (Direction side : Direction.Plane.HORIZONTAL) {
+                        probe.setWithOffset(p, side);
+                        if ((probe.getX() >> 4) == cx && (probe.getZ() >> 4) == cz
+                                && clinging(center.getBlockState(probe))) changed.add(probe.immutable());
+                    }
+                }
+            } else if (s.is(Blocks.VINE)) {
+                // Losing just one face can remove the only support of the vine below.
                 changed.add(p.below());
             }
         }

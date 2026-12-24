@@ -84,6 +84,10 @@ public final class BiomeSoil {
 
     public static void apply(ChunkAccess chunk, RandomState state, NoiseGeneratorSettings settings,
                              LandformDensity.World world, BiomeSource source, Set<Holder<Biome>> possibleBiomes) {
+        if (settings.seaLevel() == dev.freshgenerator.core.hydro.HydroModel.SEA_LEVEL
+                && possibleBiomes.stream().anyMatch(b -> b.is(net.minecraft.world.level.biome.Biomes.WINDSWEPT_HILLS))) {
+            WindsweptShore.apply(chunk, state, settings);
+        }
         if (!present(possibleBiomes)) return;
         HydroField field = HydrologyDensity.field(state, settings);
         if (field == null) return;

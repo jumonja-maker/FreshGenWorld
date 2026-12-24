@@ -169,6 +169,8 @@
   "worldeditor.freshgenerator.biomes.fg_land.tooltip": "Toggles FreshGenWorld's 16 transitional land biomes (tundra, cloud forest, monsoon forest, paramo, etc.).",
   "worldeditor.freshgenerator.biomes.fg_caves": "FG Cave Biomes",
   "worldeditor.freshgenerator.biomes.fg_caves.tooltip": "Toggles FreshGenWorld's deep cave biome stratification (lava tubes, magma caves, upper ice caves, karst halls).",
+  "worldeditor.freshgenerator.biomes.flowers": "FreshGenWorld Flowers",
+  "worldeditor.freshgenerator.biomes.flowers.tooltip": "Enables natural wildflower patches and slow natural spread using vanilla flower blocks. Turn OFF to keep standard Minecraft flower distribution. Grass is unaffected. If you create a world with this setting OFF, you cannot enable it later in that world.",
   "worldeditor.freshgenerator.biomes.decor_header": "Per-Biome Decoration Filter (select biome and toggle categories):",
   "worldeditor.freshgenerator.biomes.search": "Search Biome",
   "worldeditor.freshgenerator.biomes.search_hint": "Filter biomes by name or ID...",

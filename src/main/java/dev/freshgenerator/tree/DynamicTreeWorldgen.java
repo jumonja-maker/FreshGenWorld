@@ -211,7 +211,8 @@ public final class DynamicTreeWorldgen {
         // Established worldgen trees lock at stage 15 so neighbour shade after chunk decoration
         // never replays and strips their crowns; young gapSapling recruits and player saplings grow live.
         boolean lockMature=!gapSapling;
-        var graph=LiveTreeGrowthRuntime.place(level,origin,species,site,Math.min(budget,pulses),guard,lockMature);
+        int targetPulses=Math.min(budget,pulses);
+        var graph=LiveTreeGrowthRuntime.place(level,origin,species,site,targetPulses,guard,lockMature,!forced && lockMature && targetPulses>=12);
         if(graph==null) {
             if(convertedSnow)level.setBlock(origin.below(),originalSoil,Block.UPDATE_CLIENTS|Block.UPDATE_KNOWN_SHAPE);
             return false;
@@ -242,7 +243,7 @@ public final class DynamicTreeWorldgen {
                 : (habitat==dev.freshgenerator.core.ForestHabitat.OPEN_GROVE && youthRoll<0.08));
         int pulses;
         if(gapSapling) {
-            pulses=Math.clamp(3+(int)Math.round(6*variety),3,9);
+            pulses=Math.clamp(2+(int)Math.round(4*variety),2,6);
         } else if(!closedForest) {
             // Open biomes (cherry_grove, plains oaks, sparse_jungle, savanna, mangrove) realize full open-grown crowns.
             pulses=Math.clamp((int)Math.round(24+8*cohort+4*variety),22,36);
@@ -255,17 +256,17 @@ public final class DynamicTreeWorldgen {
         } else {
             pulses=switch(stand.stage()) {
                 case OLD_GROWTH -> switch(stand.stratum()) {
-                    case UNDERSTORY -> Math.clamp((int)Math.round(5+8*cohort+4*variety),5,15);
-                    case SUBCANOPY -> Math.clamp((int)Math.round(16+8*cohort+4*variety),15,27);
+                    case UNDERSTORY -> Math.clamp((int)Math.round(18+6*cohort+4*variety),18,28);
+                    case SUBCANOPY -> Math.clamp((int)Math.round(22+7*cohort+4*variety),22,33);
                     default -> Math.clamp((int)Math.round(26+6*cohort+4*variety),24,36);
                 };
                 case UNDERSTORY_REINITIATION -> switch(stand.stratum()) {
-                    case UNDERSTORY -> Math.clamp((int)Math.round(5+8*cohort+4*variety),5,15);
-                    case SUBCANOPY -> Math.clamp((int)Math.round(15+8*cohort+4*variety),14,26);
+                    case UNDERSTORY -> Math.clamp((int)Math.round(18+6*cohort+4*variety),18,28);
+                    case SUBCANOPY -> Math.clamp((int)Math.round(21+8*cohort+4*variety),21,32);
                     default -> Math.clamp((int)Math.round(23+9*cohort+4*variety),22,36);
                 };
-                case STEM_EXCLUSION -> Math.clamp((int)Math.round(19+12*cohort+5*variety),18,36);
-                case INITIATION -> Math.clamp((int)Math.round(16+10*cohort+4*variety),15,30);
+                case STEM_EXCLUSION -> Math.clamp((int)Math.round(21+10*cohort+5*variety),20,36);
+                case INITIATION -> Math.clamp((int)Math.round(19+9*cohort+4*variety),18,32);
             };
         }
         if(giant && interior>=0.65)pulses=Math.max(pulses,32+(int)Math.round(4*variety));
@@ -304,7 +305,7 @@ public final class DynamicTreeWorldgen {
         long seed=LiveTreeGrowthRuntime.individualSeed(level.getSeed(),origin,species);
         int budget=bush?5:TreeGrowthSolver.MAX_AGE;
         var growth=initialGrowth(level,origin,species,site,biome,seed,false,bush,giant,mature);
-        return new TreeGrowthSolver(species,site,seed).growTo(Math.min(budget,growth.pulses()));
+        return new TreeGrowthSolver(species,site,seed).growSkeletonTo(Math.min(budget,growth.pulses()));
     }
 
     /** Only integer masks are cached. RandomState is a weak identity so worker caches never retain a world.

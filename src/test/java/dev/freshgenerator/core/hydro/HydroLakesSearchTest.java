@@ -172,6 +172,34 @@ class HydroLakesSearchTest {
         assertTrue(boxes > 20 && held > 100 && failed > 100, "both outcomes covered: boxes " + boxes + " held " + held + " failed " + failed);
     }
 
+    @Test void compactionPreservesTheFloodFrontAndClearsReusedSearchEvenOnEscape() {
+        var m = new HydroModel(new HydroModelTest.Field(
+                (x, z) -> Math.abs(x) <= 100 && Math.abs(z) <= 100 ? 80.0 : 150.0,
+                (x, z) -> 0.4, 0, 0.2, 0), 42);
+        long[] source = {HydroModel.node(0, 0)};
+        int n = 257;
+        var excluded = new boolean[n * n];
+        try (var s = new HydroLakes.Search(m, -128, -128, n, n)) {
+            s.qa = new int[16384];
+            s.qb = new int[16384];
+            var expected = referenceFill(m, source, 90, excluded, -128, -128, n, n);
+            assertTrue(expected.count > 25000);
+            var first = HydroLakes.fill(s, source, 90, null);
+            assertSameMask(expected, first, "large closed basin");
+            assertSame(HydroLakes.FAILED, HydroLakes.fill(s, source, 160, null));
+            for (int i = 0; i < (n * n + 63) / 64; i++) {
+                assertEquals(0L, s.seen[i]);
+                assertEquals(0L, s.bits[i]);
+            }
+            for (int j = 0; j < n; j++) excluded[80 + n * j] = true;
+            assertSameMask(referenceFill(m, source, 90, excluded, -128, -128, n, n),
+                    HydroLakes.fill(s, source, 90, excluded), "same buffers, excluded channel");
+            assertSameMask(expected, first, "independent copy");
+            assertEquals(16384, s.qa.length);
+            assertEquals(16384, s.qb.length);
+        }
+    }
+
     @Test void cornerTableReturnsTheInputHeightEverywhere() {
         // Float heights (the table) and double heights (the record cache), far coordinates, slot conflicts.
         java.util.function.ToDoubleBiFunction<Integer, Integer> f = (x, z) -> 70 + 40 * Math.sin(x * 0.0137) * Math.cos(z * 0.0091) + (x ^ z) % 7 * 0.125;

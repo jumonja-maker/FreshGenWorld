@@ -828,7 +828,7 @@ public final class HydroField {
         for (int q = 0; q < count; q++) {
             HydroReach r = found[q];
             double d = tmp[q * 2], arc = tmp[q * 2 + 1];
-            r.evaluate(model, x, z, d, arc, tmp[SIDE + q], ev, r.wet && barsAllowed(found, tmp, count, q));
+            r.evaluate(model, x, z, d, arc, tmp[SIDE + q], ev, r.wet && barsAllowed(found, tmp, count, q), h0);
             double ew = edgeWeight(r, d), zr = edgeFade(ev[0], hn, ew);
             tmp[EW + q] = ew;
             if (r.wet) {

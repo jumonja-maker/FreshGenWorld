@@ -1,5 +1,7 @@
 package dev.freshgenerator.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
@@ -11,9 +13,6 @@ import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /** Bit-exact 12-cell uniform-slab fast path for {@link Aquifer.NoiseBasedAquifer#computeSubstance}.
  * <p>When all 12 Voronoi candidate cells {@code (gx..gx+1, gy-1..gy+1, gz..gz+1)} for a {@code 16x12x16} grid slab
@@ -45,25 +44,29 @@ abstract class NoiseBasedAquiferMixin {
     @Unique private int freshgenerator$slabYSize;
     @Unique private int freshgenerator$slabZSize;
 
-    @Inject(method = "computeSubstance", at = @At("HEAD"), cancellable = true)
-    private void freshgenerator$fastUniformSlab(int x, int y, int z, double density, CallbackInfoReturnable<BlockState> cir) {
+    // Keep the wrapper small. Only the fallback needs to package the primitive
+    // arguments for Operation.call. It also owns the fluid-update flag.
+    @WrapMethod(method = "computeSubstance", require = 1)
+    private BlockState freshgenerator$fastUniformSlab(int x, int y, int z, double density, Operation<BlockState> original) {
         if (density > 0.0) {
             this.shouldScheduleFluidUpdate = false;
-            cir.setReturnValue(null);
-            return;
+            return null;
         }
+        BlockState result = freshgenerator$uniformFluid(x, y, z);
+        if (result == null) return original.call(x, y, z, density);
+        this.shouldScheduleFluidUpdate = false;
+        return result;
+    }
+
+    /** Called only for a non-solid sample. Null here delegates the pressure calculation to vanilla. */
+    @Unique
+    private BlockState freshgenerator$uniformFluid(int x, int y, int z) {
         Aquifer.FluidStatus global = this.globalFluidPicker.computeFluid(x, y, z);
-        if (y > this.skipSamplingAboveY) {
-            this.shouldScheduleFluidUpdate = false;
-            cir.setReturnValue(global.at(y));
-            return;
-        }
+        if (y > this.skipSamplingAboveY) return global.at(y);
         if (global.at(y).is(Blocks.LAVA)) {
-            this.shouldScheduleFluidUpdate = false;
-            cir.setReturnValue(SharedConstants.DEBUG_DISABLE_FLUID_GENERATION
+            return SharedConstants.DEBUG_DISABLE_FLUID_GENERATION
                     ? Blocks.AIR.defaultBlockState()
-                    : Blocks.LAVA.defaultBlockState());
-            return;
+                    : Blocks.LAVA.defaultBlockState();
         }
         int sx = this.freshgenerator$slabXSize;
         if (sx < 0) {
@@ -74,7 +77,7 @@ abstract class NoiseBasedAquiferMixin {
             int sz = this.gridSizeZ - 1;
             if (sx <= 0 || sy <= 0 || sz <= 0) {
                 this.freshgenerator$slabXSize = 0;
-                return;
+                return null;
             }
             int total = sx * sy * sz;
             this.freshgenerator$slabState = new byte[total];
@@ -83,7 +86,7 @@ abstract class NoiseBasedAquiferMixin {
             this.freshgenerator$slabYSize = sy;
             this.freshgenerator$slabZSize = sz;
         }
-        if (sx == 0) return;
+        if (sx == 0) return null;
 
         int gx = (x - 5) >> 4;
         int gy = Math.floorDiv(y + 1, 12);
@@ -92,11 +95,11 @@ abstract class NoiseBasedAquiferMixin {
         int ry = gy - this.minGridY - 1;
         int rz = gz - this.minGridZ;
         if (rx < 0 || rx >= sx || ry < 0 || ry >= this.freshgenerator$slabYSize || rz < 0 || rz >= this.freshgenerator$slabZSize) {
-            return;
+            return null;
         }
         int slabIdx = (ry * this.freshgenerator$slabZSize + rz) * sx + rx;
         byte state = this.freshgenerator$slabState[slabIdx];
-        if (state == 2) return;
+        if (state == 2) return null;
 
         Aquifer.FluidStatus uniform;
         if (state == 1) {
@@ -133,7 +136,7 @@ abstract class NoiseBasedAquiferMixin {
             }
             if (!allSame || uniform == null) {
                 this.freshgenerator$slabState[slabIdx] = 2;
-                return;
+                return null;
             }
             this.freshgenerator$slabStatus[slabIdx] = uniform;
             this.freshgenerator$slabState[slabIdx] = 1;
@@ -142,11 +145,10 @@ abstract class NoiseBasedAquiferMixin {
         BlockState blockState = uniform.at(y);
         if (blockState.is(Blocks.WATER)
                 && this.globalFluidPicker.computeFluid(x, y - 1, z).at(y - 1).is(Blocks.LAVA)) {
-            return; // let vanilla compute similarity for shouldScheduleFluidUpdate on the 1-block water-over-lava layer
+            return null; // vanilla computes similarity for shouldScheduleFluidUpdate at water over lava
         }
-        this.shouldScheduleFluidUpdate = false;
-        cir.setReturnValue(SharedConstants.DEBUG_DISABLE_FLUID_GENERATION
+        return SharedConstants.DEBUG_DISABLE_FLUID_GENERATION
                 ? Blocks.AIR.defaultBlockState()
-                : blockState);
+                : blockState;
     }
 }

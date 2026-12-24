@@ -8,6 +8,121 @@ import static org.junit.jupiter.api.Assertions.*;
 /** The transitional land biomes (user request 03.12): each where its climate and ground say, never on water, shores or
  * caves, and never under the ground. */
 class LandBiomeRulesTest {
+    @Test void coolSlopesFollowOneTreelineEvenWhenTheLocalRidgeChangesSign() {
+        // The dry shoulders on seeds -7683130367713245924 and 7816086013865205307.
+        for (String id : new String[]{"minecraft:forest", "minecraft:plains", "minecraft:cherry_grove",
+                "minecraft:meadow", "minecraft:grove", "minecraft:snowy_slopes"}) {
+            for (double t : new double[]{.149, .15, .165, .197}) {
+                assertEquals("minecraft:forest", classifySurface(id, false, 190, 202, t, -.21, 0));
+                assertEquals(ALPINE_HEATH, classifySurface(id, false, 220, 207, t, -.29, 0));
+            }
+        }
+        assertNull(coolMountain("minecraft:forest", 155, .16, -.25));
+        assertNull(coolMountain("minecraft:forest", 210, .16, .05));
+        assertNull(coolMountain("minecraft:forest", 210, -.14, -.25));
+        assertNull(classifySurface("minecraft:forest", false, 190, 190, .16, -.3, 0, false));
+        assertEquals(VOLCANIC_FIELD, classifySurface("minecraft:forest", false, 190, 190, .16, -.16, 1));
+        for (String id : new String[]{"minecraft:frozen_peaks", "minecraft:jagged_peaks", "minecraft:stony_peaks",
+                "minecraft:taiga", "minecraft:river", "other:forest", ALPINE_HEATH})
+            assertNull(coolMountain(id, 220, .16, -.25));
+    }
+
+    @Test void onlyAnExposedHighlandHostGetsExtraSurfaceDepth() {
+        assertTrue(mountainSkin("minecraft:forest", 202, 230));
+        assertTrue(mountainSkin("minecraft:frozen_peaks", 182, 198));
+        assertFalse(mountainSkin("minecraft:forest", 198, 230));
+        assertFalse(mountainSkin("minecraft:forest", 110, 125));
+        for (String id : new String[]{"minecraft:river", "minecraft:ocean", "minecraft:beach",
+                "minecraft:dripstone_caves", "minecraft:deep_dark", "freshgenerator:lava_tubes",
+                "other:forest", VOLCANIC_FIELD, SALT_FLAT})
+            assertFalse(mountainSkin(id, 182, 198));
+        assertEquals(12, DEPTH);
+    }
+
+    @Test void foothillsAllowOneExtraCellWithoutDeepeningOtherLayers() {
+        // Seed 610157896210155411, near X 4459 Z -3728. The quart centre misses the face by 0.058 blocks.
+        assertTrue(mountainSkin("minecraft:plains", 126, 138.058));
+        assertTrue(mountainSkin("minecraft:plains", 122, 138));
+        assertFalse(mountainSkin("minecraft:plains", 122, 138.058));
+        assertFalse(mountainSkin("minecraft:plains", 110, 125));
+        assertFalse(mountainSkin("minecraft:forest", 114, 139));
+        for (String id : new String[]{"minecraft:river", "minecraft:beach", "minecraft:dripstone_caves",
+                "minecraft:swamp", "minecraft:taiga", "other:plains", MIRE, SALT_FLAT})
+            assertFalse(mountainSkin(id, 126, 138.058), id);
+    }
+
+    @Test void alpineAndMontaneSourcesShareTheMoistureThreshold() {
+        for (String id : new String[]{"minecraft:forest", "minecraft:stony_peaks", "minecraft:meadow",
+                "minecraft:cherry_grove", "minecraft:snowy_slopes", "minecraft:grove"}) {
+            assertNull(classifySurface(id, false, 190, 190, .20, -.20, 0), id);
+            assertNull(classifySurface(id, false, 190, 190, .25, -.26, 0), id);
+            assertEquals(ARID_HIGHLANDS, classifySurface(id, false, 190, 190, .25, -.28, 0), id);
+            assertNull(classifySurface(id, false, 190, 190, .37, DRY_WOOD_M_DRY, 0), id);
+            assertEquals(ARID_HIGHLANDS, classifySurface(id, false, 190, 190, .37, -.171, 0), id);
+            assertEquals(ARID_HIGHLANDS, classifySurface(id, false, 190, 190, .44, HIGH_DRY, 0), id);
+        }
+        assertEquals(ARID_HIGHLANDS, classifySurface("minecraft:meadow", false, 190, 190, .56, -.20, 0));
+    }
+
+    @Test void woodlandSummitsKeepRainAboveTheTreeCover() {
+        // Seed 4973465418510362370, the dry rim above the woodland near X -3584 Z 6784.
+        for (String id : new String[]{"minecraft:savanna", SAVANNA_PLATEAU}) {
+            assertEquals(DRY_WOODLAND, classifySurface(id, false, 151, 162, .372, -.125, 0));
+            assertEquals("minecraft:plains", classifySurface(id, false, 151, 165, .372, -.125, 0));
+            assertEquals("minecraft:meadow", classifySurface(id, false, 180, 180, .372, -.125, 0));
+            assertNull(classifySurface(id, false, 151, 165, .372, -.125, 0, false));
+            assertNull(classifySurface(id, false, 155, 165, .25, -.21, 0));
+            assertEquals(ARID_HIGHLANDS, classifySurface(id, false, 180, 180, .372, -.20, 0));
+            assertEquals(CLOUD_FOREST, classifySurface(id, false, 180, 180, .37, .08, 0));
+            assertEquals(MONSOON_FOREST, classifySurface(id, false, 150, 152, .37, .10, 0));
+        }
+        assertNull(classifySurface("minecraft:windswept_savanna", false, 151, 165, .372, -.125, 0));
+    }
+
+    @Test void drySlopesUseOneRegionalBeltAcrossLocalTemperatureChanges() {
+        // A forest band crossed the same arid mountain twice on seed 7600412963615293143.
+        assertEquals(ARID_HIGHLANDS, classifySurface("minecraft:forest", false, 184, 189, .412, -.349, 0));
+        assertEquals(ARID_HIGHLANDS, classifySurface("minecraft:cherry_grove", false, 199, 200, .413, -.342, 0));
+        assertEquals(ARID_HIGHLANDS, classifySurface("minecraft:forest", false, 181, 179, .416, -.338, 0));
+        assertEquals(ARID_HIGHLANDS, dryMountain(snowLine("minecraft:frozen_peaks", 232, false), 229, .42, -.37));
+        assertNull(snowLine("minecraft:frozen_peaks", 232, true));
+        for (String id : new String[]{"minecraft:forest", "minecraft:plains", "minecraft:meadow", "minecraft:cherry_grove"}) {
+            assertEquals(SAVANNA_PLATEAU, classifySurface(id, false, 155, 151, .418, -.363, 0));
+            assertEquals(ARID_HIGHLANDS, classifySurface(id, false, 169, 166, .418, -.363, 0));
+            assertEquals(SEMI_DESERT, classifySurface(id, false, 155, 151, .465, -.363, 0));
+        }
+        assertNull(classifySurface(SAVANNA_PLATEAU, false, 155, 151, .418, -.363, 0));
+    }
+
+    @Test void woodlandFollowsWarmthWithoutClimbingIntoTheAlpineBelt() {
+        assertNull(classifySurface(SAVANNA_PLATEAU, false, 158, 158, .36, -.18, 0));
+        for (double m : new double[]{-.06, -.04, -.03, .0, .04})
+            assertEquals(DRY_WOODLAND, classifySurface(SAVANNA_PLATEAU, false, 158, 158, .36, m, 0));
+        assertEquals(CLOUD_FOREST, classifySurface(SAVANNA_PLATEAU, false, 158, 158, .36, .06, 0));
+        for (String id : new String[]{"minecraft:forest", "minecraft:plains", "minecraft:savanna", SAVANNA_PLATEAU}) {
+            assertEquals(DRY_WOODLAND, classifySurface(id, false, 155, 158, .37, -.12, 0));
+            assertEquals(ARID_HIGHLANDS, classifySurface(id, false, 200, 202, .47, -.13, 0));
+            assertNotEquals(DRY_WOODLAND, classifySurface(id, false, 175, 172, .37, -.12, 0));
+            assertNotEquals(DRY_WOODLAND, classifySurface(id, false, 155, 158, .20, -.12, 0));
+        }
+    }
+
+    @Test void dryBeltKeepsWetColdLowAndProtectedHabitats() {
+        assertEquals("minecraft:snowy_taiga", classifySurface("minecraft:forest", false, 240, 240, .20, -.35, 0));
+        for (String id : new String[]{"minecraft:river", "minecraft:beach", "minecraft:desert",
+                "minecraft:badlands", "minecraft:swamp", "minecraft:frozen_peaks", "minecraft:grove",
+                "minecraft:dripstone_caves", "minecraft:birch_forest", "other:forest", MIRE, SALT_FLAT})
+            assertNull(dryMountain(id, 180, .41, -.36), id);
+        assertNull(classifySurface("minecraft:forest", true, 180, 180, .41, -.36, 0));
+        assertNull(classify("minecraft:forest", false, 110, 180, .41, -.36, 0));
+        assertNull(dryMountain("minecraft:forest", 85, .41, -.36));
+        assertNull(dryMountain("minecraft:forest", 155, .25, -.22));
+        assertNull(dryMountain("minecraft:forest", 155, .41, -.12));
+        assertNull(dryMountain("minecraft:forest", 155, .10, -.45));
+        assertNull(dryMountain("minecraft:forest", 155, .60, -.45));
+        assertEquals(VOLCANIC_FIELD, classifySurface("minecraft:forest", false, 160, 160, .41, -.19, 1));
+    }
+
     @Test void eachBiomeTakesItsPlace() {
         // A dry plain of a cool zone is a cold steppe, of the warm margin of a desert a semi-desert.
         assertEquals(COLD_STEPPE, classify("minecraft:plains", false, 70, 70, -.2, -.3, 0));
@@ -135,7 +250,8 @@ class LandBiomeRulesTest {
         assertEquals(ALPINE_HEATH, classify("minecraft:meadow", false, 185, 185, -.15, 0, 0));
         // Arid highlands stay warm (no collision with cool cherry_grove/frozen_peaks).
         assertNull(classify("minecraft:meadow", false, 200, 200, .05, -.2, 0));
-        assertEquals(ARID_HIGHLANDS, classify("minecraft:meadow", false, 200, 200, .20, -.2, 0));
+        assertNull(classify("minecraft:meadow", false, 200, 200, .20, -.2, 0), "the cool margin still has precipitation");
+        assertEquals(ARID_HIGHLANDS, classify("minecraft:meadow", false, 200, 200, .20, -.33, 0));
         // Semi-desert covers savanna plateaus and the hot dry belt before deserts/badlands.
         assertEquals(SEMI_DESERT, classify("minecraft:savanna_plateau", false, 95, 95, .46, -.12, 0));
         assertEquals(SEMI_DESERT, classify("minecraft:savanna", false, 80, 80, .50, -.05, 0));

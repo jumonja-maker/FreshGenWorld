@@ -805,6 +805,7 @@ final class HydroLakes {
         // The queue holds the box coordinates of its columns (a column index needed a division per visit).
         int[] qa = s.qa, qb = s.qb;
         int head = 0, tail = 0, count = 0;
+        boolean compacted = false;
         double depthSum = 0, depthMax = 0;
         int deep = 0;
         try {
@@ -833,7 +834,20 @@ final class HydroLakes {
             int waveEnd = 0;
             while (head < tail) {
                 // The FIFO visits the fill wave by wave; the terrain of the next wave is computed first on free cores.
-                if (head == waveEnd) { prefetchWave(s, qa, qb, head, tail); waveEnd = tail; }
+                if (head == waveEnd) {
+                    // Retain only the frontier of a large flood. Move complete waves so
+                    // visit order, prefetch batches and floating-point depth sums stay exact.
+                    if (head >= 8192 && head >= tail - head) {
+                        int pending = tail - head;
+                        System.arraycopy(qa, head, qa, 0, pending);
+                        System.arraycopy(qb, head, qb, 0, pending);
+                        head = 0;
+                        tail = pending;
+                        compacted = true;
+                    }
+                    prefetchWave(s, qa, qb, head, tail);
+                    waveEnd = tail;
+                }
                 int a = qa[head], b = qb[head];
                 head++;
                 int wx = x0 + a, wz = z0 + b;
@@ -985,7 +999,13 @@ final class HydroLakes {
             int words = (w * h + 63) >>> 6;
             return new Mask(x0, z0, w, h, level, Arrays.copyOf(bits, words), count, depthMax, depthSum / count, deep, s.shore);
         } finally {
-            s.clearTouched(tail);
+            if (compacted) {
+                // Earlier queue entries no longer identify all touched words. Clear both
+                // working masks, including excluded cells and early escapes from the box.
+                int words = (w * h + 63) >>> 6;
+                Arrays.fill(bits, 0, words, 0L);
+                Arrays.fill(seen, 0, words, 0L);
+            } else s.clearTouched(tail);
         }
     }
 

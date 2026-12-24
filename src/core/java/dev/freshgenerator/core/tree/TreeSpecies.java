@@ -9,31 +9,32 @@ import java.util.Locale;
  * high-productivity old-growth forest cores.
  */
 public enum TreeSpecies {
-    //             leader pipe  angle    light whorl pad   poros maxH  shade  openHcb closedHcb leadF  decurrent
-    OAK(           .52,   2.12, 36, 62,  7,    0,    3, 2, .26,  33,   .44,   .34,    .56,      .62,   true),
-    DARK_OAK(      .42,   2.18, 36, 60,  4,    0,    3, 3, .19,  31,   .72,   .30,    .50,      .56,   true),
-    BIRCH(         .80,   2.05, 28, 46,  9,    0,    2, 2, .34,  31,   .18,   .34,    .62,      .85,   false),
-    POPLAR(        .86,   2.04, 26, 42,  8,    0,    2, 2, .40,  35,   .28,   .30,    .58,      .90,   false),
-    SPRUCE(        .95,   2.02, 68, 86,  5,    4,    2, 1, .23,  42,   .78,   .15,    .40,      .95,   false),
-    PINE(          .74,   2.07, 54, 78,  9,    3,    2, 1, .30,  37,   .15,   .42,    .68,      .78,   false),
-    JUNGLE(        .82,   2.21, 44, 72,  5,    0,    3, 2, .23,  46,   .55,   .36,    .66,      .82,   false),
-    ACACIA(        .34,   2.13, 46, 68,  9,    0,    3, 1, .30,  20,   .15,   .34,    .52,      .52,   true),
-    CHERRY(        .42,   2.16, 42, 66,  7,    0,    3, 1, .23,  21,   .42,   .26,    .42,      .52,   true),
-    MANGROVE(      .52,   2.18, 40, 66,  6,    0,    2, 2, .25,  25,   .45,   .30,    .46,      .72,   true),
-    PALE_OAK(      .44,   2.19, 38, 62,  4,    0,    3, 2, .20,  28,   .72,   .30,    .48,      .58,   true),
-    AZALEA(        .36,   2.10, 36, 60,  4,    0,    2, 2, .26,  12,   .80,   .22,    .35,      .56,   true);
+    //             leader pipe  bTaper angle    light whorl pad   poros maxH  shade  openHcb closedHcb leadF  decurrent
+    OAK(           .52,   2.12, .35,   36, 64,  7,    0,    3, 2, .24,  33,   .44,   .28,    .48,      .48,   true),
+    DARK_OAK(      .38,   2.18, .38,   40, 68,  4,    0,    3, 3, .21,  31,   .72,   .26,    .46,      .44,   true),
+    BIRCH(         .80,   2.05, .26,   28, 50,  6,    0,    2, 2, .30,  31,   .18,   .26,    .45,      .85,   false),
+    POPLAR(        .86,   2.04, .20,   24, 40,  8,    0,    2, 2, .36,  35,   .28,   .28,    .56,      .90,   false),
+    SPRUCE(        .95,   2.02, .24,   68, 86,  5,    4,    2, 1, .28,  42,   .78,   .14,    .38,      .95,   false),
+    PINE(          .74,   2.07, .30,   54, 78,  7,    3,    3, 1, .26,  37,   .15,   .40,    .56,      .76,   false),
+    JUNGLE(        .82,   2.21, .35,   44, 72,  5,    0,    3, 2, .23,  46,   .55,   .34,    .64,      .80,   false),
+    ACACIA(        .32,   2.13, .33,   48, 72,  9,    0,    3, 1, .26,  20,   .15,   .30,    .48,      .44,   true),
+    CHERRY(        .40,   2.16, .34,   42, 68,  7,    0,    3, 1, .24,  21,   .42,   .24,    .40,      .48,   true),
+    MANGROVE(      .48,   2.18, .32,   40, 68,  6,    0,    3, 2, .24,  25,   .45,   .26,    .44,      .58,   true),
+    PALE_OAK(      .40,   2.19, .37,   38, 66,  4,    0,    3, 2, .21,  28,   .72,   .26,    .46,      .46,   true),
+    AZALEA(        .34,   2.10, .26,   36, 62,  4,    0,    2, 2, .25,  12,   .80,   .18,    .32,      .48,   true);
 
-    private final double apicalDominance, alpha, porosity, shadeTolerance, openClearFraction, closedClearFraction, leaderFraction;
+    private final double apicalDominance, alpha, branchTapering, porosity, shadeTolerance, openClearFraction, closedClearFraction, leaderFraction;
     private final int minAngle, maxAngle, minBranchLight, whorlSize, leafRadius, leafDepth, maxHeight;
     private final boolean decurrent;
     private final String id;
 
-    TreeSpecies(double apicalDominance, double alpha, int minAngle, int maxAngle, int minBranchLight,
-                int whorlSize, int leafRadius, int leafDepth, double porosity, int maxHeight,
+    TreeSpecies(double apicalDominance, double alpha, double branchTapering, int minAngle, int maxAngle,
+                int minBranchLight, int whorlSize, int leafRadius, int leafDepth, double porosity, int maxHeight,
                 double shadeTolerance, double openClearFraction, double closedClearFraction,
                 double leaderFraction, boolean decurrent) {
         this.apicalDominance = apicalDominance;
         this.alpha = alpha;
+        this.branchTapering = branchTapering;
         this.minAngle = minAngle;
         this.maxAngle = maxAngle;
         this.minBranchLight = minBranchLight;
@@ -54,6 +55,8 @@ public enum TreeSpecies {
     public String family() { return this == PINE ? "spruce" : id; }
     public double apicalDominance() { return apicalDominance; }
     public double alpha() { return alpha; }
+    /** Per-voxel lateral branch taper rate (DynamicTrees-style return-pass radial gain along limbs). */
+    public double branchTapering() { return branchTapering; }
     public int minAngleDegrees() { return minAngle; }
     public int maxAngleDegrees() { return maxAngle; }
     public int minBranchLight() { return minBranchLight; }

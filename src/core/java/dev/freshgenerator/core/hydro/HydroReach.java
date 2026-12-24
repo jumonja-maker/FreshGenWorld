@@ -1185,6 +1185,13 @@ public final class HydroReach {
                 poolR[f] = Math.min(10, Math.max(3, maxWidth() / 2 + 2 + jet * height / 6.0));
                 poolDepth[f] = Math.min(7, Math.max(2, 2 + jet * height / 4.0));
             }
+            // A short torrent may still descend through the footprint of its own plunge pool.
+            // Use the outlet as the level control. Keep the jet's original scour radius/depth
+            // and the uncut valley reference; never raise a downstream column.
+            if (nf == 1 && !keptBig[f] && !coastal && !canyon && end == INTO_CHANNEL
+                    && height >= 3 && maxWidth() <= POOL_FULL_WIDTH && poolLevel[f] > HydroModel.SEA_WATER + 8) {
+                poolLevel[f] = alignPlungeOutlet(water, bed, (int) Math.ceil(arcs[f]), poolR[f]);
+            }
             // The rim is irregular (down to 0.75 of the radius): the centre sits closer than the smallest rim, so the
             // pool always reaches the lip - no wall left between the lip and the pool for the falling water to spill
             // around (seed 42 gorge after the alpine streams of audit 23.11 B-6).
@@ -1198,6 +1205,30 @@ public final class HydroReach {
         Profile result = new Profile(water, bed, arcs, poolX, poolZ, poolR, poolDepth, poolUx, poolUz, poolLevel, fallTop, k);
         result.ramp = ramp; result.knick = java.util.Arrays.copyOf(keptKnick, nf); result.big = keptBig;
         return result;
+    }
+
+    /** A run of three equal samples inside or just beyond the bowl confirms the receiving
+     * channel. Only absorb unit steps into the existing fall. A second drop, a persistent
+     * descent, or a reach boundary is a separate hydraulic control. */
+    static int alignPlungeOutlet(int[] water, double[] bed, int lip, double radius) {
+        int first = Math.min(water.length - 1, lip + 1);
+        int level = water[first];
+        int last = Math.min(water.length - 3, lip + (int) Math.floor(POOL_STRETCH * radius));
+        if (lip <= 0 || first > last || water[lip] > level + 1) return level;
+        for (int i = first + 1; i <= last; i++) {
+            int outlet = water[i];
+            if (water[i - 1] - outlet > 1 || outlet > water[i - 1]) return level;
+            if (outlet == level || water[i + 1] != outlet || water[i + 2] != outlet) continue;
+            // Either one excess block at the outlet, or a continuous staircase. Preserve
+            // distinct ledges separated by level runs.
+            if (level - outlet > 1 && level - outlet != i - first) return level;
+            for (int j = lip; j < i; j++) {
+                bed[j] -= water[j] - outlet;
+                water[j] = outlet;
+            }
+            return outlet;
+        }
+        return level;
     }
     /** Terrain-weighted progress of the drop at an arc: the share of the ground's descent along the centreline up to it
      * (linear when the ground does not descend). */
@@ -1720,7 +1751,7 @@ public final class HydroReach {
      * hold}: hold is the highest water within REF_BACK blocks upstream (above the water in a riffle zone).
      * bars: point bars may lower the inner bank (no other water body's channel nearby). */
     void evaluate(HydroModel m, double x, double z, double d, double arc, double[] out, boolean bars) {
-        evaluate(m, x, z, d, arc, arc, out, bars);
+        evaluate(m, x, z, d, arc, arc, out, bars, m.terrain.at(x, z));
     }
     /** As above, with the valley side (beyond the channel) shaped by the side arc of project. */
     // Distinguish a free face from the apron below it. A fast sheet narrows
@@ -1746,7 +1777,8 @@ public final class HydroReach {
         return half + spread * room * Math.clamp(.89 + .58 * contour, .4, 1.36);
     }
 
-    void evaluate(HydroModel m, double x, double z, double d, double arc, double sideArc, double[] out, boolean bars) {
+    void evaluate(HydroModel m, double x, double z, double d, double arc, double sideArc, double[] out, boolean bars,
+                  double ground) {
         Profile p = profile(m);
         double half = width(arc) / 2, carve;
         // A terminal channel closes: it narrows to nothing over its last blocks (contained end pool).
@@ -1840,6 +1872,7 @@ public final class HydroReach {
                 // Use the very same irregular rim for the dry talus as for the scoured
                 // bowl. Protect the upstream lip and leave the downstream riffle alone.
                 carve = poolApron(p, x, z, at, d - half, carve);
+                carve = fallShoulder(p, x, z, at, d - half, carve, ground);
             }
         } else {
             double bed = p.bedAt(arc);
@@ -1906,6 +1939,38 @@ public final class HydroReach {
             double cut = Math.min(3.75, excess);
             cut += HydroClimate.smooth(0, 3, along) * (excess - cut);
             carve -= lip * (1 - HydroClimate.smooth(1, 5, rim)) * cut;
+        }
+        return carve;
+    }
+
+    // At a high fall the local water stage jumps across the lip. Using it as the
+    // sole wall reference projects the entire vertical face sideways into dry
+    // ground. Wrap the slope around the bowl, leaving the jet and its bank intact.
+    static double fallShoulder(Profile p, double x, double z, double arc, double edge, double carve, double ground) {
+        if (edge <= 1.05) return carve;
+        for (int i = 0; i < p.fallArcs.length; i++) {
+            double height = p.fallTop[i] - p.poolLevel[i];
+            double along = arc - p.fallArcs[i];
+            if (height <= 8 || along <= -10 || along >= 6 || p.waterAt(arc) < p.poolLevel[i]) continue;
+            if (i > 0 && arc <= p.fallArcs[i - 1] + .5) continue;
+            double outside = Math.max(0, p.stretched(i, x - p.poolX[i], z - p.poolZ[i]) - p.poolR[i]);
+            if (outside >= 10) continue;
+            // The higher of the bank descending away from the incoming stream
+            // and the rock rising out of the plunge pool. Keep elevated ridges.
+            // Count the cut already made by the pool toward the bank's slope
+            // limit. Otherwise a low shelf can sink again below a high lip.
+            // A bend can project two neighbouring columns onto different
+            // reaches. Keep the extra relief shallow except at very high falls.
+            double limit = 7 + 10 * HydroClimate.smooth(20, 30, height);
+            double bank = ground - Math.min(limit, 5 * (edge - 1.05));
+            double foot = p.poolLevel[i] + SIDE_ABOVE + 1.8 * outside + 2.4 * Math.max(0, -along);
+            double cut = Math.min(ground, carve) - Math.max(bank, foot);
+            if (cut <= 0) continue;
+            double weight = HydroClimate.smooth(8, 15, height)
+                    * (1 - HydroClimate.smooth(5, 16, ground - p.fallTop[i]))
+                    * (1 - HydroClimate.smooth(5, 10, Math.max(-along, outside)))
+                    * (1 - HydroClimate.smooth(2, 6, along));
+            if (weight > 0) carve = Math.min(carve, ground) - weight * Math.min(.75 * height, cut);
         }
         return carve;
     }

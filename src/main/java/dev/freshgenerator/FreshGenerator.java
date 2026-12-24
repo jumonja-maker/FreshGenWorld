@@ -16,6 +16,7 @@ public final class FreshGenerator implements ModInitializer {
         dev.freshgenerator.tree.DeadwoodDecay.initialize();
         dev.freshgenerator.tree.CharredWood.initialize();
         dev.freshgenerator.tree.TreeDynamicsScheduler.register();
+        dev.freshgenerator.flower.FlowerLife.register();
         Registry.register(BuiltInRegistries.MATERIAL_RULE_TYPE,Identifier.parse("freshgenerator:ecotone_surface"),EcotoneSurfaceRule.CODEC);
         Registry.register(BuiltInRegistries.MATERIAL_RULE_TYPE,dev.freshgenerator.landform.LandformSurfaceRule.ID,dev.freshgenerator.landform.LandformSurfaceRule.CODEC);
         Registry.register(BuiltInRegistries.MATERIAL_RULE_TYPE,dev.freshgenerator.landform.StrataRule.ID,dev.freshgenerator.landform.StrataRule.CODEC);

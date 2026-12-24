@@ -373,11 +373,11 @@ class TreeMorphologyCoreTest {
 
     @Test void orthotropicClearBolesHaveZeroHorizontalZJogsOnGentleGround() {
         TreeSpecies[] orthotropic = {
-                TreeSpecies.OAK, TreeSpecies.DARK_OAK, TreeSpecies.PALE_OAK,
                 TreeSpecies.BIRCH, TreeSpecies.POPLAR, TreeSpecies.SPRUCE,
                 TreeSpecies.PINE, TreeSpecies.JUNGLE
         };
         for (TreeSpecies species : orthotropic) {
+            assertFalse(species.decurrent(), species + " must be excurrent/orthotropic");
             for (long seed : SEEDS) {
                 for (double crowd : new double[]{0.15, 0.75}) {
                     var g = grown(species, meadow(seed, crowd), seed);
@@ -389,6 +389,38 @@ class TreeMorphologyCoreTest {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    @Test void decurrentBroadleavesGrowThickTaperingStructuralBoughsNotUniformTwigs() {
+        TreeSpecies[] broadleaves = {
+                TreeSpecies.OAK, TreeSpecies.DARK_OAK, TreeSpecies.PALE_OAK,
+                TreeSpecies.CHERRY, TreeSpecies.ACACIA, TreeSpecies.MANGROVE
+        };
+        for (TreeSpecies species : broadleaves) {
+            int maxSeenBranchR = 0;
+            int treesWithStoutBoughs = 0;
+            for (long seed : SEEDS) {
+                var g = grown(species, meadow(seed, 0.18), seed);
+                int treeMaxBranchR = 0;
+                boolean sawMidBranch = false, sawTipTwig = false;
+                for (int i = 0; i < g.size(); i++) {
+                    if (g.kind(i) != BRANCH) continue;
+                    int r = g.radius(i);
+                    treeMaxBranchR = Math.max(treeMaxBranchR, r);
+                    if (r >= 2) sawMidBranch = true;
+                    if (r == 1) sawTipTwig = true;
+                }
+                assertTrue(sawMidBranch && sawTipTwig, species + "/" + seed + " lacked multi-radius branch taper");
+                if (treeMaxBranchR >= 3) treesWithStoutBoughs++;
+                maxSeenBranchR = Math.max(maxSeenBranchR, treeMaxBranchR);
+            }
+            assertTrue(treesWithStoutBoughs >= 3,
+                    species + " branches degenerated into thin r<=2 twigs (stout count=" + treesWithStoutBoughs + ")");
+            if (species == TreeSpecies.OAK || species == TreeSpecies.DARK_OAK || species == TreeSpecies.PALE_OAK) {
+                assertTrue(maxSeenBranchR >= 4,
+                        species + " primary scaffold boughs never reached r>=4 (max=" + maxSeenBranchR + ")");
             }
         }
     }
@@ -476,6 +508,89 @@ class TreeMorphologyCoreTest {
             var g = new TreeGrowthSolver(TreeSpecies.OAK, steep, seed, blocked).growTo(TreeGrowthSolver.MAX_AGE);
             assertTrue(g.size() > 3 && g.leafCount() > 4, "blocked steep slope tree failed: seed=" + seed);
             verifyLeafDistances(g, "blocked-slope-" + seed);
+        }
+    }
+
+    @Test void canopyStalledSubordinateTreesSpreadLateralSubcanopyInsteadOfBranchlessPoles() {
+        TreeSpecies[] forest = {TreeSpecies.OAK, TreeSpecies.DARK_OAK, TreeSpecies.BIRCH, TreeSpecies.CHERRY, TreeSpecies.PINE};
+        var overheadBough = new TreeGrowthSolver.Space() {
+            @Override public int foreignBranchDistance(int x, int y, int z) { return y >= 7 ? 1 : 8; }
+        };
+        for (TreeSpecies sp : forest) {
+            for (long seed : SEEDS) {
+                var g = new TreeGrowthSolver(sp, meadow(seed, 0.55), seed, overheadBough).growTo(24);
+                int branchNodes = 0, maxSpan = 0;
+                for (int i = 0; i < g.size(); i++) {
+                    if (g.kind(i) == ROOT) continue;
+                    if (g.kind(i) == BRANCH) branchNodes++;
+                    maxSpan = Math.max(maxSpan, Math.max(Math.abs(g.x(i)), Math.abs(g.z(i))));
+                }
+                assertTrue(branchNodes >= 4 && maxSpan >= 2,
+                        sp + "/" + seed + " stalled into branchless pole: branches=" + branchNodes + " span=" + maxSpan);
+                verifyLeafDistances(g, "subcanopy-" + sp + "-" + seed);
+            }
+        }
+    }
+
+    @Test void sympodialCrownForksTaperSmoothlyWithoutClubToTwigCliffs() {
+        TreeSpecies[] sympodial = {TreeSpecies.OAK, TreeSpecies.DARK_OAK, TreeSpecies.CHERRY, TreeSpecies.PALE_OAK, TreeSpecies.ACACIA};
+        for (TreeSpecies sp : sympodial) {
+            for (long seed : SEEDS) {
+                var g = grown(sp, meadow(seed, 0.25), seed);
+                int apex = 0;
+                for (int i = 1; i < g.size(); i++) {
+                    if (g.kind(i) == TRUNK && g.y(i) >= g.y(apex)) apex = i;
+                }
+                int maxChildBranchR = 0;
+                for (int i = 1; i < g.size(); i++) {
+                    if (g.kind(i) == BRANCH && g.parent(i) >= 0 && g.kind(g.parent(i)) == TRUNK
+                            && g.y(g.parent(i)) >= g.y(apex) - 1) {
+                        maxChildBranchR = Math.max(maxChildBranchR, g.radius(i));
+                    }
+                }
+                if (maxChildBranchR > 0) {
+                    int jump = g.radius(apex) - maxChildBranchR;
+                    assertTrue(jump <= 1,
+                            sp + "/" + seed + " abrupt club-to-twig cliff at fork: trunkApexR="
+                                    + g.radius(apex) + " -> maxPrimaryBranchR=" + maxChildBranchR);
+                }
+            }
+        }
+    }
+
+    @Test void individualTreesRealizeRealisticStatureAndWidePerTreeVarianceOnSameSite() {
+        var matureForest = new dev.freshgenerator.core.ForestStandModel.State(
+                0.70, 0.78, 0.76, 0.64,
+                dev.freshgenerator.core.ForestStandModel.StandStage.UNDERSTORY_REINITIATION,
+                dev.freshgenerator.core.ForestStandModel.CanopyStratum.CODOMINANT);
+        var sf = TreeSiteForces.of(new TreeSiteForces.Site(
+                4242L, 128, 78, -64, "minecraft:forest", 0, 0, -0.05, 0.25, 0.45,
+                130, 32, 10, 0.1, 0.48, 0.08, 0, 0, 0, 0, 0.68, matureForest));
+
+        TreeSpecies[] checked = {
+                TreeSpecies.OAK, TreeSpecies.DARK_OAK, TreeSpecies.BIRCH,
+                TreeSpecies.PINE, TreeSpecies.SPRUCE
+        };
+        for (TreeSpecies sp : checked) {
+            int[] totalHeights = new int[28];
+            for (int k = 0; k < totalHeights.length; k++) {
+                long indivSeed = dev.freshgenerator.core.GradientNoise.mix(9001L + k * 137L + sp.ordinal() * 977L);
+                var g = new TreeGrowthSolver(sp, sf, indivSeed).growTo(TreeGrowthSolver.MAX_AGE);
+                int h = 0;
+                for (int i = 0; i < g.size(); i++) if (g.kind(i) != ROOT) h = Math.max(h, g.y(i) + 1);
+                for (int i = 0; i < g.leafCount(); i++) h = Math.max(h, g.leafY(i) + 1);
+                totalHeights[k] = h;
+            }
+            java.util.Arrays.sort(totalHeights);
+            int minH = totalHeights[0];
+            int medH = totalHeights[totalHeights.length / 2];
+            int maxH = totalHeights[totalHeights.length - 1];
+            int minExpectedMed = (sp == TreeSpecies.BIRCH || sp == TreeSpecies.DARK_OAK) ? 16
+                    : sp == TreeSpecies.OAK ? 18 : 19;
+            assertTrue(medH >= minExpectedMed,
+                    sp + " median stature still stunted at " + medH + "m (min=" + minH + " max=" + maxH + ")");
+            assertTrue(maxH - minH >= 6,
+                    sp + " lacked individual tree-to-tree height diversity on same site: min=" + minH + " max=" + maxH);
         }
     }
 }

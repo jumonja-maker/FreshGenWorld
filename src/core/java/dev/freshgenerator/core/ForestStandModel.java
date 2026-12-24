@@ -201,25 +201,32 @@ public final class ForestStandModel {
         if ((stage == StandStage.STEM_EXCLUSION || stage == StandStage.UNDERSTORY_REINITIATION)
                 && (habitat == ForestHabitat.WOODLAND || habitat == ForestHabitat.CLOSED_FOREST
                     || habitat == ForestHabitat.TROPICAL_CANOPY)) {
-            double shelter = smooth(.36, .85, in.interiority()) * smooth(.45, .87, disturbanceShield);
-            double winners = .18 * shelter * smooth(.18, .55, siteIndex) * smooth(.18, .77, emergentPeak);
+            double shelter = smooth(.28, .82, in.interiority()) * smooth(.36, .84, disturbanceShield);
+            double winners = .22 * shelter * smooth(.16, .54, siteIndex) * smooth(.16, .75, emergentPeak);
             if (roll < winners) return CanopyStratum.EMERGENT;
+        }
+        if (stage == StandStage.INITIATION
+                && (habitat == ForestHabitat.WOODLAND || habitat == ForestHabitat.CLOSED_FOREST
+                    || habitat == ForestHabitat.TROPICAL_CANOPY)) {
+            double pioneer = .08 * smooth(.28, .78, in.interiority()) * smooth(.45, .86, emergentPeak)
+                    * smooth(.25, .65, siteIndex);
+            if (roll < pioneer) return CanopyStratum.EMERGENT;
         }
         return switch (stage) {
             case OLD_GROWTH -> {
-                if (emergentPeak > 0.58 && roll < 0.36 || roll < 0.14) yield CanopyStratum.EMERGENT;
-                if (roll < 0.62) yield CanopyStratum.CODOMINANT;
-                if (roll < 0.84) yield CanopyStratum.SUBCANOPY;
+                if (emergentPeak > 0.56 && roll < 0.38 || roll < 0.15) yield CanopyStratum.EMERGENT;
+                if (roll < 0.60) yield CanopyStratum.CODOMINANT;
+                if (roll < 0.83) yield CanopyStratum.SUBCANOPY;
                 yield CanopyStratum.UNDERSTORY;
             }
             case UNDERSTORY_REINITIATION -> {
-                if (emergentPeak > 0.70 && roll < 0.22) yield CanopyStratum.EMERGENT;
-                if (roll < 0.66) yield CanopyStratum.CODOMINANT;
-                if (roll < 0.86) yield CanopyStratum.SUBCANOPY;
+                if (emergentPeak > 0.66 && roll < 0.25) yield CanopyStratum.EMERGENT;
+                if (roll < 0.63) yield CanopyStratum.CODOMINANT;
+                if (roll < 0.85) yield CanopyStratum.SUBCANOPY;
                 yield CanopyStratum.UNDERSTORY;
             }
-            case STEM_EXCLUSION -> roll < 0.74 ? CanopyStratum.CODOMINANT : roll < 0.90 ? CanopyStratum.SUBCANOPY : CanopyStratum.UNDERSTORY;
-            case INITIATION -> roll < 0.70 ? CanopyStratum.CODOMINANT : roll < 0.88 ? CanopyStratum.SUBCANOPY : CanopyStratum.UNDERSTORY;
+            case STEM_EXCLUSION -> roll < 0.68 ? CanopyStratum.CODOMINANT : roll < 0.88 ? CanopyStratum.SUBCANOPY : CanopyStratum.UNDERSTORY;
+            case INITIATION -> roll < 0.65 ? CanopyStratum.CODOMINANT : roll < 0.86 ? CanopyStratum.SUBCANOPY : CanopyStratum.UNDERSTORY;
         };
     }
 

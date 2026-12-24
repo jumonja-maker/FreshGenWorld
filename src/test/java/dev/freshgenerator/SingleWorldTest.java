@@ -142,6 +142,8 @@ class SingleWorldTest {
    "worldeditor.freshgenerator.biomes.fg_land.tooltip",
    "worldeditor.freshgenerator.biomes.fg_caves",
    "worldeditor.freshgenerator.biomes.fg_caves.tooltip",
+   "worldeditor.freshgenerator.biomes.flowers",
+   "worldeditor.freshgenerator.biomes.flowers.tooltip",
    "worldeditor.freshgenerator.biomes.decor_header",
    "worldeditor.freshgenerator.biomes.search",
    "worldeditor.freshgenerator.biomes.search_hint",

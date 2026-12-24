@@ -6,6 +6,35 @@ import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HydroModelTest {
+    @Test void plungePoolMeetsItsOutletWithoutPerchedSourceRows() {
+        // Two tributaries of seed 7600412963615293143. The first is a continuous
+        // descent, the second has an isolated one-block lip at the wide end.
+        for (int[] w : new int[][]{
+                {164,157,156,155,154,153,152,151,150,150,150,149},
+                {158,154,153,153,153,153,153,153,152,152,152,150}}) {
+            double[] bed = Arrays.stream(w).mapToDouble(y -> y - 1.25).toArray();
+            int[] before = w.clone();
+            assertEquals(before[8], HydroReach.alignPlungeOutlet(w, bed, 1, 4.77));
+            for (int i = 0; i < w.length; i++) {
+                assertEquals(i >= 1 && i < 8 ? before[8] : before[i], w[i]);
+                assertEquals(w[i] - 1.25, bed[i]);
+            }
+        }
+    }
+
+    @Test void plungePoolDoesNotDrainIntoASecondFallOrAcrossTheReachBoundary() {
+        for (int[] w : new int[][]{
+                {160,154,153,153,151,151,151}, {160,154,153,152,151,150,149},
+                {160,154,153,153,152,151,151,151}, {160,154,153,153,153,153,153,152,152,152},
+                {160,154,153}, {160,154}, {160,154,153,153,153,153}}) {
+            int[] before = w.clone();
+            double[] bed = Arrays.stream(w).mapToDouble(y -> y - 1).toArray();
+            assertEquals(before[Math.min(2, w.length - 1)], HydroReach.alignPlungeOutlet(w, bed, 1, 3));
+            assertArrayEquals(before, w);
+            for (int i = 0; i < w.length; i++) assertEquals(before[i] - 1, bed[i]);
+        }
+    }
+
     /** Smooth value noise in [-1, 1]. */
     static double noise(long seed, double x, double z) {
         int ix = (int) Math.floor(x), iz = (int) Math.floor(z);

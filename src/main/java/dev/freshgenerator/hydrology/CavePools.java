@@ -79,9 +79,13 @@ public final class CavePools {
                 }
                 // Remove strictly isolated 1x1x1 base-stone noise-interpolation speckles hanging in deep caves (all 26
                 // neighbours air). Runs before features on immutable 3x3 post-noise terrain, so order-independent.
-                if (hasAir && wy < topY - 4 && wy > minY + 4 && b.is(BlockTags.BASE_STONE_OVERWORLD)) {
+                // Reject supported cells before looking up the datapack tag. At y == 0
+                // the supporting cell belongs to the preceding section.
+                if (hasAir && wy < topY - 4 && wy > minY + 4
+                        && airAt(level, chunk, section, voids, ox, oz, sy, x, y - 1, z, ox + x, wy - 1, oz + z, q)
+                        && b.is(BlockTags.BASE_STONE_OVERWORLD)) {
                     int wx = ox + x, wz = oz + z;
-                    if (isIsolated26(level, chunk, section, voids, ox, oz, sy, x, y, z, wx, wy, wz, q)) {
+                    if (isolatedAboveAir(level, chunk, section, voids, ox, oz, sy, x, y, z, wx, wy, wz, q)) {
                         level.setBlock(p.set(wx, wy, wz), Blocks.CAVE_AIR.defaultBlockState(), 2);
                     }
                 }
@@ -89,12 +93,11 @@ public final class CavePools {
         }
     }
 
-    /** True iff all 26 surrounding blocks in the 3x3x3 cube around (wx, wy, wz) are air. Fast-fails on below first. */
-    private static boolean isIsolated26(WorldGenLevel level, ChunkAccess chunk, LevelChunkSection section, Voids voids,
+    /** Check the remaining 25 neighbours after the caller has verified air below. */
+    private static boolean isolatedAboveAir(WorldGenLevel level, ChunkAccess chunk, LevelChunkSection section, Voids voids,
                                         int ox, int oz, int sy, int lx, int ly, int lz, int wx, int wy, int wz,
                                         BlockPos.MutableBlockPos q) {
         // Fast fail on vertical neighbours (almost all rock blocks sit on solid rock).
-        if (!airAt(level, chunk, section, voids, ox, oz, sy, lx, ly - 1, lz, wx, wy - 1, wz, q)) return false;
         if (!airAt(level, chunk, section, voids, ox, oz, sy, lx, ly + 1, lz, wx, wy + 1, wz, q)) return false;
         if (!airAt(level, chunk, section, voids, ox, oz, sy, lx + 1, ly, lz, wx + 1, wy, wz, q)) return false;
         if (!airAt(level, chunk, section, voids, ox, oz, sy, lx - 1, ly, lz, wx - 1, wy, wz, q)) return false;

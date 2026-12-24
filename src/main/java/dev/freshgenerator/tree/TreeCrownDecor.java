@@ -81,7 +81,7 @@ public final class TreeCrownDecor {
                 && wood.family()==WoodFamily.of(species);
     }
     private void apply(TreeSiteForces site){
-        if(species==TreeSpecies.PALE_OAK && biome.equals("pale_garden") && unit(0x5A2FL)<.10) heart();
+        if(species==TreeSpecies.PALE_OAK && biome.equals("pale_garden") && unit(0x5A2FL)<.16) heart();
         double bees=nestChance(species,biome);
         if(bees>0 && unit(0x834F1L)<bees) nest();
         if(species==TreeSpecies.CHERRY) cherryPetals(site);
@@ -195,24 +195,26 @@ public final class TreeCrownDecor {
     private void heart(){
         BlockPos best=null;double rank=100;
         for(int i=1;i<tree.size();i++){
-            if(tree.y(i)<2 || tree.radius(i)<6 || tree.kind(i)!=TreeVoxelGraph.Kind.TRUNK || tree.connections(i)!=3)continue;
+            if(tree.y(i)<1 || tree.radius(i)<5 || tree.kind(i)!=TreeVoxelGraph.Kind.TRUNK || tree.connections(i)!=3)continue;
             BlockPos p=wood(i);
-            // Strongly prefer full-width r == 8 trunk segments so the 16x16 CreakingHeart sits flush without stepping out.
-            double score=(tree.radius(i)>=8 ? 0.0 : 10.0)+chance(p,0x76DE1L);
+            // Strongly prefer y >= 2 and full-width r == 8..6 trunk segments so the 16x16 CreakingHeart sits naturally flush.
+            double score=(tree.y(i)>=2 ? 0.0 : 20.0)
+                    +(tree.radius(i)>=8 ? 0.0 : (tree.radius(i)>=6 ? 5.0 : 12.0))
+                    +chance(p,0x76DE1L);
             if(score>=rank || !allowed(p) || !standing(p))continue;
             var st=level.getBlockState(p);
             if(st.getValue(DynamicBranchBlock.WATERLOGGED) || !allowed(p.above()) || !allowed(p.below())
                     || !standing(p.above()) || !standing(p.below()))continue;
             var upper=level.getBlockState(p.above());var lower=level.getBlockState(p.below());
             if(upper.getValue(DynamicBranchBlock.WATERLOGGED) || lower.getValue(DynamicBranchBlock.WATERLOGGED)
-                    || !DynamicBranchBlock.supportsHeart(upper,Direction.DOWN)
-                    || !DynamicBranchBlock.supportsHeart(lower,Direction.UP))continue;
-            var heart=Blocks.CREAKING_HEART.defaultBlockState().setValue(CreakingHeartBlock.AXIS,Direction.Axis.Y);
-            if(!CreakingHeartBlock.hasRequiredLogs(heart,level,p))continue;
+                    || !upper.getValue(DynamicBranchBlock.connection(Direction.DOWN))
+                    || !lower.getValue(DynamicBranchBlock.connection(Direction.UP))
+                    || DynamicBranchBlock.radius(upper)<4
+                    || DynamicBranchBlock.radius(lower)<5)continue;
             best=p;rank=score;
         }
         if(best==null)return;
-        // Widen only the two connected supports of a natural heart so resin always has full faces.
+        // Widen only the two connected supports of a natural heart so resin always has full faces and hasRequiredLogs passes.
         var up=best.above();var down=best.below();
         var upper=level.getBlockState(up);var lower=level.getBlockState(down);
         boolean widenUp=DynamicBranchBlock.radius(upper)<8,widenDown=DynamicBranchBlock.radius(lower)<8;
@@ -221,8 +223,9 @@ public final class TreeCrownDecor {
             if(widenUp)level.setBlock(up,upper,WRITE);
             return;
         }
-        if(!level.setBlock(best,Blocks.CREAKING_HEART.defaultBlockState().setValue(CreakingHeartBlock.AXIS,Direction.Axis.Y)
-                .setValue(CreakingHeartBlock.STATE,CreakingHeartState.DORMANT).setValue(CreakingHeartBlock.NATURAL,true),WRITE)){
+        var heartState=Blocks.CREAKING_HEART.defaultBlockState().setValue(CreakingHeartBlock.AXIS,Direction.Axis.Y)
+                .setValue(CreakingHeartBlock.STATE,CreakingHeartState.DORMANT).setValue(CreakingHeartBlock.NATURAL,true);
+        if(!CreakingHeartBlock.hasRequiredLogs(heartState,level,best) || !level.setBlock(best,heartState,WRITE)){
             if(widenUp)level.setBlock(up,upper,WRITE);
             if(widenDown)level.setBlock(down,lower,WRITE);
         }
@@ -308,10 +311,16 @@ public final class TreeCrownDecor {
             var p=wood(i); if(!standing(p))continue;
             if(jungle && tree.kind(i)==TreeVoxelGraph.Kind.TRUNK && tree.y(i)<=13
                     && tree.radius(i)==8 && chance(p,0xC0C0A)<fruit){
-                Direction d=HORIZONTAL[(int)(chance(p,0x4492)*4)];
+                int startRot=(int)(chance(p,0x4492)*4);
+                int age=(int)(chance(p,0x4561)*3);
                 // Cocoa is flush with the face of the host. Thin wood would leave the pod hovering.
-                if(level.getBlockState(p).isFaceSturdy(level,p,d))add(p.relative(d),Blocks.COCOA.defaultBlockState()
-                        .setValue(CocoaBlock.FACING,d.getOpposite()).setValue(CocoaBlock.AGE,(int)(chance(p,0x4561)*3)));
+                for(int k=0;k<4;k++){
+                    Direction d=HORIZONTAL[(startRot+k)&3];
+                    if(level.getBlockState(p).isFaceSturdy(level,p,d) && add(p.relative(d),Blocks.COCOA.defaultBlockState()
+                            .setValue(CocoaBlock.FACING,d.getOpposite()).setValue(CocoaBlock.AGE,age))){
+                        break;
+                    }
+                }
             }
             if(moss && chance(p,0xA4C3)<.45 && tree.radius(i)>=5 && !level.getBlockState(p).isAir())
                 add(p.above(),Blocks.MOSS_CARPET.defaultBlockState());

@@ -3,9 +3,13 @@ package dev.freshgenerator.tree;
 import dev.freshgenerator.core.tree.TreeSpecies;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.MossyCarpetBlock;
+import net.minecraft.world.level.block.VineBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.WallSide;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -16,6 +20,58 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TreeSupportAndRecoveryTest {
     @BeforeAll static void init() { TreeTestFixture.initBlocks(); }
+
+    @Test void cliffRootKeepsItsBuriedSideLinkAndOnlyTouchesAnActualFloor() {
+        var world = new TreeTestFixture.MiniWorld(64);
+        var rng = RandomSource.create(1L);
+        var p = new BlockPos(-731, 77, -284);
+        var east = DynamicBranchBlock.connection(Direction.EAST);
+        var branch = TreeBlocks.branch(WoodFamily.JUNGLE, false);
+        var top = branch.nodeState(2, false, (1 << Direction.DOWN.ordinal()) | (1 << Direction.EAST.ordinal()));
+        var end = TreeBlocks.root(WoodFamily.JUNGLE).nodeState(1, false,
+                (1 << Direction.UP.ordinal()) | (1 << Direction.EAST.ordinal()));
+        world.blocks.put(p.below(), end);
+        var conduit = Blocks.ROOTED_DIRT.defaultBlockState();
+        assertSame(top, branch.updateShape(top, world.level, world.level, p, Direction.EAST, p.east(), conduit, rng));
+        assertFalse(branch.updateShape(top, world.level, world.level, p, Direction.EAST, p.east(),
+                Blocks.AIR.defaultBlockState(), rng).getValue(east));
+        world.blocks.remove(p.below());
+        assertFalse(branch.updateShape(top, world.level, world.level, p, Direction.EAST, p.east(), conduit, rng)
+                .getValue(east));
+        assertFalse(DynamicBranchBlock.rootFooting(world.level, p, Blocks.AIR.defaultBlockState()));
+        assertFalse(DynamicBranchBlock.rootFooting(world.level, p, end));
+        assertTrue(DynamicBranchBlock.rootFooting(world.level, p, Blocks.STONE.defaultBlockState()));
+    }
+
+    @Test void vinesNeedAFullSideOrASupportedStrandAbove() {
+        var world = new TreeTestFixture.MiniWorld(64);
+        var rng = RandomSource.create(2L);
+        var p = new BlockPos(-741, 88, -328);
+        var vine = Blocks.VINE.defaultBlockState().setValue(VineBlock.WEST, true);
+        var wood = TreeBlocks.branch(WoodFamily.JUNGLE, false);
+        int trunk = (1 << Direction.DOWN.ordinal()) | (1 << Direction.UP.ordinal());
+        world.blocks.put(p.west(), wood.nodeState(7, false, trunk));
+        assertTrue(VegetationSupport.clingingShape(world.level, p, vine, rng).isAir());
+        world.blocks.put(p.west(), wood.nodeState(8, false, trunk));
+        assertSame(vine, VegetationSupport.clingingShape(world.level, p, vine.setValue(VineBlock.EAST, true), rng));
+        world.blocks.put(p, vine);
+        assertSame(vine, VegetationSupport.clingingShape(world.level, p.below(), vine, rng));
+    }
+
+    @Test void paleCarpetClimbsOnlyTheAdjacentFacesAcrossChunkBorders() {
+        var world = new TreeTestFixture.MiniWorld(64);
+        var rng = RandomSource.create(3L);
+        var p = new BlockPos(-16, 65, 15);
+        var carpet = Blocks.PALE_MOSS_CARPET.defaultBlockState();
+        world.blocks.put(p.west(), Blocks.PALE_MOSS_BLOCK.defaultBlockState());
+        world.blocks.put(p.south(), Blocks.STONE.defaultBlockState());
+        var next = VegetationSupport.clingingShape(world.level, p, carpet, rng);
+        assertSame(carpet.setValue(MossyCarpetBlock.WEST, WallSide.LOW)
+                .setValue(MossyCarpetBlock.SOUTH, WallSide.LOW), next);
+        assertSame(next, VegetationSupport.clingingShape(world.level, p, next, rng));
+        world.blocks.clear();
+        assertSame(carpet, VegetationSupport.clingingShape(world.level, p, next, rng));
+    }
 
     @Test void doNotSpendAPulseOrStealFoliageAcrossAMissingCorner() {
         for (Direction side : Direction.Plane.HORIZONTAL) {

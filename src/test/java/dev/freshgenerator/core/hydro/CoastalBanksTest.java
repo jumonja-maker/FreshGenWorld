@@ -52,6 +52,27 @@ class CoastalBanksTest {
         }
     }
 
+    @Test void aPocketGridBoundaryDoesNotCutThroughTheInshoreRamp() {
+        var beach = new HydroInputs() {
+            public double height(int x, int z) { return x < -12 ? 64 : 52; }
+            public boolean coastalBank(int x, int z) { return true; }
+            public boolean openShelf(int x, int z) { return z >= -4; }
+            public double continents(int x, int z) { return -.19; }
+            public double temperature(int x, int z) { return .1; }
+            public double moisture(int x, int z) { return 0; }
+            public double erosion(int x, int z) { return 0; }
+        };
+        var bank = new CoastalBanks(new BaseTerrain(beach), 83579);
+        var left = column(52);
+        var right = column(52);
+        bank.shallows(-12, -5, left);
+        bank.shallows(-12, -4, right);
+        assertTrue(left.terrain > 59 && Math.abs(left.terrain - right.terrain) < 1);
+        var deep = column(52);
+        bank.shallows(0, -5, deep);
+        assertEquals(52, deep.terrain);
+    }
+
     @Test void leavesCliffsInlandBasinsChannelsAndDeepWaterAlone() {
         for (Beach site : new Beach[]{new Beach(82,true,false), new Beach(64,false,false)}) {
             var c = column(48);

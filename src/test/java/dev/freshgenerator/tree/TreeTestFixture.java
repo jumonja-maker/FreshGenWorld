@@ -95,7 +95,14 @@ public final class TreeTestFixture {
                 }
             }
             for (WoodFamily f : WoodFamily.values()) {
-                for (int v = 0; v < 2; v++) bindTags.invoke(branches[f.ordinal()][v].builtInRegistryHolder(), java.util.List.of(net.minecraft.tags.BlockTags.LOGS));
+                java.util.List<net.minecraft.tags.TagKey<Block>> branchTags = new java.util.ArrayList<>();
+                branchTags.add(net.minecraft.tags.BlockTags.LOGS);
+                if (f == WoodFamily.PALE_OAK) branchTags.add(net.minecraft.tags.BlockTags.PALE_OAK_LOGS);
+                if (f == WoodFamily.JUNGLE) {
+                    branchTags.add(net.minecraft.tags.BlockTags.JUNGLE_LOGS);
+                    branchTags.add(net.minecraft.tags.BlockTags.SUPPORTS_COCOA);
+                }
+                for (int v = 0; v < 2; v++) bindTags.invoke(branches[f.ordinal()][v].builtInRegistryHolder(), branchTags);
                 bindTags.invoke(roots[f.ordinal()].builtInRegistryHolder(), java.util.List.of(net.minecraft.tags.BlockTags.LOGS));
             }
             bindTags.invoke(TreeBlocks.ROOTY_SOIL.builtInRegistryHolder(), java.util.List.of(net.minecraft.tags.BlockTags.DIRT));

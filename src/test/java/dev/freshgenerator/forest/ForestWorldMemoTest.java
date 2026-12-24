@@ -51,3 +51,4 @@ class ForestWorldMemoTest {
         assertEquals(0, calls.get());
     }
 }
+

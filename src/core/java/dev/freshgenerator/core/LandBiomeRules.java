@@ -26,7 +26,7 @@ import java.util.Set;
  * continental grassland of Mongolia or Patagonia: grass on chestnut soil over a carbonate horizon, thin snow.</li>
  * <li><b>Semi-desert</b>: the dry warm margin of the deserts (T SEMI_T0..desert, M below SEMI_M) - shrub desert on grey soil
  * and caliche, sand patches and a gravel pavement.</li>
- * <li><b>Arid highlands</b>: the alpine belt of dry mountains that are not cold (T from DRY_BELT, M below HIGH_DRY) - the puna
+ * <li><b>Arid highlands</b>: the alpine belt of warm dry mountains (T from WARM_MONTANE_T, M up to HIGH_DRY) - the puna
  * and the alpine steppe of arid ranges (the Great Basin at 39 N has it above its subalpine pines): bunch grass, gravel and
  * bare rock, no meadow.</li>
  * <li><b>Paramo</b>: the alpine belt of humid tropical mountains (T from TROPICAL_BELT, M above HIGH_WET) - tussock grass,
@@ -134,9 +134,9 @@ public final class LandBiomeRules {
      * straight savanna|jungle wall at seed -6291847362051 X5152 Z-2250). */
     public static final double MONSOON_T0 = .17, MONSOON_T1 = .52, MONSOON_T_WARM = .25, MONSOON_TOP = 155;
     public static final double MONSOON_M_LO = -.04, MONSOON_M_HI = .08, MONSOON_BELT_T = .44;
-    /** Arid highlands start from DRY_BELT 0.15 (was 0: collided with frozen_peaks and cool cherry_grove at seed
-     * 71492836510293 X-5440 Z-1760); paramo caps humid tropical peaks above cloud forest from PARAMO_LOW 196 (iter51: was
-     * 0.002% because tropical summits stayed forest/stony_peaks below Y220). */
+    /** DRY_BELT marks the cool margin of the dry region. The warmer arid highlands use WARM_MONTANE_T.
+     * The earlier cold cutoff collided with frozen peaks and cherry groves on seed 71492836510293 at X-5440 Z-1760.
+     * Paramo caps humid tropical peaks above cloud forest from PARAMO_LOW. */
     public static final double DRY_BELT = .15, TROPICAL_BELT = .35, HIGH_DRY = -.10, HIGH_WET = .10;
     public static final double CLOUD_M = .05, CLOUD_LOW = 112, PARAMO_LOW = 196;
     /** The alpine belts start from ALPINE_LOW (ground): meadows and cherry groves of low hills are no alpine belt (review of
@@ -144,6 +144,45 @@ public final class LandBiomeRules {
      * end at the desert zone (TROPICAL_TOP): the regional moisture there is no measure of the zone's dryness, and dry
      * plateaus of a desert zone became cloud forest (seed 8675309 X-11776 Z-4480, 19% of the window). */
     public static final double ALPINE_LOW = 160, TROPICAL_TOP = .52;
+    public static final String SAVANNA_PLATEAU = "minecraft:savanna_plateau";
+    private static final double DRY_MONTANE_LOW = 112, WARM_MONTANE_T = .20;
+    private static final double WARM_WOOD_TOP = 168, WOODLAND_MEADOW_LOW = 180;
+
+    // Both sides of the woodland moisture boundary share a ceiling. Fade back to the
+    // original ceiling at the semi-desert fringe, which has its own mountain rules.
+    private static double woodlandTop(double t) {
+        double warmth = Math.min((t - WARM_MONTANE_T) / (TROPICAL_BELT - WARM_MONTANE_T),
+                (SEMI_T0 - t) / (SEMI_T0 - TROPICAL_BELT));
+        return DRY_WOOD_TOP + (WARM_WOOD_TOP - DRY_WOOD_TOP) * Math.clamp(warmth, 0, 1);
+    }
+
+    // Both the montane and alpine rows must agree about the rain shadow. The semi-desert
+    // fringe starts at HIGH_DRY. Cooler regions require a stronger moisture deficit.
+    private static boolean isDryMountainClimate(double t, double m) {
+        return t >= WARM_MONTANE_T && m <= HIGH_DRY
+                && (t >= SEMI_T0 || m < DRY_WOOD_M_DRY - Math.max(0, TROPICAL_BELT - t));
+    }
+
+    /**
+     * The native montane table adds orographic moisture on the cool side of its local T=0.20
+     * boundary. In a strong rain shadow this can insert a ribbon of wet forest between two dry
+     * belts on a single slope. Decide the belt using the regional climate and the existing,
+     * smoothed, dithered elevation. Cooler regions require a larger moisture deficit.
+     * Return null outside the dry core so that genuine montane forest and local habitats survive.
+     */
+    public static String dryMountain(String source, double alt, double t, double m) {
+        if (alt < DRY_MONTANE_LOW || t >= DESERT_T || !isDryMountainClimate(t, m)) return null;
+        return switch (source) {
+            case "minecraft:stony_peaks" -> alt >= ALPINE_LOW ? ARID_HIGHLANDS : null;
+            case "minecraft:forest", "minecraft:plains", "minecraft:sunflower_plains",
+                    "minecraft:cherry_grove", "minecraft:meadow", SAVANNA_PLATEAU, "minecraft:savanna" -> {
+                if (alt >= ALPINE_LOW) yield ARID_HIGHLANDS;
+                if (t >= SEMI_T0) yield SEMI_DESERT;
+                yield source.equals("minecraft:savanna") || source.equals(SAVANNA_PLATEAU) ? null : SAVANNA_PLATEAU;
+            }
+            default -> null;
+        };
+    }
     /** Borders of the climate rules are dithered by a three-octave noise (DITHER_PERIOD blocks): the zone fields change by
      * 0.0004 a block, and a small dither left 288-block E-W runs along semi_desert|savanna (iter53 A-4, seed -294716385042). */
     public static final double DITHER_M = .042, DITHER_T = .032, DITHER_PERIOD = 224;
@@ -264,8 +303,36 @@ public final class LandBiomeRules {
         };
     }
 
-    /** Cells this far under the ground before the rivers keep the source biome (the cave layer answers below). */
+    /** Normal surface skin, also used by the independent playa and structure checks. */
     public static final double DEPTH = 12;
+
+    /** The quart centre beside a steep face can be several cells below the smoothed floor.
+     * Allow one extra cell in foothills and four in highlands. Keep the same hosts and
+     * lower limit. Measure against the carved floor, independently of coast, playa and caves. */
+    public static boolean mountainSkin(String id, int y, double floor) {
+        double extra = floor < HEATH_LOW ? 4 : 16;
+        if (y < DRY_MONTANE_LOW || y < floor - (DEPTH + extra)) return false;
+        return switch (id) {
+            case "minecraft:forest", "minecraft:plains", "minecraft:sunflower_plains", "minecraft:meadow",
+                    "minecraft:cherry_grove", "minecraft:grove", "minecraft:snowy_slopes", "minecraft:frozen_peaks",
+                    "minecraft:jagged_peaks", "minecraft:stony_peaks", "minecraft:savanna", SAVANNA_PLATEAU -> true;
+            default -> false;
+        };
+    }
+
+    /** Dry foothills with a cold summit are not a warm desert. Use the existing upper
+     * broadleaf limit for *both* sides of the treeline, independent of the local ridge sign.
+     * Include the cool fringe of the dithered dry belt. True peaks keep their rock/ice rules.
+     * The caller checks the configured snow line over this belt before exposing either cover. */
+    public static String coolMountain(String source, double ground, double t, double m) {
+        if (ground < 175 || t < DRY_BELT - DITHER_T || t >= WARM_MONTANE_T || m > HIGH_DRY) return null;
+        return switch (source) {
+            case "minecraft:forest", "minecraft:plains", "minecraft:cherry_grove",
+                    "minecraft:meadow", "minecraft:grove", "minecraft:snowy_slopes" ->
+                    SnowLine.effective(t, ground) < HIGH_COLD_T ? ALPINE_HEATH : "minecraft:forest";
+            default -> null;
+        };
+    }
 
     /** Native biomes of the open lowland that a steppe or tundra replaces. */
     static final Set<String> LOWLAND = Set.of("minecraft:plains", "minecraft:sunflower_plains", "minecraft:savanna");
@@ -318,6 +385,11 @@ public final class LandBiomeRules {
 
     /** The caller has checked depth against the carved valley floor, independently of belt height. */
     public static String classifySurface(String source, boolean ocean, double ground, double alt, double t, double m, double volcanic) {
+        return classifySurface(source, ocean, ground, alt, t, m, volcanic, true);
+    }
+
+    public static String classifySurface(String source, boolean ocean, double ground, double alt, double t, double m,
+                                         double volcanic, boolean mountainBelts) {
         if (KEEP.contains(source) || BIOMES.contains(source)) return null;
         if (volcanic >= VOLCANIC_MIN && ground >= VOLCANIC_GROUND && t >= VOLCANIC_T && t < DESERT_T && m >= VOLCANIC_M) return ocean ? null : VOLCANIC_FIELD;
         if (ocean) return null;
@@ -325,18 +397,24 @@ public final class LandBiomeRules {
         if (alt >= PARAMO_LOW && m >= HIGH_WET && t >= TROPICAL_BELT && t < TROPICAL_TOP
                 && (ALPINE.contains(source) || FOREST.contains(source) || source.equals("minecraft:stony_peaks")))
             return PARAMO;
+        if (mountainBelts) {
+            String cool = coolMountain(source, ground, t, m);
+            if (cool != null) return cool;
+        }
+        String high = highCold(source, ground, t);
+        if (high != null) return high;
+        String dryBelt = dryMountain(source, alt, t, m);
+        if (dryBelt != null) return dryBelt;
         if (ALPINE.contains(source)) {
             // A low meadow in the polar band is open cold land like the plains there: tundra or cold steppe - the band
             // fell apart into patches of 40-70 blocks among meadows (audit of 971f0377, seed 4417733 X912 Z4544).
             if (alt < HEATH_LOW && source.equals("minecraft:meadow") && t >= STEPPE_T0 && t < TUNDRA_T1)
                 return m > steppeDry(t) ? TUNDRA : COLD_STEPPE;
-            if (alt >= ALPINE_LOW && m <= HIGH_DRY && t >= DRY_BELT) return ARID_HIGHLANDS;
+            if (alt >= ALPINE_LOW && isDryMountainClimate(t, m)) return ARID_HIGHLANDS;
             if (alt >= ALPINE_LOW && m >= HIGH_WET && t >= TROPICAL_BELT && t < TROPICAL_TOP) return PARAMO;
             if (alt >= 175 && source.equals("minecraft:meadow") && t < 0) return ALPINE_HEATH;
             return null;
         }
-        String high = highCold(source, ground, t);
-        if (high != null) return high;
         if (FOREST.contains(source) && t >= TROPICAL_BELT && t < TROPICAL_TOP && m >= CLOUD_M && alt >= CLOUD_LOW) return CLOUD_FOREST;
         if (SEMI_HOSTS.contains(source) && t >= DESERT_T && m <= SEMI_M) {
             return alt >= ALPINE_LOW ? ARID_HIGHLANDS : SEMI_DESERT;
@@ -350,9 +428,11 @@ public final class LandBiomeRules {
             }
         }
         // Dry woodland ecotone (Mediterranean scrub/woodland between temperate forest/plains and dry savanna/badlands).
-        if (t >= DRY_WOOD_T0 && t < DRY_WOOD_T1 && alt < DRY_WOOD_TOP) {
-            if (DRY_WOOD_FOREST.contains(source) && m >= DRY_WOOD_M_DRY && m <= DRY_WOOD_M_WET) return DRY_WOODLAND;
-            if (DRY_WOOD_SAVANNA.contains(source) && m >= DRY_WOOD_M_DRY && m <= DRY_WOOD_M_WET) return DRY_WOODLAND;
+        if (t >= DRY_WOOD_T0 && t < DRY_WOOD_T1 && m >= DRY_WOOD_M_DRY && m <= DRY_WOOD_M_WET
+                && (DRY_WOOD_FOREST.contains(source) || DRY_WOOD_SAVANNA.contains(source))) {
+            // The common woodland ecotone reaches the next montane belt on warm slopes.
+            // Keep its existing lower edge and use the same height noise as the alpine belt.
+            if (alt < woodlandTop(t)) return DRY_WOODLAND;
         }
         // Humid savanna cells (including windswept_savanna, from T=0.20) at the edge of tropical rainforest bridge via
         // monsoon_forest / dry_woodland / cloud_forest instead of letting bare savanna touch jungle (iter53 A-2 & R1-1).
@@ -360,7 +440,13 @@ public final class LandBiomeRules {
             if (alt < MONSOON_TOP && t < .50 && m > MONSOON_M_HI) return MONSOON_FOREST;
             if (alt < DRY_WOOD_TOP) return DRY_WOODLAND;
             if (t >= TROPICAL_BELT && t < TROPICAL_TOP && m >= CLOUD_M && alt >= CLOUD_LOW) return CLOUD_FOREST;
+            if (alt < woodlandTop(t)) return DRY_WOODLAND;
         }
+        // Above a moist woodland shoulder the open summit still receives precipitation.
+        // Preserve the cloud/monsoon rules above and the dry savannas beyond this belt.
+        if (mountainBelts && (source.equals("minecraft:savanna") || source.equals(SAVANNA_PLATEAU))
+                && t >= DRY_WOOD_T0 && t < SEMI_T0 && m >= DRY_WOOD_M_DRY && alt >= woodlandTop(t))
+            return alt >= WOODLAND_MEADOW_LOW ? "minecraft:meadow" : "minecraft:plains";
         // Monsoon / seasonal subtropical forest: warm middle-humidity band, the cool T=0.17..0.25 forest/jungle
         // transition (up to MONSOON_TOP below cloud_forest), and broadleaf strips squeezed along the dry_belt edge.
         if (MONSOON_SOURCES.contains(source) && alt < MONSOON_TOP && t >= MONSOON_T0 && t < MONSOON_T1) {

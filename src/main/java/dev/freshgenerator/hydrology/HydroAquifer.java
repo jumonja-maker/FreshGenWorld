@@ -62,6 +62,7 @@ public final class HydroAquifer implements Aquifer {
     private int nativeSafeAirY = Integer.MAX_VALUE;
     private int skyAboveY = Integer.MAX_VALUE, colSafeAirY = Integer.MAX_VALUE;
     private final HydroField field;
+    private BeachHollows basins;
     /** Landforms of the world (active volcanoes hold a lava lake in their summit crater), or null. */
     private final dev.freshgenerator.landform.LandformDensity.World landforms;
     private int lavaTop = Integer.MIN_VALUE;
@@ -295,6 +296,19 @@ public final class HydroAquifer implements Aquifer {
                     return nativeFluidPicker.computeFluid(x, y, z).at(y);
                 }
                 BlockState state = nativeAquifer.computeSubstance(x, y, z, density);
+                // A native fluid cell may stop halfway through a small enclosed
+                // surface basin. Complete its water level only above the modelled
+                // bed. Underground voids and open water keep the native result.
+                if (y <= HydroModel.SEA_WATER && y >= ground && seaLevel == HydroModel.SEA_LEVEL
+                        && (state == null || state.isAir()) && water == HydroModel.NO_WATER
+                        && column.kind == HydroField.NONE && !column.seaFree && !rift
+                        && lavaTop == Integer.MIN_VALUE && column.wetDistance > 6 && u == null) {
+                    if (basins == null) basins = BeachHollows.basinSearch();
+                    if (basins.enclosedSurface(field, x, z)) {
+                        ours = true;
+                        return WATER;
+                    }
+                }
                 // Native pressure can leave a barrier (null) in open air above a carved river.
                 // The surface pass would coat it in grass while the river fills the block below.
                 if (state == null && water != HydroModel.NO_WATER && column.kind == HydroField.RIVER && y >= seaLevel) {

@@ -80,6 +80,33 @@ class CreekReliefTest {
         assertEquals(100., HydroReach.poolApron(p, 0, 5, 5, 0, 100));
     }
 
+    @Test void highFallRoundsDryShouldersWithoutLoweringTheLipRidgeOrFollowingRiffle() {
+        int[] water = new int[24];
+        java.util.Arrays.fill(water, 0, 12, 136);
+        java.util.Arrays.fill(water, 12, 16, 107);
+        java.util.Arrays.fill(water, 16, 24, 106);
+        var p = new HydroReach.Profile(water, new double[24], new double[]{11.5},
+                new double[]{4}, new double[]{0}, new double[]{7}, new double[]{6},
+                new double[]{1}, new double[]{0}, new int[]{107}, new int[]{136}, 30);
+        double shoulder = HydroReach.fallShoulder(p, 0, 7, 11, 5, 144, 141);
+        assertTrue(shoulder > 109 && shoulder < 125);
+        assertTrue(HydroReach.fallShoulder(p, -5, 7, 6, 5, 144, 141) > shoulder);
+        assertEquals(141., HydroReach.fallShoulder(p, 0, 3, 11, 1, 141, 141));
+        assertEquals(159., HydroReach.fallShoulder(p, 0, 7, 11, 5, 159, 159));
+        assertEquals(141., HydroReach.fallShoulder(p, 0, 24, 11, 5, 141, 141));
+        assertEquals(123., HydroReach.fallShoulder(p, 4, 7, 16, 5, 123, 123));
+        assertEquals(108., HydroReach.fallShoulder(p, 0, 7, 11, 5, 108, 141));
+        // A shelf one block outside the lip is already much lower than
+        // the surrounding terrain. Never take the slope allowance twice.
+        assertEquals(120., HydroReach.fallShoulder(p, 0, 7, 11, 2.11, 120, 141));
+        assertTrue(HydroReach.fallShoulder(p, 0, 7, 11, 2.11, 140, 141) >= 141 - 5 * (2.11 - 1.05));
+        var bend = new HydroReach.Profile(water, new double[24], new double[]{11.5},
+                new double[]{4}, new double[]{0}, new double[]{7}, new double[]{6},
+                new double[]{1}, new double[]{0}, new int[]{115}, new int[]{136}, 30);
+        double lowBank = HydroReach.fallShoulder(bend, 0, 7, 11, 6.9, 136, 136);
+        assertTrue(lowBank >= 128 && lowBank < 136);
+    }
+
     @Test void lowlandStraightReachGetsGentleBendWithExactEndpointsAndTangents() {
         double[] x = new double[17], z = new double[17];
         for (int i = 0; i < x.length; i++) { x[i] = 2 * i; z[i] = 2 * i; }

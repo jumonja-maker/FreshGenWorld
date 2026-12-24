@@ -242,6 +242,29 @@ public final class TerrainSupport {
             if (!state.isAir()) writes.add(new Change(bed, Blocks.CAVE_AIR.defaultBlockState()));
         }
 
+        /** Preserve findBlocks' bottom-up Y/Z/X order, including the order of queued writes.
+         * Rock can only start a fragment above an unbraced cell. A section with none is
+         * connected throughout, even at its bottom face. In mixed rock sections the first
+         * row still needs isolated()'s cross-section lookup. Snow, ice and rails have their
+         * own rules and must also be visited on solid ground. */
+        void terrain(BlockPos.MutableBlockPos pos) {
+            var sections = owner.getSections();
+            for (int i = 0; i < sections.length; i++) {
+                var section = sections[i];
+                if (section.hasOnlyAir()) continue;
+                int base = owner.getSectionYFromSectionIndex(i) << 4;
+                boolean special = section.maybeHas(s -> cold(s) || s.is(Blocks.RAIL));
+                if (!special && (!section.maybeHas(TerrainSupport::rock)
+                        || !section.maybeHas(TerrainSupport::unbraced))) continue;
+                for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                    if (!special && y > 0 && !unbraced(section.getBlockState(x, y - 1, z))) continue;
+                    BlockState state = section.getBlockState(x, y, z);
+                    if (state.isAir()) continue;
+                    check(pos.set((cx << 4) + x, base + y, (cz << 4) + z), state);
+                }
+            }
+        }
+
         void check(BlockPos p, BlockState s) {
             if (s.is(Blocks.RAIL)) {
                 rail(p);
@@ -274,7 +297,7 @@ public final class TerrainSupport {
                     var other = at(q);
                     if (!(other.isAir() || other.is(Blocks.SHORT_GRASS))) continue;
                     if (!open(at(q.below())) && at(q.above()).isAir()) {
-                        owner.markPosForPostProcessing(p);
+                        owner.markPosForPostProcessing(p.immutable());
                         break;
                     }
                 }
@@ -291,8 +314,9 @@ public final class TerrainSupport {
                 // Only shallow, exposed notches beside an established water body.
                 // Let the normal fluid tick decide which cells become sources.
                 var water = Blocks.WATER.defaultBlockState().setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, 1);
-                writes.add(new Change(p, water));
-                owner.markPosForPostProcessing(p);
+                BlockPos notch = p.immutable();
+                writes.add(new Change(notch, water));
+                owner.markPosForPostProcessing(notch);
                 return;
             }
         }
@@ -300,12 +324,47 @@ public final class TerrainSupport {
 
     private record Change(BlockPos pos, BlockState state) {}
 
+    /**
+     * Neighbouring features can still place gravel across the chunk edge after
+     * our FEATURES task. At LIGHT they have all finished. Only swap the bottom
+     * of shallow lenses for equally opaque stone, in the owning protochunk.
+     * Never fill a cave or change the height, light or fluid in the column.
+     */
+    public static void braceGravel(ChunkAccess owner) {
+        int x0 = owner.getPos().getMinBlockX(), z0 = owner.getPos().getMinBlockZ();
+        var sections = owner.getSections();
+        var pos = new BlockPos.MutableBlockPos();
+        for (int i = 0; i < sections.length; i++) {
+            int base = owner.getSectionYFromSectionIndex(i) << 4;
+            var section = sections[i];
+            if (base + 15 < SEA - 12 || section.hasOnlyAir()
+                    || !section.maybeHas(s -> s.is(Blocks.GRAVEL))) continue;
+            // A lens starting at local Y=0 may span two sections.
+            int end = section.maybeHas(s -> s.is(Blocks.CAVE_AIR)) ? 16 : 1;
+            for (int y = Math.max(0, SEA - 12 - base); y < end; y++) {
+                for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                    if (!section.getBlockState(x, y, z).is(Blocks.GRAVEL)) continue;
+                    if (!owner.getBlockState(pos.set(x0 + x, base + y - 1, z0 + z)).is(Blocks.CAVE_AIR)) continue;
+                    for (int dy = 1; dy <= 12; dy++) {
+                        var above = owner.getBlockState(pos.setY(base + y + dy));
+                        if (above.is(Blocks.CAVE_AIR) || above.is(Blocks.LAVA)) break;
+                        if (above.is(Blocks.AIR) || above.is(BlockTags.LEAVES)) {
+                            owner.setBlockState(pos.setY(base + y), Blocks.STONE.defaultBlockState(), 2);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     public static void finish(LevelReader region, ChunkAccess owner) {
         dev.freshgenerator.village.VillagePassages.finish(owner);
         Scan scan = new Scan(region, owner);
-        owner.findBlocks(s -> rock(s) || cold(s) || s.is(Blocks.RAIL), scan::check);
+        var pos = new BlockPos.MutableBlockPos();
+        scan.terrain(pos);
         for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++)
-            scan.strand(new BlockPos((scan.cx << 4) + x, SEA, (scan.cz << 4) + z));
+            scan.strand(pos.set((scan.cx << 4) + x, SEA, (scan.cz << 4) + z));
         for (Change c : scan.writes) owner.setBlockState(c.pos, c.state, 2);
     }
 }

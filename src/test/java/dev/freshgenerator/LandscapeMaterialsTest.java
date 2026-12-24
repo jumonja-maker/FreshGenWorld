@@ -170,6 +170,29 @@ class LandscapeMaterialsTest {
    assertEquals("freshgenerator:highlands_v2/landscape/climate/forest_moisture",after.get(0).getAsJsonObject().get("moisture").getAsString());
   }
  }
+ @Test void onlyDryWindsweptMarginsChangeAndRetainTheNativeFloor()throws Exception{
+  var old=WorldgenCatalog.compileTerrain(new VanillaAssets());var now=WorldgenCatalog.compile(new VanillaAssets());
+  String root=LandscapeSurfaceCompiler.ROOT, file="biome_surface/windswept_hills.json";
+  for(String path:List.of(root+"under_biome_surface/windswept_gravelly_hills.json",root+"biome_surface/windswept_gravelly_hills.json",
+          root.replace("highlands_v2","highlands_v1")+file)){
+   assertNotNull(old.get(path));assertEquals(old.get(path),now.get(path),path);
+  }
+  var seq=now.get(root+file).getAsJsonObject().getAsJsonArray("sequence");
+  assertEquals(2,seq.size());assertEquals(old.get(root+file),seq.get(1));
+  var dry=seq.get(0).getAsJsonObject();
+  assertEquals("minecraft:not_underwater",dry.get("if_true").getAsString());
+  var upland=dry.getAsJsonObject("then_run");
+  assertEquals(72,upland.getAsJsonObject("if_true").getAsJsonObject("anchor").get("absolute").getAsInt());
+  var patch=upland.getAsJsonObject("then_run");
+  assertEquals("minecraft:small_patch",patch.getAsJsonObject("if_true").get("noise").getAsString());
+  var margins=patch.getAsJsonObject("then_run").getAsJsonArray("sequence");
+  assertEquals(2,margins.size());
+  var rock=margins.get(0).getAsJsonObject();var soil=margins.get(1).getAsJsonObject();
+  assertEquals("minecraft:tuff",rock.getAsJsonObject("then_run").get("result_state").getAsString());
+  assertEquals("minecraft:coarse_dirt",soil.getAsJsonObject("then_run").get("result_state").getAsString());
+  assertEquals(4.0/33,rock.getAsJsonObject("if_true").get("min_threshold").getAsDouble());
+  assertEquals(4.0/33,soil.getAsJsonObject("if_true").get("max_threshold").getAsDouble());
+ }
  @Test void woodedMesaSubstrateRunsBeforeNativeY97AndCannotEscapeItsBiomeFloorGuard()throws Exception{
   var old=WorldgenCatalog.compileTerrain(new VanillaAssets());var now=WorldgenCatalog.compile(new VanillaAssets());
   JsonObject original=old.get(LandscapeSurfaceCompiler.SURFACE).deepCopy().getAsJsonObject();

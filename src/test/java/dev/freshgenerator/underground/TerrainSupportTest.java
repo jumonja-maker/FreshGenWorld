@@ -49,6 +49,71 @@ class TerrainSupportTest {
         return new ProtoChunk(new ChunkPos(-1, -2), UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 144), factory, null);
     }
 
+    @Test void gravelLensOverAShallowCaveKeepsItsSurfaceAndTheVoid() {
+        var c = chunk();
+        BlockPos roof = new BlockPos(-14, 64, -29);
+        BlockPos solid = roof.east(3), buried = roof.east(5), deep = roof.below(44);
+        for (var p : new BlockPos[]{roof, solid, buried, deep}) {
+            c.setBlockState(p.below(), Blocks.CAVE_AIR.defaultBlockState(), 18);
+            c.setBlockState(p, Blocks.GRAVEL.defaultBlockState(), 18);
+            c.setBlockState(p.above(), Blocks.GRAVEL.defaultBlockState(), 18);
+            c.setBlockState(p.above(2), Blocks.DIRT.defaultBlockState(), 18);
+            c.setBlockState(p.above(3), Blocks.GRASS_BLOCK.defaultBlockState(), 18);
+        }
+        c.setBlockState(solid.below(), Blocks.DIRT.defaultBlockState(), 18);
+        for (int dy = 3; dy <= 13; dy++) c.setBlockState(buried.above(dy), Blocks.DIRT.defaultBlockState(), 18);
+        TerrainSupport.finish(neighbour, c);
+        // A feature from the next chunk replaces an edge block after our own pass.
+        BlockPos edge = new BlockPos(-1, 72, -24);
+        c.setBlockState(edge.below(), Blocks.CAVE_AIR.defaultBlockState(), 18);
+        for (int dy = 0; dy <= 6; dy++) c.setBlockState(edge.above(dy), Blocks.GRAVEL.defaultBlockState(), 18);
+        TerrainSupport.braceGravel(c);
+        assertTrue(c.getBlockState(edge.below()).is(Blocks.CAVE_AIR));
+        assertTrue(c.getBlockState(edge).is(Blocks.STONE));
+        assertTrue(c.getBlockState(edge.above()).is(Blocks.GRAVEL));
+        assertTrue(c.getBlockState(roof.below()).is(Blocks.CAVE_AIR));
+        assertTrue(c.getBlockState(roof).is(Blocks.STONE));
+        assertTrue(c.getBlockState(roof.above()).is(Blocks.GRAVEL));
+        assertTrue(c.getBlockState(roof.above(3)).is(Blocks.GRASS_BLOCK));
+        for (var p : new BlockPos[]{solid, buried, deep}) assertTrue(c.getBlockState(p).is(Blocks.GRAVEL));
+    }
+
+    @Test void firstRowReadsTheSectionBelowAndShallowWaterIsNotSupport() {
+        var c = chunk();
+        BlockPos loose = new BlockPos(-14, -16, -29);
+        BlockPos supported = loose.east(4);
+        BlockPos crossing = loose.east(8);
+        BlockPos wet = loose.above(8);
+        for (BlockPos p : new BlockPos[]{loose, supported, crossing, crossing.below(), wet})
+            c.setBlockState(p, Blocks.STONE.defaultBlockState(), 18);
+        c.setBlockState(supported.below(), Blocks.DIRT.defaultBlockState(), 18);
+        c.setBlockState(wet.below(), Blocks.WATER.defaultBlockState(), 18);
+        TerrainSupport.finish(neighbour, c);
+        assertTrue(c.getBlockState(loose).isAir());
+        assertTrue(c.getBlockState(supported).is(Blocks.STONE));
+        assertTrue(c.getBlockState(crossing).isAir());
+        assertTrue(c.getBlockState(crossing.below()).isAir());
+        assertTrue(c.getBlockState(wet).isAir());
+        assertTrue(c.getBlockState(wet.below()).is(Blocks.WATER));
+    }
+
+    @Test void shorelineWritesAndScheduledUpdatesKeepTheirOwnCoordinates() {
+        var c = chunk();
+        var notches = new BlockPos[]{new BlockPos(-12, 62, -28), new BlockPos(-6, 62, -20)};
+        for (BlockPos p : notches) {
+            c.setBlockState(p.below(), Blocks.DIRT.defaultBlockState(), 18);
+            c.setBlockState(p.east(), Blocks.WATER.defaultBlockState(), 18);
+            c.setBlockState(p.east(2), Blocks.WATER.defaultBlockState(), 18);
+        }
+        TerrainSupport.finish(neighbour, c);
+        for (BlockPos p : notches) {
+            assertTrue(c.getBlockState(p).is(Blocks.WATER));
+            assertFalse(c.getBlockState(p).getFluidState().isSource());
+            assertTrue(c.getPostProcessing()[c.getSectionIndex(p.getY())].contains(ProtoChunk.packOffsetCoordinates(p)));
+        }
+        assertTrue(c.getBlockState(new BlockPos(-1, 62, -17)).isAir());
+    }
+
     @Test void ruinedMasonryGetsAFoundationWithoutReplacingTilesOrSculk() {
         BlockPos top = new BlockPos(-8, -29, -23);
         for (var sole : new net.minecraft.world.level.block.Block[]{Blocks.CRACKED_DEEPSLATE_TILES, Blocks.SCULK}) {

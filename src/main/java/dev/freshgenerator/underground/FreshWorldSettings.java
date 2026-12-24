@@ -48,6 +48,7 @@ public final class FreshWorldSettings {
     private static final Logger LOG = LoggerFactory.getLogger("FreshGenerator");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     public static final String SERVER_DEFAULT_TEMPLATE = "freshgenerator_world_default.json";
+    private static final String FLOWERS_DISABLED = "freshgenerator_flowers.disabled";
     public static final long MAX_CONFIG_BYTES = 2L * 1024L * 1024L;
 
     /** Implemented by {@code RandomStateFrostMixin} for lock-free O(1) per-world config lookup. */
@@ -198,10 +199,37 @@ public final class FreshWorldSettings {
         FAILED
     }
 
-    /** Loads a world's config strictly from {@code <worldRoot>/freshgenerator_world.json}, or returns INTENDED. */
+    /** Read-only with respect to the flower choice, including when preparing a new world via Re-create. */
     public static FreshWorldConfig loadForWorld(Path worldRoot, boolean dedicatedServer) {
         if (worldRoot == null) return FreshWorldConfig.INTENDED;
-        Path file = worldConfigFile(worldRoot);
+        FreshWorldConfig config = readConfig(worldConfigFile(worldRoot));
+        if (config.flowersEnabled() && flowersLockedOff(worldRoot)) {
+            return config.toBuilder().flowersEnabled(false).build();
+        }
+        return config;
+    }
+
+    private static boolean flowersLockedOff(Path root) {
+        return Files.exists(root.resolve(FLOWERS_DISABLED), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /** Commit only when the server owns the world, before any chunks are generated.
+     * A template reset or missing JSON must never start new colonies in an opted-out world. */
+    public static FreshWorldConfig loadForServer(Path root, boolean dedicatedServer) {
+        FreshWorldConfig config = loadForWorld(root, dedicatedServer);
+        if (!config.flowersEnabled() && !flowersLockedOff(root)) {
+            try {
+                Files.createFile(root.resolve(FLOWERS_DISABLED));
+            } catch (FileAlreadyExistsException ignored) {
+                // Another loader has already recorded the same decision.
+            } catch (IOException e) {
+                throw new IllegalStateException("Cannot persist the disabled flower system in " + root, e);
+            }
+        }
+        return config;
+    }
+
+    private static FreshWorldConfig readConfig(Path file) {
         if (Files.isRegularFile(file)) {
             try {
                 long size = Files.size(file);
@@ -314,6 +342,7 @@ public final class FreshWorldSettings {
     /** Publish only a complete config which survives the same read path as server startup. */
     public static boolean saveToWorld(Path worldRoot, FreshWorldConfig config) {
         if (worldRoot == null || config == null) return false;
+        if (config.flowersEnabled() && flowersLockedOff(worldRoot)) return false;
         return saveValidated(worldConfigFile(worldRoot), toJson(config),
                 json -> config.equals(fromJson(json, FreshWorldConfig.VILLAGE_FORMULA_LEGACY)));
     }
@@ -439,6 +468,7 @@ public final class FreshWorldSettings {
         biomes.addProperty("geologyOresEnabled", cfg.geologyOresEnabled());
         biomes.addProperty("fgLandBiomesEnabled", cfg.fgLandBiomesEnabled());
         biomes.addProperty("fgCaveBiomesEnabled", cfg.fgCaveBiomesEnabled());
+        biomes.addProperty("flowersEnabled", cfg.flowersEnabled());
         JsonObject disabledDecor = new JsonObject();
         for (var entry : cfg.disabledBiomeDecorMasks().entrySet()) {
             int mask = entry.getValue();
@@ -534,6 +564,7 @@ public final class FreshWorldSettings {
             b.geologyOresEnabled = bool(bo, "geologyOresEnabled", b.geologyOresEnabled);
             b.fgLandBiomesEnabled = bool(bo, "fgLandBiomesEnabled", b.fgLandBiomesEnabled);
             b.fgCaveBiomesEnabled = bool(bo, "fgCaveBiomesEnabled", b.fgCaveBiomesEnabled);
+            b.flowersEnabled = bool(bo, "flowersEnabled", b.flowersEnabled);
             if (bo.has("disabledBiomeDecor") && bo.get("disabledBiomeDecor").isJsonObject()) {
                 JsonObject dd = bo.getAsJsonObject("disabledBiomeDecor");
                 for (var entry : dd.entrySet()) {

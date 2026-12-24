@@ -152,7 +152,8 @@ public final class CrownCompetition {
         return s.getFluidState().isEmpty() && (s.is(Blocks.WILDFLOWERS) || s.is(Blocks.PINK_PETALS)
                 || s.is(Blocks.MOSS_CARPET) || s.is(Blocks.LEAF_LITTER) || s.is(Blocks.VINE) || s.is(Blocks.SHORT_GRASS)
                 || s.is(Blocks.TALL_GRASS) || s.is(Blocks.FERN) || s.is(Blocks.LARGE_FERN) || s.is(Blocks.MELON)
-                || s.is(Blocks.CAVE_VINES) || s.is(Blocks.CAVE_VINES_PLANT) || s.is(Blocks.SPORE_BLOSSOM)
+                || s.is(Blocks.CAVE_VINES) || s.is(Blocks.CAVE_VINES_PLANT) || s.is(Blocks.PALE_HANGING_MOSS)
+                || s.is(Blocks.SPORE_BLOSSOM)
                 || s.is(Blocks.GLOW_LICHEN) || s.is(Blocks.FIREFLY_BUSH) || s.is(Blocks.BROWN_MUSHROOM)
                 || s.is(Blocks.RED_MUSHROOM) || s.is(Blocks.SMALL_DRIPLEAF)
                 || s.is(Blocks.BIG_DRIPLEAF) || s.is(Blocks.BIG_DRIPLEAF_STEM));

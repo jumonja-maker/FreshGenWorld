@@ -169,6 +169,8 @@
   "worldeditor.freshgenerator.biomes.fg_land.tooltip": "Включает 16 переходных наземных биомов FreshGenWorld (тундра, облачный лес, муссонный лес, парамо и др.).",
   "worldeditor.freshgenerator.biomes.fg_caves": "Пещерные биомы FG",
   "worldeditor.freshgenerator.biomes.fg_caves.tooltip": "Включает глубинную стратификацию пещерных биомов (лавовые трубки, магмовые и ледяные пещеры, карстовые залы).",
+  "worldeditor.freshgenerator.biomes.flowers": "Цветы FreshGenWorld",
+  "worldeditor.freshgenerator.biomes.flowers.tooltip": "Включает естественные цветочные поляны и медленный природный рассев обычными цветами Minecraft. При выключении сохраняется стандартное размещение цветов Minecraft. Трава не меняется. Если создать мир с выключенной системой, включить её в этом мире уже нельзя.",
   "worldeditor.freshgenerator.biomes.decor_header": "Отключение декора по выбранному биому:",
   "worldeditor.freshgenerator.biomes.search": "Поиск биома",
   "worldeditor.freshgenerator.biomes.search_hint": "Фильтр биомов по названию или ID...",

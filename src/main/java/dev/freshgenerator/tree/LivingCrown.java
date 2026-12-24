@@ -54,7 +54,7 @@ final class LivingCrown {
 
     static void visit(Tree tree,long now) {
         var h=CrownMemory.get(tree.level(),tree.soil());
-        if(now-h.lastTick()<24000 || tree.height()<3 || tree.wood().size()>1536 || tree.leaves().size()>4096)return;
+        if(now-h.lastTick()<24000 || tree.height()<3 || tree.wood().size()>3072 || tree.leaves().size()>8192)return;
         var water=RootWater.sample(tree.level(),tree.soil(),tree.species());
         if(water.complete())new LivingCrown(tree,h).step(water,now);
     }

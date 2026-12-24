@@ -1,5 +1,6 @@
 package dev.freshgenerator.landform;
 
+import dev.freshgenerator.core.LandBiomeRules;
 import dev.freshgenerator.hydrology.CoastBiomes;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
@@ -36,17 +37,22 @@ final class SurfacePatches {
     interface Grid { Node get(int x, int z); }
     private final Grid grid;
     private final Grid cachedGrid;
-    private final Node[] patch = new Node[SMALL + 1], cluster = new Node[CLUSTER];
+    private final boolean smoothEdges;
+    private final Node[] patch = new Node[SMALL + 1], cluster = new Node[CLUSTER], rim = new Node[8];
     // Reusable scratch for choose() to avoid per-call HashMap allocations on border cells.
     private String[] voteIds = new String[16];
     @SuppressWarnings("unchecked")
     private Holder<Biome>[] voteBiomes = new Holder[16];
     private int[] voteCounts = new int[16], voteFlags = new int[16];
-    private static final int[] DX = {-1, 1, 0, 0}, DZ = {0, 0, -1, 1};
+    // The first four directions alone define connectivity. Opposites are paired for the edge vote.
+    private static final int[] DX = {-1, 1, 0, 0, -1, 1, -1, 1}, DZ = {0, 0, -1, 1, -1, 1, 1, -1};
     private boolean provisional;
 
     SurfacePatches(Grid grid) { this(grid, null); }
-    SurfacePatches(Grid grid, Grid cachedGrid) { this.grid = grid; this.cachedGrid = cachedGrid; }
+    SurfacePatches(Grid grid, Grid cachedGrid) { this(grid, cachedGrid, true); }
+    SurfacePatches(Grid grid, Grid cachedGrid, boolean smoothEdges) {
+        this.grid = grid; this.cachedGrid = cachedGrid; this.smoothEdges = smoothEdges;
+    }
 
     private static boolean contains(Node[] nodes, int n, int x, int z) {
         for (int i = 0; i < n; i++) if (nodes[i].x == x && nodes[i].z == z) return true;
@@ -99,12 +105,102 @@ final class SurfacePatches {
 
     boolean provisional() { return provisional; }
 
+    // Restrict the vote to known dry or temperate transitions. A zero flag alone does
+    // not rule out snow, wetlands, volcanic fringes, settlement plains or other mods.
+    private static int family(String id) {
+        return switch (id) {
+            case LandBiomeRules.ARID_HIGHLANDS, LandBiomeRules.SEMI_DESERT,
+                    LandBiomeRules.SAVANNA_PLATEAU, "minecraft:savanna" -> 1;
+            case LandBiomeRules.DRY_WOODLAND, LandBiomeRules.ALPINE_HEATH,
+                    "minecraft:forest", "minecraft:cherry_grove", "minecraft:taiga" -> 2;
+            default -> 0;
+        };
+    }
+
+    boolean smooths(String id) { return smoothEdges && family(id) != 0; }
+
+    private boolean matches(Node a, int dir) {
+        Node b = adjacent(a, dir);
+        return !provisional && b.flags == 0 && b.id.equals(a.id);
+    }
+
+    /** A voter needs at least one 2x2 square of its own original label. */
+    private boolean core(Node a) {
+        for (int x = 0; x < 2; x++) {
+            if (!matches(a, x)) continue;
+            for (int z = 2; z < 4; z++) {
+                int diagonal = z == 2 ? (x == 0 ? 4 : 7) : (x == 0 ? 6 : 5);
+                if (matches(a, z) && matches(a, diagonal)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Only trim a terminal tooth. Two matching sides already protect the entire 2x2
+     * core, corners and narrow bridges. Opposite diagonals also protect inclined strips.
+     * Neither a neighbouring tip nor its cached replacement gets a vote. */
+    private Node edgeTip(Node start) {
+        if (provisional || start.flags != 0) return start;
+        Node other = null;
+        int sides = 0;
+        for (int d = 0; d < 8; d++) {
+            Node b = adjacent(start, d);
+            if (provisional || b.flags != 0) return start;
+            rim[d] = b;
+            if (b.id.equals(start.id)) {
+                if (d < 4 && ++sides == 2) return start;
+                if (d >= 4 && (d & 1) != 0 && rim[d - 1].id.equals(start.id)) return start;
+            } else if (other != null) {
+                if (!other.id.equals(b.id)) return start;
+            } else {
+                if (family(b.id) != family(start.id)) return start;
+                other = b;
+            }
+        }
+        if (other == null || !large(start) || provisional) return start;
+        int own = 0, opposite = 0;
+        boolean face = false;
+        for (int d = 0; d < 8; d++) {
+            Node b = rim[d];
+            if (!large(b) || provisional) return start;
+            if (!core(b)) continue;
+            int weight = d < 4 ? 2 : 1;
+            if (start.id.equals(b.id)) own += weight;
+            else {
+                opposite += weight;
+                if (d < 4) face = true;
+            }
+        }
+        if (provisional || !face || opposite < 3) return start;
+        return opposite > own || opposite == own && other.id.compareTo(start.id) < 0 ? other : start;
+    }
+
+    /** Keep the per-cell answer separate from the shared proof of component size.
+     * No adjacent cell's replacement is an input to the vote. */
+    private Node largeTarget(Node start) {
+        if (!smooths(start.id)) return start;
+        Node result = edgeTip(start);
+        if (!provisional) {
+            start.targetBiome = result.biome;
+            start.target = result.id;
+        }
+        return result;
+    }
+
+    /** Distant queries test the four sides before starting any component search. */
+    Holder<Biome> edgeMacro(Node start) {
+        provisional = start.provisional;
+        if (!smooths(start.id)) return start.biome;
+        if (start.large && start.targetBiome != null) return start.targetBiome;
+        return edgeTip(start).biome;
+    }
+
     String resolve(Node start) {
         provisional = start.provisional;
-        if (start.large || (start.flags & (KEEP | OCEAN)) != 0) return start.id;
+        if ((start.flags & (KEEP | OCEAN)) != 0) return start.id;
         String cached = start.target;
         if (cached != null) return cached;
-        if (large(start)) return start.id;
+        if (large(start)) return largeTarget(start).id;
         String winner = choose(start, false);
         // At a triple junction several distinct short slivers may touch. Never absorb a broad
         // transition strip as a whole. Vote only along the individual component's own edges.
@@ -121,10 +217,10 @@ final class SurfacePatches {
 
     Holder<Biome> resolveBiome(Node start) {
         provisional = start.provisional;
-        if (start.large || (start.flags & (KEEP | OCEAN)) != 0) return start.biome;
+        if ((start.flags & (KEEP | OCEAN)) != 0) return start.biome;
         Holder<Biome> cached = start.targetBiome;
         if (cached != null) return cached;
-        if (large(start)) return start.biome;
+        if (large(start)) return largeTarget(start).biome;
         Holder<Biome> winner = chooseBiome(start, false);
         if (winner == null) winner = chooseBiome(start, true);
         if (winner == null) {

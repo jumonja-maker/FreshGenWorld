@@ -6,6 +6,7 @@ import dev.freshgenerator.core.Landforms;
 import dev.freshgenerator.core.hydro.BaseTerrain;
 import dev.freshgenerator.core.hydro.HydroField;
 import dev.freshgenerator.hydrology.HydrologyDensity;
+import dev.freshgenerator.hydrology.BeachHollows;
 import dev.freshgenerator.hydrology.SeaReach;
 import dev.freshgenerator.core.hydro.HydroModel;
 import net.minecraft.core.BlockPos;
@@ -15,6 +16,7 @@ import net.minecraft.tags.BiomeTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -92,9 +94,12 @@ public record SurfaceDebris() implements Feature {
                 return false;
             }
         }
+        boolean shore = cfg.isDecorEnabled("minecraft:beach", dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.SURFACE_DEBRIS);
+        boolean any = shore && BeachHollows.levelMargin(level, origin.getX() & ~15, origin.getZ() & ~15,
+                field, state, settings, noise.getBiomeSource());
         Context c = new Context(level, state, settings, field, origin);
         c.noise = noise; c.random = state;
-        boolean any = c.hotSprings();
+        any |= c.hotSprings();
         if (cfg.isDecorEnabled("freshgenerator:mire", dev.freshgenerator.core.tree.FreshWorldConfig.DecorCategory.SURFACE_DEBRIS))
             any |= c.bogPools();
         any |= c.oxbows();
@@ -107,6 +112,7 @@ public record SurfaceDebris() implements Feature {
         any |= c.landslides();
         // The cover of the coast forms (skerries, karst towers, reefs, atolls).
         any |= CoastFormDressing.dress(level, noise, state, settings, c.x0, c.z0);
+        if (shore) any |= BeachMargins.dress(c);
         return any;
     }
 
@@ -778,6 +784,7 @@ public record SurfaceDebris() implements Feature {
         static final double FLAT_SHELTER = 0.6;
         boolean tidalFlats() {
             boolean any = false;
+            BeachHollows pond = null;
             double[] shelter = new double[4];
             java.util.Arrays.fill(shelter, Double.NaN);
             HydroField.Column col = scanCol;
@@ -789,6 +796,19 @@ public record SurfaceDebris() implements Feature {
                 if (!(top.is(Blocks.SAND) || top.is(Blocks.GRAVEL) || top.is(Blocks.DIRT) || top.is(Blocks.CLAY))) continue;
                 field.column(x, z, col);
                 if (col.wet() || col.seaFree) continue;
+                // In a small closed forest pool an ocean quart can leave a
+                // bright strip of beach on the pond bed. Keep the water intact.
+                if (floor < HydroModel.SEA_WATER && (top.is(Blocks.SAND) || top.is(Blocks.GRAVEL))
+                        && col.kind == HydroField.NONE && col.wetDistance > 6 && col.terrain <= HydroModel.SEA_WATER
+                        && get(x, HydroModel.SEA_WATER, z).is(Blocks.WATER)) {
+                    if (pond == null) pond = BeachHollows.basinSearch();
+                    if (pond.enclosedSurface(field, x, z) && woodedRim(x, z)) {
+                        boolean clay = patches.fractal(x + 345., z - 65., 9, 2) > .21;
+                        set(x, floor, z, (clay ? Blocks.CLAY : Blocks.DIRT).defaultBlockState());
+                        any = true;
+                        continue;
+                    }
+                }
                 // effectiveWater() can still say Y62 when solid ground occupies Y62.
                 // Test the actual source above the bed or beside the exposed shore.
                 if (!tidalContact(x, floor, z)) continue;
@@ -803,6 +823,16 @@ public record SurfaceDebris() implements Feature {
             }
             return any;
         }
+        private boolean woodedRim(int x, int z) {
+            int woods = 0;
+            for (int[] d : DIRS) {
+                int px = x + d[0] * 8, pz = z + d[1] * 8;
+                if (model(px, pz) > HydroModel.SEA_WATER && biome(px, HydroModel.SEA_WATER, pz).is(Biomes.FOREST)
+                        && ++woods >= 3) return true;
+            }
+            return false;
+        }
+
         private boolean tidalContact(int x, int floor, int z) {
             if (floor < HydroModel.SEA_WATER) return tidalSource(x, z);
             for (int[] d : DIRS) if (tidalSource(x + d[0], z + d[1])) return true;

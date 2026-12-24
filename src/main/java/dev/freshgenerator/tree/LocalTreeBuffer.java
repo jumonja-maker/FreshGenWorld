@@ -436,6 +436,40 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
                     }
                 }
             }
+            // Replacing a leaf/ceiling or moss segment with a non-supporting branch/block using UPDATE_KNOWN_SHAPE
+            // would orphan hanging moss below or leave an upper moss segment with tip=false; clean both atomically.
+            boolean cutsMossStrand=old.is(Blocks.PALE_HANGING_MOSS) && !desired.is(Blocks.PALE_HANGING_MOSS);
+            boolean losesMossSupport=!desired.is(BlockTags.LEAVES) && !desired.is(Blocks.PALE_HANGING_MOSS)
+                    && !desired.isFaceSturdy(level,p,Direction.DOWN);
+            if(cutsMossStrand || losesMossSupport) {
+                for(int k=1;k<=16;k++) {
+                    BlockPos q=p.below(k);
+                    if(!readable(q) || !protection.allows(q) || writes.containsKey(q)) break;
+                    BlockState under=state(q);
+                    if(!under.is(Blocks.PALE_HANGING_MOSS)) break;
+                    writes.put(q.immutable(),under.getFluidState().createLegacyBlock());
+                    if(under.getValue(net.minecraft.world.level.block.HangingMossBlock.TIP)) break;
+                }
+            }
+            if(cutsMossStrand) {
+                BlockPos above=p.above();
+                if(readable(above) && protection.allows(above) && !writes.containsKey(above)) {
+                    BlockState over=state(above);
+                    if(over.is(Blocks.PALE_HANGING_MOSS) && !over.getValue(net.minecraft.world.level.block.HangingMossBlock.TIP)) {
+                        writes.put(above.immutable(),over.setValue(net.minecraft.world.level.block.HangingMossBlock.TIP,true));
+                    }
+                }
+            }
+            if(old.is(Blocks.MANGROVE_LEAVES) && !desired.is(Blocks.MANGROVE_LEAVES)) {
+                BlockPos below=p.below();
+                if(readable(below) && protection.allows(below) && !writes.containsKey(below)) {
+                    BlockState under=state(below);
+                    if(under.is(Blocks.MANGROVE_PROPAGULE)
+                            && under.getValue(net.minecraft.world.level.block.MangrovePropaguleBlock.HANGING)) {
+                        writes.put(below.immutable(),under.getFluidState().createLegacyBlock());
+                    }
+                }
+            }
         }
     }
 

@@ -104,7 +104,14 @@ final class CoastalBanks {
         // shallower bars, leave at least one full water block and retain the deep shelf.
         double grade = .34 + .18 * exposure.fractal(x + 1357, z - 811, 36, 2);
         double target = Math.min(HydroModel.SEA_WATER - .06, SEA_LEVEL - .36 - d * (grade + .008 * d));
-        if (target <= h || !ground.inputs().openShelf(x,z) || ground.inputs().riftShore(x,z)) return;
+        if (target <= h || ground.inputs().riftShore(x,z)) return;
+        // The pocket classifier samples on an 8-block grid. Cutting off the entire
+        // ramp there can create a vertical wall right beside a low sandy rim.
+        // Continue just its inshore part, fading out towards the deeper centre.
+        if (!ground.inputs().openShelf(x,z)) {
+            if (d >= 16 || !ground.inputs().coastalBank(x,z)) return;
+            weight *= 1 - smooth(8, 16, d);
+        }
         c.terrain += (target - h) * weight * smooth(SHELF_BOTTOM, 48, h) * smooth(6, 14, c.wetDistance);
     }
 

@@ -48,6 +48,7 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
             BlockStateProperties.NORTH, BlockStateProperties.SOUTH, BlockStateProperties.WEST, BlockStateProperties.EAST};
     private static final VoxelShape[] CORES = new VoxelShape[9];
     private static final VoxelShape[][][] SLEEVES = new VoxelShape[9][9][6];
+    private static final VoxelShape[][][] COLLAR_SLEEVES = new VoxelShape[9][7][6];
     private static final VoxelShape[][] UNIFORM_SHAPES = new VoxelShape[9][64];
     static {
         for (int r=1;r<=8;r++) {
@@ -59,6 +60,14 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
                     case NORTH -> box(a,a,0,b,b,n); case SOUTH -> box(a,a,p,b,b,16);
                     case WEST -> box(0,a,a,n,b,b); case EAST -> box(p,a,a,16,b,b);
                 };
+                if (sr <= 6 && d.getAxis().isHorizontal()) {
+                    int sTop = Math.min(16, 2 * sr + 1);
+                    COLLAR_SLEEVES[r][sr][d.ordinal()] = r==8 ? Shapes.empty() : switch(d) {
+                        case NORTH -> box(a,0,0,b,sTop,n); case SOUTH -> box(a,0,p,b,sTop,16);
+                        case WEST -> box(0,0,a,n,sTop,b); case EAST -> box(p,0,a,16,sTop,b);
+                        default -> Shapes.empty();
+                    };
+                }
             }
             for (int mask=0;mask<64;mask++) {
                 if (r == 8 || mask == 0) {
@@ -142,6 +151,22 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
                 && direction.getAxis()==neighbor.getValue(net.minecraft.world.level.block.CreakingHeartBlock.AXIS)
                 && supportsHeart(source,direction);
     }
+    static boolean rootFooting(BlockGetter level, BlockPos pos, BlockState below) {
+        return !(below.getBlock() instanceof DynamicBranchBlock)
+                && !(below.getBlock() instanceof DynamicRootySoilBlock)
+                && below.isFaceSturdy(level, pos, Direction.UP);
+    }
+
+    // A cliff drape starts with a centered thin branch above a vertical root. Only keep
+    // its existing link into the buried root conduit, never graft adjacent branches.
+    private boolean drapeTop(BlockGetter level, BlockPos pos, BlockState state, BlockState neighbor) {
+        if (!state.getValue(connection(Direction.DOWN))
+                || !(neighbor.is(Blocks.ROOTED_DIRT) || neighbor.is(Blocks.MUDDY_MANGROVE_ROOTS))) return false;
+        BlockState below = level.getBlockState(pos.below());
+        return below.getBlock() instanceof DynamicSurfaceRootBlock root && root.family() == family
+                && below.getValue(connection(Direction.UP));
+    }
+
     @Override protected BlockState updateShape(BlockState state, LevelReader level, ScheduledTickAccess ticks,
             BlockPos pos, Direction side, BlockPos neighborPos, BlockState neighbor, RandomSource random) {
         if (state.getValue(WATERLOGGED) && radius(state)<8)
@@ -162,13 +187,12 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
         // A stripped stump uses the branch palette, which has a stripped variant.
         // Preserve an existing bearing even on a thick or two-high stump, never add one.
         boolean grounded=side==Direction.DOWN && (surfaceRoot() || deadwoodTip || stripped && old)
-                && !(neighbor.getBlock() instanceof DynamicBranchBlock)
-                && !(neighbor.getBlock() instanceof DynamicRootySoilBlock)
-                && neighbor.isFaceSturdy(level,neighborPos,Direction.UP);
+                && rootFooting(level,neighborPos,neighbor);
         boolean ceiling=side==Direction.UP && surfaceRoot() && old && !(neighbor.getBlock() instanceof DynamicBranchBlock)
                 && !(neighbor.getBlock() instanceof DynamicRootySoilBlock)
                 && neighbor.isFaceSturdy(level,neighborPos,Direction.DOWN);
-        boolean wall=side.getAxis().isHorizontal() && surfaceRoot() && old
+        boolean wall=side.getAxis().isHorizontal() && old
+                && (surfaceRoot() || deadwoodTip && drapeTop(level,pos,state,neighbor))
                 && !(neighbor.getBlock() instanceof DynamicBranchBlock)
                 && !(neighbor.getBlock() instanceof DynamicRootySoilBlock)
                 && neighbor.isFaceSturdy(level,neighborPos,side.getOpposite());
@@ -207,20 +231,31 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
             slots = new java.util.concurrent.atomic.AtomicReferenceArray<>(size);
         }
         VoxelShape shape(BlockGetter level, BlockPos pos, int r, int mask, VoxelShape[] cores,
-                         VoxelShape[][][] sleeves, VoxelShape[][] uniform, Direction[] faces) {
+                         VoxelShape[][][] sleeves, VoxelShape[][][] collars, VoxelShape[][] uniform, Direction[] faces) {
             // Only radii 2..7 arrive here. Zero denotes a missing connection. Re-read
             // every link so growth, pruning and adjacent chunk changes take effect immediately.
             var cursor = new BlockPos.MutableBlockPos();
-            int key = r << 18;
+            boolean selfGrounded = collars != null && (mask & (1 << Direction.DOWN.ordinal())) != 0;
+            int key = r << 22;
+            int collarMask = 0;
             boolean tapered = false;
             for (int i=0; i<faces.length; i++) {
                 if ((mask & (1 << i)) == 0) continue;
                 BlockState neighbor=level.getBlockState(cursor.setWithOffset(pos,faces[i]));
                 int sr=neighbor.getBlock() instanceof DynamicBranchBlock ? Math.min(r,radius(neighbor)) : r;
+                if (selfGrounded && faces[i].getAxis().isHorizontal()
+                        && neighbor.getBlock() instanceof DynamicSurfaceRootBlock nbRoot
+                        && nbRoot.family() != WoodFamily.MANGROVE
+                        && neighbor.getValue(connection(Direction.DOWN))
+                        && !neighbor.getValue(connection(Direction.UP))) {
+                    collarMask |= 1 << (faces[i].ordinal() - 2);
+                    tapered = true;
+                }
                 tapered |= sr < r;
                 key |= sr << (3*i);
             }
             if (!tapered) return uniform[r][mask];
+            key |= collarMask << 18;
             int hash=key*0x9e3779b9;
             int slot=(hash ^ (hash >>> 16)) & (slots.length()-1);
             var entry=slots.get(slot);
@@ -228,7 +263,12 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
             VoxelShape shape=cores[r];
             for (int i=0; i<faces.length; i++) {
                 int sr=(key >>> (3*i)) & 7;
-                if (sr!=0) shape=Shapes.joinUnoptimized(shape,sleeves[r][sr][faces[i].ordinal()],BooleanOp.OR);
+                if (sr!=0) {
+                    int ord = faces[i].ordinal();
+                    boolean lowCollar = collars != null && ord >= 2 && ((collarMask & (1 << (ord - 2))) != 0) && sr <= 6;
+                    VoxelShape arm = lowCollar ? collars[r][sr][ord] : sleeves[r][sr][ord];
+                    shape=Shapes.joinUnoptimized(shape,arm,BooleanOp.OR);
+                }
             }
             shape=shape.optimize();
             slots.set(slot,new Entry(key,shape));
@@ -241,7 +281,7 @@ public class DynamicBranchBlock extends Block implements SimpleWaterloggedBlock,
         int mask=0;
         for (Direction d:DIRECTIONS) if (state.getValue(connection(d))) mask |= 1 << d.ordinal();
         if (mask==0 || r==1 || !(level instanceof Level)) return UNIFORM_SHAPES[r][mask];
-        return TAPERED.shape(level,pos,r,mask,CORES,SLEEVES,UNIFORM_SHAPES,DIRECTIONS);
+        return TAPERED.shape(level,pos,r,mask,CORES,SLEEVES,COLLAR_SLEEVES,UNIFORM_SHAPES,DIRECTIONS);
     }
     @Override protected VoxelShape getCollisionShape(BlockState state,BlockGetter level,BlockPos pos,CollisionContext ctx) {
         return radius(state)==1 ? Shapes.empty() : getShape(state,level,pos,ctx);

@@ -63,6 +63,6 @@ public final class DynamicSurfaceRootBlock extends DynamicBranchBlock {
         int hm = 0;
         for (int i = 0; i < 4; i++) if (state.getValue(connection(HORIZONTAL[i]))) hm |= 1 << i;
         if (hm == 0 || r == 1 || !(level instanceof Level)) return GROUNDED_UNIFORM[r][hm];
-        return TAPERED.shape(level,pos,r,hm,GROUNDED_CORES,GROUNDED_SLEEVES,GROUNDED_UNIFORM,HORIZONTAL);
+        return TAPERED.shape(level,pos,r,hm,GROUNDED_CORES,GROUNDED_SLEEVES,null,GROUNDED_UNIFORM,HORIZONTAL);
     }
 }

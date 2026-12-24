@@ -1,5 +1,6 @@
 package dev.freshgenerator.landform;
 
+import dev.freshgenerator.core.LandBiomeRules;
 import dev.freshgenerator.hydrology.CoastBiomes;
 import net.minecraft.core.Holder;
 import net.minecraft.tags.BiomeTags;
@@ -187,6 +188,7 @@ public final class IslandBiomes {
     private IslandBiomes(LandformDensity.World landforms, MultiNoiseBiomeSource source, RandomState state) {
         this.landforms = landforms; this.source = source; this.state = state;
         this.worldConfig = dev.freshgenerator.underground.FreshWorldSettings.of(state);
+        patches = new SurfacePatches(this::preRiverSurface, this::cachedNode, worldConfig.fgLandBiomesEnabled());
         Fields f = fieldsOf(state);
         zoneT = f == null ? null : f.zoneTFn;
         moisture = f == null ? null : f.moistureFn;
@@ -289,7 +291,7 @@ public final class IslandBiomes {
         return speckleGround != null;
     }
 
-    private final SurfacePatches patches = new SurfacePatches(this::preRiverSurface, this::cachedNode);
+    private final SurfacePatches patches;
     private CoastBiomes patchCoast;
     private final long[] resolveKey = new long[16];
     private final double[] resolveBase = new double[16];
@@ -303,12 +305,19 @@ public final class IslandBiomes {
         return e == null ? null : e.resolved;
     }
 
+    private boolean surfaceLayer(Holder<Biome> raw, int qy, double floor) {
+        int y = (qy << 2) + 2;
+        if (y >= floor - LandBiomeRules.DEPTH) return true;
+        return y >= 112 && zoneT != null && worldConfig.fgLandBiomesEnabled()
+                && LandBiomeRules.mountainSkin(index.id(raw), y, floor);
+    }
+
     /** The same pipeline for all direct queries, including the vertical cells of an incised valley. */
     public Holder<Biome> resolve(Holder<Biome> rawB, int qx, int qy, int qz, double base, double depth,
                                   boolean seaFree, CoastBiomes coast) {
         boolean fallback = coast != null && coast.isKnownOnly();
         if (fallback) knownOnly = true;
-        boolean shallow = (qy << 2) + 2 >= depth - dev.freshgenerator.core.LandBiomeRules.DEPTH;
+        boolean shallow = surfaceLayer(rawB, qy, depth);
         int slot = (qx & 3) | (qz & 3) << 2;
         long key = cell(qx, qz);
         boolean surfaceQy = qy == ((int) Math.floor(base) >> 2);
@@ -321,7 +330,8 @@ public final class IslandBiomes {
                 SurfaceCell hit = sharedSpeckle.get(qx, qz);
                 if (hit != null && hit.biome == rawB && hit.ground == base && hit.resolved != null) {
                     SurfacePatches.Node node = hit.resolved;
-                    Holder<Biome> fast = node.large || (node.flags & (SurfacePatches.KEEP | SurfacePatches.OCEAN)) != 0
+                    Holder<Biome> fast = node.large && !patches.smooths(node.id)
+                            || (node.flags & (SurfacePatches.KEEP | SurfacePatches.OCEAN)) != 0
                             ? node.biome : node.targetBiome;
                     if (fast != null) {
                         cacheResolve(slot, key, rawB, base, coast, fast);
@@ -360,21 +370,28 @@ public final class IslandBiomes {
         return cohere(b, coast, qx, qz);
     }
 
-    /** Fast single-cell lookup for distant 64/128-block forest macro-interiority rings: reuses any already-resolved
-     * chunk cell from sharedSpeckle without launching a 17-neighbour BFS on distant ungenerated vertices. */
+    /** Distant 64/128-block forest rings use raw labels on cache misses. The edge tip
+     * vote also runs on a cold grid so it does not depend on which chunk was built first. */
     public Holder<Biome> resolveMacro(Holder<Biome> rawB, int qx, int qy, int qz, double base,
                                        boolean seaFree, CoastBiomes coast) {
+        if (coast != null && coast.isKnownOnly()) knownOnly = true;
         if (boundGround()) {
             SurfaceCell hit = sharedSpeckle.get(qx, qz);
             if (hit != null && hit.resolved != null && hit.biome == rawB && hit.ground == base) {
                 SurfacePatches.Node n = hit.resolved;
+                if (patches.smooths(n.id)) {
+                    setPatchCoast(coast);
+                    return patches.edgeMacro(n);
+                }
                 if (n.large || (n.flags & (SurfacePatches.KEEP | SurfacePatches.OCEAN)) != 0) return n.biome;
                 Holder<Biome> tb = n.targetBiome;
                 return tb != null ? tb : n.biome;
             }
         }
-        if (coast != null && coast.isKnownOnly()) knownOnly = true;
-        return beforeFilter(rawB, qx, qy, qz, base, base, seaFree, coast);
+        Holder<Biome> b = beforeFilter(rawB, qx, qy, qz, base, base, seaFree, coast);
+        if (!boundGround() || !patches.smooths(index.id(b))) return b;
+        setPatchCoast(coast);
+        return patches.edgeMacro(makeNode(qx, qz, rawB, b, base, coast));
     }
 
     /** A prepared closed-water answer for the very same world, column and source biome.
@@ -579,6 +596,8 @@ public final class IslandBiomes {
             String id = index.id(h);
             // The snowy biomes too: the snow line takes them where no snow lies (LandBiomeRules.snowLine).
             if ((id.equals("minecraft:forest") || id.equals("minecraft:sparse_jungle") || id.equals("minecraft:windswept_hills")
+                    || (worldConfig.fgLandBiomesEnabled() && (id.equals(LandBiomeRules.SAVANNA_PLATEAU)
+                        || id.equals("minecraft:plains") || id.equals("minecraft:meadow")))
                     || (index.flags(h) & F_SNOWY) != 0) && wanted.test(h)) return true;
         }
         if (zoneT == null) return false;
@@ -596,14 +615,14 @@ public final class IslandBiomes {
 
     /** The land biome of the mod at quart cell (qx, qy, qz) over ground before the rivers, or the given one
      * (LandBiomeRules: volcanic fields, cold steppe, semi-desert, arid highlands, paramo, cloud forest).
-     * Memoized per (qx, qz, biome, ground, shallow): rules/snowLine depend on qy only via y >= ground - DEPTH, so
+     * Memoized per (qx, qz, biome, ground, shallow): rules/snowLine depend on qy only via surfaceLayer, so
      * ~108 vertical cells of one column compute the rules at most twice (shallow and deep) instead of 108 times. */
     public Holder<Biome> land(Holder<Biome> biome, int qx, int qy, int qz, double ground) {
         return land(biome, qx, qy, qz, ground, ground);
     }
 
     public Holder<Biome> land(Holder<Biome> biome, int qx, int qy, int qz, double ground, double depthGround) {
-        boolean shallow = (qy << 2) + 2 >= depthGround - dev.freshgenerator.core.LandBiomeRules.DEPTH;
+        boolean shallow = surfaceLayer(biome, qy, depthGround);
         int slot = ((qx & 3) | (qz & 3) << 2) | (shallow ? 16 : 0);
         long key = (long) qx << 32 ^ (qz & 0xffffffffL);
         if (landKey[slot] == key && landFrom[slot] == biome && landGround[slot] == ground) return landTo[slot];
@@ -652,6 +671,15 @@ public final class IslandBiomes {
         }
         String to = dev.freshgenerator.core.LandBiomeRules.snowLine(id, ground, snowCold[slot], t);
         if (to == null) return biome;
+        // A snowless frozen/jagged summit becomes bare rock here, after the normal land pass.
+        // Apply the same rain-shadow decision as for a native stony peak, only after ruling out snow.
+        if ("minecraft:stony_peaks".equals(to) && zoneT != null && worldConfig.fgLandBiomesEnabled()) {
+            double alt = ground + dev.freshgenerator.core.LandBiomeRules.ditherH(sx, sz);
+            String dry = dev.freshgenerator.core.LandBiomeRules.dryMountain(to, alt,
+                    zoneT.sample(sx, sz) + dev.freshgenerator.core.LandBiomeRules.ditherT(sx, sz),
+                    moisture.sample(sx, sz) + dev.freshgenerator.core.LandBiomeRules.ditherM(sx, sz));
+            if (dry != null) to = dry;
+        }
         Holder<Biome> h = byId(to);
         return h == null ? biome : h;
     }
@@ -690,8 +718,7 @@ public final class IslandBiomes {
         if ((bf & F_CORRECTED) != 0 && plain >= 155 && plain <= 165) return true;
         if (plain >= 145 && plain <= 277) return true;
         return (alt >= 107 && alt <= 117)
-                || (alt >= 135 && alt <= 165)
-                || (alt >= 170 && alt <= 180)
+                || (alt >= 135 && alt <= 180)
                 || (alt >= 191 && alt <= 201);
     }
 
@@ -806,8 +833,20 @@ public final class IslandBiomes {
                 if (h != null) return h;
             }
         }
-        String kind = dev.freshgenerator.core.LandBiomeRules.classifySurface(id, ocean, plainGround, plainGround + slotH[slot], slotT[slot], slotM[slot], slotV[slot]);
+        boolean belts = worldConfig.fgLandBiomesEnabled();
+        String kind = LandBiomeRules.classifySurface(id, ocean, plainGround, plainGround + slotH[slot],
+                slotT[slot], slotM[slot], slotV[slot], belts);
         if (kind == null) return biome;
+        if (!belts && kind.equals(LandBiomeRules.SAVANNA_PLATEAU)) return biome;
+        // The dry subalpine belt spans the native forest/slope boundary. A genuine snow
+        // cap wins even when the underlying lookup supplied forest rather than snowy slopes.
+        if (belts && snow != null && worldConfig.snowLineEnabled()
+                && ("minecraft:forest".equals(kind) || LandBiomeRules.ALPINE_HEATH.equals(kind))
+                && LandBiomeRules.coolMountain(id, plainGround, slotT[slot], slotM[slot]) != null
+                && dev.freshgenerator.core.SnowLine.biomeColdConfigured(snow.temperature(x, z), x, plainGround + 1, z,
+                        worldConfig.altitudeCoolingScale(), worldConfig.snowLineOffsetBlocks())) {
+            kind = "minecraft:snowy_slopes";
+        }
         // A clearing in a forest keeps its grassland: no steppe, semi-desert or dry woodland patch inside closed trees.
         if ((kind.equals(dev.freshgenerator.core.LandBiomeRules.COLD_STEPPE) || kind.equals(dev.freshgenerator.core.LandBiomeRules.SEMI_DESERT)
                 || (kind.equals(dev.freshgenerator.core.LandBiomeRules.DRY_WOODLAND) && (bf & F_LOWLAND) != 0))

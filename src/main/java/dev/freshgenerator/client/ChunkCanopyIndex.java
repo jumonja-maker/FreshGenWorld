@@ -38,8 +38,8 @@ import java.util.random.RandomGenerator;
  */
 final class ChunkCanopyIndex {
     private static final int REFRESH_TICKS = 400;
-    private static final int MAX_BRANCH_STEPS = 48;
-    private static final int MAX_LOG_STEPS = 32;
+    private static final int MAX_BRANCH_STEPS = 144;
+    private static final int MAX_LOG_STEPS = 52;
     private static final Direction[] CARDINALS = {Direction.EAST, Direction.WEST, Direction.SOUTH, Direction.NORTH};
     private static final Direction[] DOWN_FIRST_DIRS = {
             Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP
@@ -214,11 +214,12 @@ final class ChunkCanopyIndex {
      * Eliminates Long boxing, HashMap$Node churn, and temporary BlockPos allocations (Review_RU § 3.A).
      */
     static final class BuildScratch {
-        private static final int BFS_CAP = 512; // >= 1 + 48 * 5 max pushed entries, power of 2
+        private static final int BFS_CAP = 1024; // >= 1 + 144 * 5 max pushed entries, power of 2
         private static final int BFS_MASK = BFS_CAP - 1;
 
         final long[] bfsDeque = new long[BFS_CAP];
-        final LongOpenHashSet bfsVisited = new LongOpenHashSet(128);
+        final long[] walkedNodes = new long[MAX_BRANCH_STEPS];
+        final LongOpenHashSet bfsVisited = new LongOpenHashSet(256);
         // Exact-start memoization strictly within one immutable chunk snapshot (startBlockPosLong -> anchor or NO_ANCHOR)
         final Long2ObjectOpenHashMap<SupportAnchor> startMemo = new Long2ObjectOpenHashMap<>(64);
         final Long2ObjectOpenHashMap<SupportAnchor> foundAnchors = new Long2ObjectOpenHashMap<>(8);
@@ -881,12 +882,23 @@ final class ChunkCanopyIndex {
         visited.add(startPacked);
 
         int steps = 0;
+        int walkedCount = 0;
+        long[] walked = s.walkedNodes;
         int lowX = startX, lowY = startY, lowZ = startZ;
         int minY = lookup.getMinY(), maxY = lookup.getMaxY();
 
         while (head != tail && steps < MAX_BRANCH_STEPS) {
             long curPacked = deque[head];
             head = (head + 1) & BuildScratch.BFS_MASK;
+            if (steps > 0) {
+                SupportAnchor memoHit = s.startMemo.get(curPacked);
+                if (memoHit != null && memoHit != NO_ANCHOR && memoHit.kind == OwnerKey.KIND_ROOT_TREE) {
+                    s.rootMemoHits++;
+                    for (int i = 0; i < walkedCount; i++) s.startMemo.put(walked[i], memoHit);
+                    return memoHit;
+                }
+            }
+            if (walkedCount < walked.length) walked[walkedCount++] = curPacked;
             steps++;
             s.rootVisitedNodes++;
 
@@ -908,10 +920,13 @@ final class ChunkCanopyIndex {
                 BlockState below = lookup.getBlockState(cx, downY, cz);
                 if (below.getBlock() instanceof DynamicRootySoilBlock) {
                     int stage = below.getValue(DynamicRootySoilBlock.STAGE);
-                    return new SupportAnchor(OwnerKey.KIND_ROOT_TREE, cx, downY, cz, stage);
+                    SupportAnchor found = new SupportAnchor(OwnerKey.KIND_ROOT_TREE, cx, downY, cz, stage);
+                    for (int i = 0; i < walkedCount; i++) s.startMemo.put(walked[i], found);
+                    return found;
                 }
             }
 
+            int curR = DynamicBranchBlock.radius(curState);
             for (Direction d : DOWN_FIRST_DIRS) {
                 if (!curState.getValue(DynamicBranchBlock.connection(d))) continue;
                 int nx = cx + d.getStepX();
@@ -924,13 +939,16 @@ final class ChunkCanopyIndex {
                 BlockState nst = lookup.getBlockState(nx, ny, nz);
                 if (nst.getBlock() instanceof DynamicRootySoilBlock) {
                     int stage = nst.getValue(DynamicRootySoilBlock.STAGE);
-                    return new SupportAnchor(OwnerKey.KIND_ROOT_TREE, nx, ny, nz, stage);
+                    SupportAnchor found = new SupportAnchor(OwnerKey.KIND_ROOT_TREE, nx, ny, nz, stage);
+                    for (int i = 0; i < walkedCount; i++) s.startMemo.put(walked[i], found);
+                    return found;
                 }
                 if (nst.getBlock() instanceof DynamicBranchBlock nb
                         && !(nb instanceof DynamicSurfaceRootBlock)
                         && nb.family() == family
                         && nst.getValue(DynamicBranchBlock.connection(d.getOpposite()))) {
-                    if (d == Direction.DOWN) {
+                    // Prioritize descending OR moving into strictly thicker parent limbs so tall 30-45m crowns walk straight to trunk!
+                    if (d == Direction.DOWN || DynamicBranchBlock.radius(nst) > curR) {
                         head = (head - 1) & BuildScratch.BFS_MASK;
                         deque[head] = nk;
                     } else {

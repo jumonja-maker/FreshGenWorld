@@ -149,6 +149,7 @@ public final class FreshWorldConfig {
     private final boolean geologyOresEnabled;
     private final boolean fgLandBiomesEnabled;
     private final boolean fgCaveBiomesEnabled;
+    private final boolean flowersEnabled;
     private final Map<String, Integer> disabledBiomeDecorMasks;
     private final int globalDisabledDecorMask;
 
@@ -207,6 +208,7 @@ public final class FreshWorldConfig {
         this.geologyOresEnabled = b.geologyOresEnabled;
         this.fgLandBiomesEnabled = b.fgLandBiomesEnabled;
         this.fgCaveBiomesEnabled = b.fgCaveBiomesEnabled;
+        this.flowersEnabled = b.flowersEnabled;
 
         Map<String, Integer> cleanDecor = new LinkedHashMap<>();
         for (var e : b.disabledBiomeDecorMasks.entrySet()) {
@@ -277,6 +279,7 @@ public final class FreshWorldConfig {
         if (!geologyOresEnabled) diff++;
         if (!fgLandBiomesEnabled) diff++;
         if (!fgCaveBiomesEnabled) diff++;
+        if (!flowersEnabled) diff++;
         diff += disabledBiomeDecorMasks.size();
 
         if (yieldTerrainToExternalMod) diff++;
@@ -375,6 +378,8 @@ public final class FreshWorldConfig {
     public boolean geologyOresEnabled() { return geologyOresEnabled; }
     public boolean fgLandBiomesEnabled() { return fgLandBiomesEnabled; }
     public boolean fgCaveBiomesEnabled() { return fgCaveBiomesEnabled; }
+    /** World creation choice, independent of ground flora masks and each client's model preference. */
+    public boolean flowersEnabled() { return flowersEnabled; }
     public Map<String, Integer> disabledBiomeDecorMasks() { return disabledBiomeDecorMasks; }
     public Map<String, Integer> disabledDecorByBiome() { return disabledBiomeDecorMasks; }
 
@@ -526,6 +531,7 @@ public final class FreshWorldConfig {
                 && geologyOresEnabled == that.geologyOresEnabled
                 && fgLandBiomesEnabled == that.fgLandBiomesEnabled
                 && fgCaveBiomesEnabled == that.fgCaveBiomesEnabled
+                && flowersEnabled == that.flowersEnabled
                 && disabledBiomeDecorMasks.equals(that.disabledBiomeDecorMasks)
                 && yieldTerrainToExternalMod == that.yieldTerrainToExternalMod
                 && allowLivingSystemsOnForeignTerrain == that.allowLivingSystemsOnForeignTerrain
@@ -542,7 +548,7 @@ public final class FreshWorldConfig {
                 altitudeCoolingPercent, snowLineOffsetBlocks, dynamicTreesEnabled, treeHeightPercent,
                 treeLiveGrowthEnabled, treeSelfSeedingEnabled, villageSizeMode, villageFrequencyPercent,
                 villageSpreadFormulaVersion, villageRoadsEnabled, villageDetailsEnabled, geologyOresEnabled, fgLandBiomesEnabled,
-                fgCaveBiomesEnabled, disabledBiomeDecorMasks, yieldTerrainToExternalMod,
+                fgCaveBiomesEnabled, flowersEnabled, disabledBiomeDecorMasks, yieldTerrainToExternalMod,
                 allowLivingSystemsOnForeignTerrain, terraBlenderCompatEnabled, yieldStructureSets, snowLineEnabled);
         return 31 * result + Arrays.hashCode(speciesPopulationPercent);
     }
@@ -580,6 +586,7 @@ public final class FreshWorldConfig {
         public boolean geologyOresEnabled = true;
         public boolean fgLandBiomesEnabled = true;
         public boolean fgCaveBiomesEnabled = true;
+        public boolean flowersEnabled = true;
         public final Map<String, Integer> disabledBiomeDecorMasks = new LinkedHashMap<>();
 
         public boolean yieldTerrainToExternalMod = false;
@@ -625,6 +632,7 @@ public final class FreshWorldConfig {
             this.geologyOresEnabled = src.geologyOresEnabled;
             this.fgLandBiomesEnabled = src.fgLandBiomesEnabled;
             this.fgCaveBiomesEnabled = src.fgCaveBiomesEnabled;
+            this.flowersEnabled = src.flowersEnabled;
             this.disabledBiomeDecorMasks.putAll(src.disabledBiomeDecorMasks);
 
             this.yieldTerrainToExternalMod = src.yieldTerrainToExternalMod;
@@ -666,6 +674,7 @@ public final class FreshWorldConfig {
             this.geologyOresEnabled = true;
             this.fgLandBiomesEnabled = true;
             this.fgCaveBiomesEnabled = true;
+            this.flowersEnabled = true;
             this.disabledBiomeDecorMasks.clear();
 
             this.yieldTerrainToExternalMod = false;
@@ -706,6 +715,7 @@ public final class FreshWorldConfig {
         public Builder geologyOresEnabled(boolean v) { this.geologyOresEnabled = v; return this; }
         public Builder fgLandBiomesEnabled(boolean v) { this.fgLandBiomesEnabled = v; return this; }
         public Builder fgCaveBiomesEnabled(boolean v) { this.fgCaveBiomesEnabled = v; return this; }
+        public Builder flowersEnabled(boolean v) { this.flowersEnabled = v; return this; }
 
         public Builder yieldTerrainToExternalMod(boolean v) { this.yieldTerrainToExternalMod = v; return this; }
         public Builder allowLivingSystemsOnForeignTerrain(boolean v) { this.allowLivingSystemsOnForeignTerrain = v; return this; }

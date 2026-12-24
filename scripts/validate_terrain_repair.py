@@ -12,7 +12,7 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = '1.0.6+fix'
+VERSION = '1.0.7'
 MINECRAFT_VERSION = '26.4.1'
 API_FLOORS = {'26.4': '>=0.169.0', '26.4.1': '>=0.170.0'}
 CANDIDATE = ROOT / f'build/libs/FreshGenerator-Fabric-{MINECRAFT_VERSION}-{VERSION}.jar'
@@ -139,6 +139,8 @@ WORLD_CHANGED = frozenset({DATA + 'karst/' + n + '.json' for n in ('floor_guard'
                            | {CLASS + 'mixin/GlacialSurfaceMixin.class'}
                            | {DATA + 'landscape/climate/surface_temperature.json', 'data/minecraft/worldgen/world_preset/normal.json'}
                            | {'data/freshgenerator/worldgen/world_preset/' + n + '.json' for n in ('highlands_v2', 'world')}
+                           # Only the dry surface transition on windswept hills, above sea level.
+                           | {'data/freshgenerator/worldgen/material_rule/highlands_v2/biome_surface/windswept_hills.json'}
                            # user request 02.12: the floors and walls of the cracks of the rifts, at every depth (first rule)
                            | {'data/freshgenerator/worldgen/material_rule/highlands_v2/material_root.json'})
 # The underground and the ocean 1.0 (user request 30.11, docs/underworld-ocean-1.0.md): ores by geology, cave biomes,
@@ -222,6 +224,9 @@ LEAVES_WIND_TEXTURES = {
     'assets/freshgenerator/textures/particle/azalea_firefly.png': 32,
     'assets/freshgenerator/textures/weather/raindrops.png': 128,
 }
+# Server-side wildflower cohort placement & dispersal using native vanilla flower blocks (no 3D flower models/assets).
+FLOWER_PACKAGES = (CLASS + 'flower/',)
+FLOWER_REQUIRED = {CLASS + name + '.class' for name in ('flower/FlowerKind', 'flower/FlowerLife')}
 LEAVES_WIND_CLIENT_MIXINS = (
     'ClientLevelRainSplashMixin', 'CreateWorldScreenMixin', 'FallingParticlesLeavesBlockMixin',
     'OptionsScreenParticlesMixin', 'ParticleEngineRejectMixin',
@@ -452,12 +457,16 @@ def validate_leaves_wind(archive, names):
     require(config.get('package') == 'dev.freshgenerator.mixin', 'Unexpected mixin package')
     common = set(config['mixins'])
     client = set(config['client'])
-    require({'client.' + n for n in LEAVES_WIND_CLIENT_MIXINS} <= client, 'Missing FallingParticlesLeavesBlockMixin')
+    missing_client = {'client.' + n for n in LEAVES_WIND_CLIENT_MIXINS} - client
+    require(not missing_client, f'Missing client mixins: {sorted(missing_client)}')
     for name in SUPPORT_MIXINS:
         require(config['mixins'].count(name) == 1, f'Missing or duplicate terrain support hook: {name}')
     require(not (common & client), 'Mixins registered twice across logical sides')
     require(not any(n.startswith('client.') for n in common | set(config.get('server', ()))),
             'Client-only mixin on the dedicated server')
+
+
+def validate_textures(archive):
     for name, size in LEAVES_WIND_TEXTURES.items():
         png = archive.read(name)
         w, h = (size, size) if isinstance(size, int) else size
@@ -580,8 +589,12 @@ def validate(candidate=CANDIDATE, baseline=None, build_dir=ROOT / 'build', minec
         expected_added = expected_added | UNDERGROUND_ADDED | LAND_BIOME_ADDED | MC264_ADDED | TREE_ADDED | tree_classes
         require(CLASS + 'underground/FloodedGeode.class' in underground, 'Missing ocean geode support')
         expected_added |= SUPPORT_ADDED | LEAVES_WIND_ADDED | WORLD_EDITOR_ADDED | world_editor_client
+        flowers = {n for n in added if n.startswith(FLOWER_PACKAGES) and n.endswith('.class')}
+        require(FLOWER_REQUIRED <= flowers, f'Missing flower runtime: {sorted(FLOWER_REQUIRED - flowers)}')
+        expected_added |= flowers
         require(added - hydro_classes - world - underground == expected_added, f'Unreviewed additions: {sorted((added - hydro_classes - world - underground) ^ expected_added)}')
         validate_leaves_wind(z, names)
+        validate_textures(z)
         changed = {n for n in set(old) & set(new) if old[n] != new[n]}
         expected_changed = CHANGED | HYDRO_CHANGED | CLIMATE_CHANGED | WORLD_CHANGED | LAND_BIOME_CHANGED | MC264_CHANGED | TREE_CHANGED
         require(changed == expected_changed, f'Unreviewed or missing changes: {sorted(changed ^ expected_changed)}')

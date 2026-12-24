@@ -8,6 +8,101 @@ class SurfacePatchesTest {
     private static Node cell(int x, int z, String id) { return new Node(x, z, id, 70, 0, false); }
     private static String at(Grid grid, int x, int z) { return new SurfacePatches(grid).resolve(grid.get(x, z)); }
 
+    private static final String CHERRY = "minecraft:cherry_grove", WOOD = "freshgenerator:dry_woodland";
+
+    @Test void onlyTheLastQuartOfALargeWoodlandTipMovesInEitherDirection() {
+        for (String own : new String[]{CHERRY, WOOD}) {
+            String other = own.equals(CHERRY) ? WOOD : CHERRY;
+            var original = net.minecraft.core.Holder.<net.minecraft.world.level.biome.Biome>direct(null);
+            var replacement = net.minecraft.core.Holder.<net.minecraft.world.level.biome.Biome>direct(null);
+            for (int dir : new int[]{-1, 1}) {
+                var cells = new java.util.HashMap<Long, Node>();
+                Grid grid = (x,z) -> cells.computeIfAbsent(((long)x<<32) ^ (z&0xffffffffL), k -> {
+                    boolean inside = x <= -4 || x <= 0 && z == 0;
+                    return new Node(x,z,inside ? own : other,inside ? original : replacement,110,0,false);
+                });
+                var rule = new SurfacePatches(grid, grid);
+                var tip = grid.get(0,0);
+                if (dir < 0) assertSame(replacement, rule.edgeMacro(tip));
+                for (int i = 0; i <= 4; i++) {
+                    int x = dir < 0 ? -i : i - 4;
+                    assertEquals(x == 0 ? other : own, rule.resolve(grid.get(x,0)));
+                }
+                assertSame(replacement, rule.resolveBiome(tip));
+                assertSame(replacement, rule.edgeMacro(tip));
+                assertSame(original, rule.resolveBiome(grid.get(-1,0)));
+                assertTrue(tip.large);
+            }
+        }
+    }
+
+    @Test void alternatingTeethChooseOneStableEdgeInBothOrders() {
+        for (String[] pair : new String[][]{{CHERRY,WOOD},{"minecraft:savanna_plateau","freshgenerator:arid_highlands"},
+                {"minecraft:forest","freshgenerator:alpine_heath"},{"minecraft:taiga","minecraft:forest"}}) {
+            for (int dir : new int[]{-1,1}) {
+                var cells = new java.util.HashMap<Long, Node>();
+                Grid grid = (x,z) -> cells.computeIfAbsent(((long)x<<32) ^ (z&0xffffffffL),
+                        k -> cell(x,z,pair[z == 0 ? (x & 1) : z*dir > 0 ? 1 : 0]));
+                var rule = new SurfacePatches(grid, (x,z) -> cells.get(((long)x<<32) ^ (z&0xffffffffL)));
+                for (int x = -8; x <= 8; x++) {
+                    int k = x*dir;
+                    assertEquals(pair[1], rule.resolve(grid.get(k,0)));
+                    assertEquals(pair[0], rule.resolve(grid.get(k,-dir)));
+                    assertEquals(pair[1], rule.resolve(grid.get(k,dir)));
+                }
+            }
+        }
+    }
+
+    @Test void edgeVoteProtectsBridgesSensitiveBiomesAndDisabledLandRules() {
+        Grid strip = (x,z) -> cell(x,z,z == 0 ? CHERRY : WOOD);
+        Grid diagonal = (x,z) -> cell(x,z,x-z == 0 || x-z == 1 ? CHERRY : WOOD);
+        assertEquals(CHERRY, at(strip,0,0));
+        assertEquals(CHERRY, at(diagonal,0,0));
+        Grid tip = (x,z) -> cell(x,z,x < 0 || x == 0 && z == 0 ? CHERRY : WOOD);
+        assertEquals(CHERRY, new SurfacePatches(tip,null,false).resolve(tip.get(0,0)));
+        for (String protectedId : new String[]{"minecraft:frozen_peaks","minecraft:snowy_slopes",
+                "minecraft:plains","freshgenerator:mire","freshgenerator:volcanic_field","other:forest",
+                "freshgenerator:arid_highlands"}) {
+            Grid grid = (x,z) -> cell(x,z,x < 0 || x == 0 && z == 0 ? CHERRY : protectedId);
+            assertEquals(CHERRY, at(grid,0,0));
+        }
+        for (int flag : new int[]{OCEAN, BEACH, KEEP}) {
+            Grid grid = (x,z) -> x==1 && z==1 ? new Node(x,z,WOOD,70,flag,false) : tip.get(x,z);
+            assertEquals(CHERRY, at(grid,0,0));
+        }
+    }
+
+    @Test void interiorStopsAfterTwoNeighboursAndCachesTheAnswer() {
+        int[] reads = {0};
+        Grid grid = (x,z) -> { reads[0]++; return cell(x,z,"minecraft:forest"); };
+        var start = cell(0,0,"minecraft:forest");
+        start.large = true;
+        var patches = new SurfacePatches(grid);
+        assertEquals(start.id,patches.resolve(start));
+        assertEquals(start.id,patches.resolve(start));
+        assertEquals(2,reads[0]);
+    }
+
+    @Test void woodlandTipNeedsThreeMatureSidesAndNoJunctionOrUncertainShore() {
+        Grid straight = (x,z) -> cell(x,z,x <= 0 ? CHERRY : WOOD);
+        assertEquals(CHERRY, at(straight,0,0));
+        Grid third = (x,z) -> cell(x,z,x < 0 || x == 0 && z == 0 ? CHERRY
+                : x == 1 && z == 0 ? "minecraft:plains" : WOOD);
+        assertEquals(CHERRY, at(third,0,0));
+        Grid tiny = (x,z) -> cell(x,z,Math.abs(x)+Math.abs(z)==1 && x != -1 ? WOOD : CHERRY);
+        assertEquals(CHERRY, at(tiny,0,0));
+        Node start = cell(0,0,CHERRY);
+        start.large = true;
+        Grid pending = (x,z) -> x==0 && z==0 ? start : new Node(x,z,x<0 ? CHERRY : WOOD,90,0,x==1);
+        var rule = new SurfacePatches(pending);
+        assertEquals(CHERRY, rule.resolve(start));
+        assertTrue(rule.provisional());
+        assertNull(start.target);
+        Grid settled = (x,z) -> x==0 && z==0 ? start : cell(x,z,x<0 ? CHERRY : WOOD);
+        assertEquals(WOOD, at(settled,0,0));
+    }
+
     @Test void aOneQuartTongueAndSeventeenCellIsletKeepTheirEnds() {
         Grid tongue = (x,z) -> cell(x,z,x <= -32 || x <= 0 && z == 0 ? "forest" : "meadow");
         Grid islet = (x,z) -> cell(x,z,x >= 0 && x < 17 && z == 0 ? "forest" : "meadow");
