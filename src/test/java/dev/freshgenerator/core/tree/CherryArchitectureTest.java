@@ -14,23 +14,30 @@ class CherryArchitectureTest {
     }
 
     @Test void openTreesForkLowAndCarryDroopingSpraysAroundAnOpenCentre() {
-        int three = 0, four = 0, open = 0, drooping = 0;
+        int staggered = 0, crowdedForks = 0, bent = 0, open = 0, drooping = 0;
         for (int n = 0; n < 24; n++) {
             long seed = GradientNoise.mix(n);
             var g = grown(TreeSpecies.CHERRY, grove(seed), seed);
             int fork = 0;
             for (int i = 1; i < g.size(); i++)
                 if (g.kind(i) == TRUNK && g.y(i) > g.y(fork)) fork = i;
-            int arms = 0, centre = 0;
+            int centre = 0;
+            var heights = new java.util.HashSet<Integer>();
+            int[] arms = new int[g.size()];
             boolean hanging = false;
             for (int i = 1; i < g.size(); i++) {
                 if (g.kind(i) != BRANCH) continue;
-                if (g.parent(i) == fork) arms++;
+                int parent = g.parent(i);
+                if (g.kind(parent) == TRUNK) {
+                    arms[parent]++;
+                    heights.add(g.y(parent));
+                }
                 if (g.y(i) < g.y(g.parent(i))
                         && Math.hypot(g.x(i) - g.x(fork), g.z(i) - g.z(fork)) >= 3) hanging = true;
             }
-            if (arms == 3) three++;
-            if (arms == 4) four++;
+            if (heights.size() >= 2) staggered++;
+            if (java.util.Arrays.stream(arms).max().orElse(0) >= 3) crowdedForks++;
+            if (g.x(fork) != 0 || g.z(fork) != 0) bent++;
             if (hanging) drooping++;
             // An inner column above the main fork should admit light between the rising arms.
             for (int i = 0; i < g.leafCount(); i++) {
@@ -41,7 +48,9 @@ class CherryArchitectureTest {
             if (rise >= 3 && centre * 3 < 9 * rise && span(g) > 2 * top(g)) open++;
             verifyLeafDistances(g, "open cherry " + seed);
         }
-        assertTrue(three > 0 && four > 0 && three + four >= 20, "scaffold diversity");
+        assertTrue(staggered >= 16, "scaffolds at different heights: " + staggered);
+        assertTrue(crowdedForks <= 4, "three or more arms at a single node: " + crowdedForks);
+        assertTrue(bent >= 4 && bent <= 21, "mix of leaning and upright stems: " + bent);
         assertTrue(open >= 18, "wide, open crowns " + open);
         assertTrue(drooping >= 16, "crowns with downturned outer sprays " + drooping);
     }

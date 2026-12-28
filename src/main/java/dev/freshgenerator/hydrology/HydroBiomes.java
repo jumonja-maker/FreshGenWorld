@@ -167,6 +167,8 @@ public final class HydroBiomes {
                                      dev.freshgenerator.underground.CaveBiomes caves) {
         Holder<Biome>[] rivers = rivers(source);
         if (rivers == null) return original;
+        if (source instanceof net.minecraft.world.level.biome.MultiNoiseBiomeSource)
+            original = ChunkClimateBuffer.wrap(original);
         return new ChunkResolver(original, field, rivers, maxQy, islands, coast, caves);
     }
 

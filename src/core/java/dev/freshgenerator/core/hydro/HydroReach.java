@@ -652,6 +652,14 @@ public final class HydroReach {
     public double bankCeiling() { return bankCeilMin; }
     /** Top water block of a wet reach at an arc position, NO_WATER for a dry one. */
     int waterLevel(HydroModel m, double arc) { return wet ? profile(m).waterAt(arc) : HydroModel.NO_WATER; }
+    /** Leave room for the block of flowing water that forms in front of a
+     * source. In an overcut approach, follow up to two further samples of
+     * the same descending channel. Never dig a hole through the rock lip
+     * or use a nearby stream as the receiving level. */
+    int sourceLevel(HydroModel m, double arc, int stage, double bed) {
+        if (coastal || end != INTO_CHANNEL && end != INTO_LAKE) return stage;
+        return profile(m).sourceAt(arc, stage, bed, end);
+    }
     /** Bank ceiling at the start of the reach (the node level may not stand above it: no step at the node). */
     double startCeiling() { return bankCeil[0]; }
     public double maxWidth() { double w = Math.max(w0, w1); return w * (1 + variation(w)) * spread; }
@@ -765,6 +773,18 @@ public final class HydroReach {
             return Math.hypot(along, across);
         }
         int waterAt(double arc) { return water[Math.min(water.length - 1, Math.max(0, (int) Math.floor(arc)))]; }
+        int sourceAt(double arc, int stage, double bed, int end) {
+            // A reach may descend for many blocks before entering the
+            // backwater. Preserve the last step and the receiving stage.
+            if (end == INTO_LAKE && stage <= water[water.length - 1] + 1) return stage;
+            int floor = (int) Math.ceil(bed);
+            // A one-block riffle already cuts a notch for face connectivity.
+            // Keep that notch, but let the upper block arrive by flow.
+            if (floor == stage && waterAt(arc + 1) == stage - 1) return stage - 1;
+            int lead = Math.clamp(stage - floor, 1, 3);
+            int next = Math.max(floor, waterAt(arc + lead));
+            return end == INTO_LAKE ? Math.max(water[water.length - 1] + 1, next) : next;
+        }
         double floorAt(double arc) {
             double a = Math.max(0, Math.min(floor.length - 1, arc));
             int i = (int) Math.floor(a);
@@ -812,7 +832,11 @@ public final class HydroReach {
                 HydroReach next = useNext ? next(m) : null;
                 if (next != null) wt = Math.min(wt, next.startLevel(m));
             }
-            case INTO_LAKE -> { double r = m.receivingLevel(from); wt = Double.isInfinite(r) ? wf : r; }
+            case INTO_LAKE -> {
+                int junction = m.sharedPitLevel(this);
+                double r = junction != HydroModel.NO_WATER ? junction : m.receivingLevel(from);
+                wt = Double.isInfinite(r) ? wf : r;
+            }
             case INTO_SEA -> wt = HydroModel.SEA_WATER;
             default -> wt = wf;
         }
@@ -1188,9 +1212,12 @@ public final class HydroReach {
             // A short torrent may still descend through the footprint of its own plunge pool.
             // Use the outlet as the level control. Keep the jet's original scour radius/depth
             // and the uncut valley reference; never raise a downstream column.
-            if (nf == 1 && !keptBig[f] && !coastal && !canyon && end == INTO_CHANNEL
+            if (!keptBig[f] && !coastal && !canyon && end == INTO_CHANNEL
                     && height >= 3 && maxWidth() <= POOL_FULL_WIDTH && poolLevel[f] > HydroModel.SEA_WATER + 8) {
-                poolLevel[f] = alignPlungeOutlet(water, bed, (int) Math.ceil(arcs[f]), poolR[f]);
+                // A second waterfall does not pin the first bowl. Leave the
+                // next crest and the samples defining its head untouched.
+                int stop = f + 1 < nf ? (int) Math.ceil(arcs[f + 1]) - 1 : water.length;
+                poolLevel[f] = alignPlungeOutlet(water, bed, (int) Math.ceil(arcs[f]), poolR[f], stop);
             }
             // The rim is irregular (down to 0.75 of the radius): the centre sits closer than the smallest rim, so the
             // pool always reaches the lip - no wall left between the lip and the pool for the falling water to spill
@@ -1211,9 +1238,12 @@ public final class HydroReach {
      * channel. Only absorb unit steps into the existing fall. A second drop, a persistent
      * descent, or a reach boundary is a separate hydraulic control. */
     static int alignPlungeOutlet(int[] water, double[] bed, int lip, double radius) {
+        return alignPlungeOutlet(water, bed, lip, radius, water.length);
+    }
+    static int alignPlungeOutlet(int[] water, double[] bed, int lip, double radius, int stop) {
         int first = Math.min(water.length - 1, lip + 1);
         int level = water[first];
-        int last = Math.min(water.length - 3, lip + (int) Math.floor(POOL_STRETCH * radius));
+        int last = Math.min(stop - 3, lip + (int) Math.floor(POOL_STRETCH * radius));
         if (lip <= 0 || first > last || water[lip] > level + 1) return level;
         for (int i = first + 1; i <= last; i++) {
             int outlet = water[i];

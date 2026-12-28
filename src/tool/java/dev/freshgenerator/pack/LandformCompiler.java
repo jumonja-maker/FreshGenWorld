@@ -10,7 +10,7 @@ import java.util.*;
  * <p>Escarpments (user request 26.11, "I did not see big waterfalls"): the drainage model makes a big waterfall only
  * where a river crosses a cliff in the ground (elsewhere a step is capped at 3 + width blocks and the rest runs as
  * riffles). In escarpment regions (a slow mask, ~25% of the land) the ground above a regional contour (Y88-128) is
- * raised by 16-30 blocks over a 0.5-block band of the original height: the contour becomes a cliff band - a plateau
+ * raised by 16-30 blocks, with the sharpest rises on the highest drops: the contour becomes a cliff band - a plateau
  * edge, a cliff belt on a mountain flank, a mesa rim in the desert - and rivers that cross it fall over it. */
 public final class LandformCompiler {
     public static final String P = CoherentSurfaceCompiler.PREFIX, L = P + "landscape/";
@@ -44,13 +44,21 @@ public final class LandformCompiler {
         JsonObject p = sub(L + "pre_landform", e + "level");
         double b = ESCARP_HALF_BAND;
         JsonObject sharp = spline(p, new double[][]{{-b - 9, 0, 0}, {-b - 5, 0.05, 0.02}, {-b - 2, 0.17, 0.06}, {-b, TALUS, 0.15}, {b, 1, 0}});
+        // A low dry scarp crossing one corner of a 4x4 terrain cell produced
+        // rectangular shelves with single exposed stone columns at the corners.
+        // Round the lip into the existing talus. Keep the high waterfall faces,
+        // the foot of the slope and the plateau beyond the lip at their old levels.
+        JsonObject rounded = spline(p, new double[][]{{-b - 9, 0, 0}, {-b - 5, .05, .02},
+                {-b - 2, .17, .06}, {0, .55, .25}, {2.25, 1, 0}});
+        JsonObject low = spline(e + "drop", new double[][]{{17, 1, 0}, {21, 0, 0}});
+        JsonObject dryProfile = add(sharp, mul(low, sub(rounded, sharp)));
         // The smooth rise follows the regional contour (the original height on a cubic lattice of 32 blocks), not the
         // shape of each hill: a band of the local height was only ~15 blocks wide on a hill of slope 1.6 and a rise
         // of 28 blocks over it stood as the same ringed "cake" (audit 26.11 Opus N-6, code KO-07: seed 20261126 X6054
         // Z8360). Weathered humid scarps are lower, too.
         JsonObject regional = sub(obj("type", "freshgenerator:lattice", "spacing", 32, "interpolation", "cubic", "input", L + "pre_landform"), e + "level");
         JsonObject gentle = mul(HUMID_DROP, spline(regional, new double[][]{{-SMOOTH_HALF, 0, 0}, {SMOOTH_HALF, 1, 0}}));
-        JsonObject profile = add(gentle, mul(e + "arid", sub(sharp, gentle)));
+        JsonObject profile = add(gentle, mul(e + "arid", sub(dryProfile, gentle)));
         // Taper escarpment uplift smoothly off high alpine summits (iter53 A-1): leaves all Y88..210 cliff bands and
         // plateaus untouched while keeping h + 30*fade strictly monotonic (min slope +0.54) and strictly below Y312.
         staged.put(path(e + "top_fade"), cache(spline(L + "pre_landform", new double[][]{{ESCARP_FADE_LOW, 1, 0}, {ESCARP_FADE_OUT, 0, 0}})));

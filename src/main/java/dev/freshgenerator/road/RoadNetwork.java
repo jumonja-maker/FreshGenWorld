@@ -452,7 +452,8 @@ public final class RoadNetwork {
             }
         }
         if (near == null || near.size() < 2) return List.of();
-        List<RoadGraph.Site[]> pairs = null;
+        record Candidate(RoadGraph.Site a, RoadGraph.Site b, Edge key, List<RoadGraph.Site> blockers) { }
+        List<Candidate> pairs = null;
         java.util.LinkedHashSet<RoadGraph.Site> needed = null;
         for (int a = 0; a < near.size(); a++) for (int b = a + 1; b < near.size(); b++) {
             RoadGraph.Site sa = near.get(a), sb = near.get(b);
@@ -461,19 +462,23 @@ public final class RoadNetwork {
             // (code audit 25.11 N-7: the corridor used the village centres, the chunk filter the sites).
             if (sa.distance(sb) > RoadGraph.MAX_SPAN || !RoadGraph.covers(sa, sb, px, pz, 24 + margin) || !considered(state, field, sa, sb)) continue;
             if (pairs == null) pairs = new ArrayList<>();
-            pairs.add(new RoadGraph.Site[]{sa, sb});
-            if (edges.map.containsKey(new Edge(sa.cell(), sb.cell()))) continue;
-            if (needed == null) needed = new java.util.LinkedHashSet<>();
-            needed.add(sa); needed.add(sb);
-            needed.addAll(blockers(state, field, sa, sb));
+            Edge key = new Edge(sa.cell(), sb.cell());
+            List<RoadGraph.Site> checked = null;
+            if (!edges.map.containsKey(key)) {
+                if (needed == null) needed = new java.util.LinkedHashSet<>();
+                needed.add(sa); needed.add(sb);
+                checked = blockers(state, field, sa, sb);
+                needed.addAll(checked);
+            }
+            pairs.add(new Candidate(sa, sb, key, checked));
         }
         if (pairs == null) return List.of();
         if (needed != null) prefetch(state, needed);
         List<Road> out = null;
-        for (RoadGraph.Site[] p : pairs) {
+        for (Candidate p : pairs) {
             if (stopped) return List.of();
-            if (!edge(state, field, p[0], p[1])) continue;
-            Road r = road(state, field, p[0], p[1]);
+            if (!edge(state, field, p.a(), p.b(), p.key(), p.blockers())) continue;
+            Road r = road(state, field, p.a(), p.b());
             if (r != null && r.line().touches(x0 - margin, z0 - margin, x0 + 15 + margin, z0 + 15 + margin)) {
                 if (out == null) out = new ArrayList<>();
                 out.add(r);
@@ -593,20 +598,33 @@ public final class RoadNetwork {
      * against the real village of its cell: about one site in eight is no village (a biome edge, a meeting point on the
      * water), and it must not keep two real neighbours apart (seed 31337: 8 of 18 drawn pairs lost). */
     boolean edge(RandomState state, HydroField field, RoadGraph.Site a, RoadGraph.Site b) {
-        return Boolean.TRUE.equals(edges.get(new Edge(a.cell(), b.cell()), () -> {
+        return edge(state, field, a, b, new Edge(a.cell(), b.cell()), null);
+    }
+
+    private boolean edge(RandomState state, HydroField field, RoadGraph.Site a, RoadGraph.Site b,
+                         Edge key, List<RoadGraph.Site> checked) {
+        var cached = edges.map.get(key);
+        if (cached != null) return Boolean.TRUE.equals(Memo.await(cached));
+        return Boolean.TRUE.equals(edges.get(key, () -> {
             // Both ends must be real villages (code audit 26.11 KO-04: 5 of 9 drawn pairs had an empty site at one end -
             // two villages built for nothing each time). Their plans are prefetched with the blockers.
             VillagePlan pa = plan(state, a), pb = plan(state, b);
             if (pa == null || pb == null) return false;
             if (!RoadGraph.rolled(seed,a,b) && (!VillageRegion.close(a,b) || (pa.tier() == 0 && pb.tier() == 0))) return false;
-            for (RoadGraph.Site s : blockers(state, field, a, b)) if (plan(state, s) != null) return false;
+            // Only reuse this query's immutable site values, never the outcome of a village plan.
+            // Recheck after a site failure or a cache hit evicted between prefetch and this lookup.
+            var candidates = checked != null && sites.failures.get() == 0 ? checked : blockers(state, field, a, b);
+            for (RoadGraph.Site s : candidates) if (plan(state, s) != null) return false;
             return true;
         }));
     }
 
     /** The real village of a cell (the native structure selection with Structure.generate), or null. */
     VillagePlan plan(RandomState state, RoadGraph.Site s) {
-        return plans.get(new Cell(s.cell()), () -> generatePlan(state, s));
+        Cell key = new Cell(s.cell());
+        var cached = plans.map.get(key);
+        if (cached != null) return Memo.await(cached);
+        return plans.get(key, () -> generatePlan(state, s));
     }
 
     private VillagePlan generatePlan(RandomState state, RoadGraph.Site s) {
@@ -661,7 +679,10 @@ public final class RoadNetwork {
     static final int OTHER_VILLAGE = 8;
 
     Road road(RandomState state, HydroField field, RoadGraph.Site a, RoadGraph.Site b) {
-        return roads.get(new Edge(a.cell(), b.cell()), () -> {
+        Edge key = new Edge(a.cell(), b.cell());
+        var cached = roads.map.get(key);
+        if (cached != null) return Memo.await(cached);
+        return roads.get(key, () -> {
             VillagePlan pa = plan(state, a), pb = plan(state, b);
             if (pa == null || pb == null || pa.exits().isEmpty() || pb.exits().isEmpty()) return null;
             // Other villages near the corridor: the road keeps off them (it joins its two villages only). Only real ones:

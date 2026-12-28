@@ -14,8 +14,8 @@ final class HydroLakes {
      * from the bottom of the basin to the lattice rim, into the lake beyond it, at that lake's level - a river with its
      * water 14 blocks over its ground for 600 blocks (audit 03.12 WATER-U4-EDGE, seed 5360502258521213839 X-396 Z954:
      * a lowland of 3.7 km2 closed by a long ridge, box 9.9 million columns; the block-scale fill holds water at Y93).
-     * The fills of a check keep two bits per box column and a queue of the columns they reach (exclusions are null
-     * when nothing is excluded). */
+     * A natural fill needs one bit per box column. With excluded channels the fill needs separate visited
+     * and result masks because the water remains connected through those channels. */
     static final long BOX_MAX = 8L * MAX_COLUMNS;
     private HydroLakes() { }
 
@@ -363,10 +363,13 @@ final class HydroLakes {
             sc.bB = bB != null && bB.length <= MAX_POOLED_INTS ? bB : null;
             sc.inUse = false;
         }
-        void ensureFillBuffers() {
+        void ensureFillBuffers(boolean channels) {
             int words = (w * h + 63) >>> 6;
-            if (bits == null || bits.length < words) bits = new long[words];
             if (seen == null || seen.length < words) seen = new long[words];
+            // Every visited column belongs to a natural fill. Keep a separate buffer only if already
+            // pooled or needed for this search. A later fill on this same box may introduce channels.
+            if (bits == null || bits.length < words) bits = seen;
+            if (channels && bits == seen) bits = new long[words];
             if (qa == null || qb == null) {
                 int initQ = Math.min(16384, Math.max(256, (w * h) >>> 3));
                 qa = new int[initQ];
@@ -468,7 +471,7 @@ final class HydroLakes {
         int x0 = s.x0, z0 = s.z0, w = s.w, h = s.h, wm1 = w - 1, hm1 = h - 1;
         int gx0 = terrain.gx0, gz0 = terrain.gz0, gw = terrain.gw;
         double[] corners = terrain.corners;
-        s.ensureFillBuffers();
+        s.ensureFillBuffers(false);
         long[] seen = s.seen;
         int span = hi - lo + 1;
         int[] bHead = new int[span], bTail = new int[span];
@@ -598,7 +601,10 @@ final class HydroLakes {
             }
             return hi;
         } finally {
-            for (int k = 0; k < pushed; k++) seen[(bA[k] + w * bB[k]) >>> 6] = 0L;
+            // Dense floods can enqueue millions of columns in just a few tens of thousands of words.
+            int words = (w * h + 63) >>> 6;
+            if (pushed >= words) Arrays.fill(seen, 0, words, 0L);
+            else for (int k = 0; k < pushed; k++) seen[(bA[k] + w * bB[k]) >>> 6] = 0L;
         }
     }
 
@@ -800,8 +806,9 @@ final class HydroLakes {
         double[] shorePr = cut ? new double[2] : null;
         byte[] oceanArr = s.ocean;
         int oni0 = s.ni0, onj0 = s.nj0, onw = s.nw;
-        s.ensureFillBuffers();
+        s.ensureFillBuffers(excluded != null);
         long[] bits = s.bits, seen = s.seen;
+        int words = (w * h + 63) >>> 6;
         // The queue holds the box coordinates of its columns (a column index needed a division per visit).
         int[] qa = s.qa, qb = s.qb;
         int head = 0, tail = 0, count = 0;
@@ -824,7 +831,7 @@ final class HydroLakes {
                 long bit = 1L << (i & 63);
                 if ((seen[i >>> 6] & bit) != 0) continue;
                 seen[i >>> 6] |= bit;
-                bits[i >>> 6] |= bit;
+                if (excluded != null) bits[i >>> 6] |= bit;
                 count++;
                 double dep = level + 0.5 - t; depthSum += dep; if (dep > depthMax) depthMax = dep; if (dep >= 1.5) deep++;
                 if (tail == qa.length) { s.qa = qa = Arrays.copyOf(qa, qa.length * 2); s.qb = qb = Arrays.copyOf(qb, qb.length * 2); }
@@ -887,7 +894,8 @@ final class HydroLakes {
                         }
                         seen[ni >>> 6] |= bit;
                         if (excluded == null || !excluded[ni]) {
-                            bits[ni >>> 6] |= bit; count++;
+                            if (excluded != null) bits[ni >>> 6] |= bit;
+                            count++;
                             double dep = level + 0.5 - t; depthSum += dep; if (dep > depthMax) depthMax = dep; if (dep >= 1.5) deep++;
                         }
                         if (tail == qa.length) { int cap = Math.min(w * h, qa.length * 2); s.qa = qa = Arrays.copyOf(qa, cap); s.qb = qb = Arrays.copyOf(qb, cap); }
@@ -923,7 +931,8 @@ final class HydroLakes {
                         }
                         seen[ni >>> 6] |= bit;
                         if (excluded == null || !excluded[ni]) {
-                            bits[ni >>> 6] |= bit; count++;
+                            if (excluded != null) bits[ni >>> 6] |= bit;
+                            count++;
                             double dep = level + 0.5 - t; depthSum += dep; if (dep > depthMax) depthMax = dep; if (dep >= 1.5) deep++;
                         }
                         if (tail == qa.length) { int cap = Math.min(w * h, qa.length * 2); s.qa = qa = Arrays.copyOf(qa, cap); s.qb = qb = Arrays.copyOf(qb, cap); }
@@ -952,7 +961,8 @@ final class HydroLakes {
                         }
                         seen[ni >>> 6] |= bit;
                         if (excluded == null || !excluded[ni]) {
-                            bits[ni >>> 6] |= bit; count++;
+                            if (excluded != null) bits[ni >>> 6] |= bit;
+                            count++;
                             double dep = level + 0.5 - t; depthSum += dep; if (dep > depthMax) depthMax = dep; if (dep >= 1.5) deep++;
                         }
                         if (tail == qa.length) { int cap = Math.min(w * h, qa.length * 2); s.qa = qa = Arrays.copyOf(qa, cap); s.qb = qb = Arrays.copyOf(qb, cap); }
@@ -988,7 +998,8 @@ final class HydroLakes {
                         }
                         seen[ni >>> 6] |= bit;
                         if (excluded == null || !excluded[ni]) {
-                            bits[ni >>> 6] |= bit; count++;
+                            if (excluded != null) bits[ni >>> 6] |= bit;
+                            count++;
                             double dep = level + 0.5 - t; depthSum += dep; if (dep > depthMax) depthMax = dep; if (dep >= 1.5) deep++;
                         }
                         if (tail == qa.length) { int cap = Math.min(w * h, qa.length * 2); s.qa = qa = Arrays.copyOf(qa, cap); s.qb = qb = Arrays.copyOf(qb, cap); }
@@ -996,14 +1007,13 @@ final class HydroLakes {
                     }
                 }
             }
-            int words = (w * h + 63) >>> 6;
-            return new Mask(x0, z0, w, h, level, Arrays.copyOf(bits, words), count, depthMax, depthSum / count, deep, s.shore);
+            return new Mask(x0, z0, w, h, level, Arrays.copyOf(excluded == null ? seen : bits, words),
+                    count, depthMax, depthSum / count, deep, s.shore);
         } finally {
-            if (compacted) {
-                // Earlier queue entries no longer identify all touched words. Clear both
-                // working masks, including excluded cells and early escapes from the box.
-                int words = (w * h + 63) >>> 6;
-                Arrays.fill(bits, 0, words, 0L);
+            // After compaction some touched words have left the queue. Even without compaction
+            // a dense fill is cheaper to clear by word than by revisiting every column.
+            if (compacted || tail >= words) {
+                if (excluded != null) Arrays.fill(bits, 0, words, 0L);
                 Arrays.fill(seen, 0, words, 0L);
             } else s.clearTouched(tail);
         }

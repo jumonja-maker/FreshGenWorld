@@ -529,6 +529,7 @@ public final class HydroField {
         final Memo memo = new Memo(), raw = new Memo();
         final Column neighbour = new Column(), result = new Column();
         final Scratch scratch = new Scratch();
+        final DrySlope slope = new DrySlope();
     }
     // Long-lived worker threads retain only a small slot after shutdown. Never
     // mutate a scratch buffer while a worker may still be evaluating a column.
@@ -555,6 +556,7 @@ public final class HydroField {
         if (l.ownerId != id) {
             l.memo.clear();
             l.raw.clear();
+            l.slope.clear();
             l.ownerId = id;
         }
         return l;
@@ -747,6 +749,9 @@ public final class HydroField {
             } else if (high != HydroModel.NO_WATER) out.terrain = Math.max(out.terrain, Math.min(out.base, high + 1.0));
             if (bank > Double.NEGATIVE_INFINITY)
                 out.terrain = Math.max(out.terrain, Math.min(bank, out.base + Math.min(LEVEE_MAX, LEVEE + LEVEE_SLOPE * slope)));
+            // Dress only final, unoccupied dry land. The drainage model, all
+            // neighbours used for containment and the water table stay unmodified.
+            if (high == HydroModel.NO_WATER) l.slope.apply(current.model.terrain, x, z, out);
         }
         copy(out, m.value[slot]);
         m.key[slot] = k;
@@ -824,7 +829,7 @@ public final class HydroField {
         double tidalClearance = Double.POSITIVE_INFINITY;
         double plainClearance = Double.POSITIVE_INFINITY;
         double rockDistance = Double.POSITIVE_INFINITY;
-        int ownerRank = -1;
+        int ownerRank = -1, ownerReach = -1;
         for (int q = 0; q < count; q++) {
             HydroReach r = found[q];
             double d = tmp[q * 2], arc = tmp[q * 2 + 1];
@@ -863,6 +868,7 @@ public final class HydroField {
             if (inChannel && (!owned || rank > ownerRank || (rank == ownerRank && zr < ownerCarve))) {
                 owned = true; ownerWet = r.wet; ownerRank = rank;
                 ownerCarve = zr;
+                ownerReach = q;
                 water = (int) ev[1];
                 hold = r.wet ? (int) ev[4] : HydroModel.NO_WATER;
                 out.width = r.width(arc);
@@ -891,6 +897,7 @@ public final class HydroField {
             }
         }
         // Lake inlets and outlets share carving, bank protection and column ownership.
+        int nearestEnd = HydroModel.NO_WATER;
         for (HydroOutlet o : t.outlets) {
             if (!o.inBox(x, z)) continue;
             o.evaluate(x, z, ev);
@@ -903,7 +910,10 @@ public final class HydroField {
             if (form > 0) rockDistance = Math.min(rockDistance, ev[3]);
             if (ev[4] > HydroModel.SEA_WATER) tidalClearance = Math.min(tidalClearance, wd);
             if (ev[4] > HydroModel.SEA_WATER + 1) plainClearance = Math.min(plainClearance, wd);
-            if (wd < out.wetDistance) { out.wetDistance = wd; out.nearWater = (int) ev[4]; }
+            if (wd < out.wetDistance) {
+                out.wetDistance = wd; out.nearWater = (int) ev[4];
+                nearestEnd = o.water[o.water.length - 1];
+            }
             if (ev[2] > 0 && !towerBank(form, ev[3], zo, ev[1])) {
                 out.channelDistance = Math.min(out.channelDistance, ev[3]);
                 int rank = ev[0] <= ev[1] ? 2 : 1;
@@ -965,8 +975,11 @@ public final class HydroField {
             HydroShore sh = g.mask.shore;
             if (sh == null || channel && water != g.mask.level) continue;
             double cut = sh.incision(x, z, h0, pr);
-            if (cut > 0) terrain = channel ? inletFloor(g.mask, x, z, out.width, terrain, h0 - cut)
-                                          : Math.min(terrain, h0 - cut);
+            if (cut <= 0) continue;
+            double shore = h0 - cut;
+            if (!channel && !sunk && !out.seaFree && nearestEnd == g.mask.level)
+                shore = inletBank(out, g.mask.level, shore);
+            terrain = channel ? inletFloor(g.mask, x, z, out.width, terrain, shore) : Math.min(terrain, shore);
         }
         // Closed pockets below a held channel's water are ponds at that level (HydroReach.pocketLevel).
         if (!owned) for (int q = 0; q < count; q++) {
@@ -1186,6 +1199,18 @@ public final class HydroField {
         // Apply only after resolving ownership: water, including adjacent lower channels and pockets, always wins.
         if (water == HydroModel.NO_WATER && h0 >= HydroModel.SEA_LEVEL && alluvium > h0)
             terrain = Math.max(terrain, alluvium);
+        // Only the winning stream knows the downstream stage. A neighbouring
+        // valley can cut the actual floor lower than its own cross section.
+        if (ownerReach >= 0 && kind == RIVER && !sunk && !out.seaFree && !out.springMargin
+                && water > HydroModel.SEA_WATER + 8 && hold >= water + 2 && terrain <= water) {
+            HydroReach r = found[ownerReach];
+            double arc = tmp[ownerReach * 2 + 1];
+            if (r.maxWidth() <= HydroReach.POOL_FULL_WIDTH && !r.fromSink(model)
+                    && water == r.waterLevel(model, arc)) {
+                water = r.sourceLevel(model, arc, water, terrain);
+                terrain = Math.min(terrain, water);
+            }
+        }
         out.terrain = terrain;
         out.water = water;
         out.kind = kind;
@@ -1199,8 +1224,10 @@ public final class HydroField {
             if (p != null && p.contains(x, z)) { out.playa = p.level; break; }
         }
         if (marsh != null && !sunk) marsh.apply(x,z,out);
+        // Small backshore lifts above sea level stay inside the wetland height bound.
+        if (marsh != null && !sunk) banks.backshore(x, z, out);
         if (!sunk && h0 > HydroModel.SEA_LEVEL && h0 < CoastalBanks.TOP) banks.apply(x, z, out);
-        if (!sunk && h0 < HydroModel.SEA_WATER && h0 > CoastalBanks.SHELF_BOTTOM)
+        if (!sunk && h0 < HydroModel.SEA_LEVEL && h0 > CoastalBanks.SHELF_BOTTOM)
             banks.shallows(x, z, out);
         for (int q = 0; q < count; q++) found[q] = null;
     }
@@ -1238,6 +1265,15 @@ public final class HydroField {
      * (HydroReach.project) and edge weight at these offsets + q. */
     static final int CARVES = 128, FLAGS = 192, SIDE = 256, EW = 320;
     static final double SWAP_BLEND = 6, OUTLET_FADE = 16;
+
+    /** A descending inlet is traced after the lake cut. An incised dry cove beside it
+     * can leave only the single containment column at stream height. Limit that cut
+     * on a graded shoulder, retaining the original slope and all submerged ground. */
+    static double inletBank(Column c, int lake, double shore) {
+        if (c.nearWater <= lake || shore <= lake) return shore;
+        double fall = BANK_FALL * Math.max(0, c.wetDistance - SHOULDER);
+        return Math.max(shore, Math.min(c.base, c.nearWater + .4) - fall);
+    }
 
     /** Same-level lake mouth. The flood mask intentionally omits river cells, so its edge may lie
      * half a channel away from the thalweg. Follow the submerged valley across that gap, fading out

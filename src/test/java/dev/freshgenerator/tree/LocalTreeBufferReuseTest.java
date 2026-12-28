@@ -104,4 +104,30 @@ class LocalTreeBufferReuseTest {
         assertSame(Blocks.STONE.defaultBlockState(), world.get(other));
         for (var p : world.blocks.keySet()) assertTrue(p.equals(other) || p.equals(BASE.below()));
     }
+
+    @Test
+    void nestedPlacementAndFailedGrowthCannotLeakLookupsToAnotherTree() {
+        var world = new TreeTestFixture.MiniWorld(64);
+        var guard = LocalTreeBuffer.Protection.ALLOW_ALL;
+        var first = LocalTreeBuffer.Lookups.acquire();
+        try (first) {
+            var a = new LocalTreeBuffer(world.level, BASE, TreeSpecies.OAK, SITE, guard, false, Set.of(), Set.of(), first);
+            assertTrue(a.canGrow(0, 3, 0));
+            a.foreignBranchDistance(0, 3, 0);
+            a.light(0, 3, 0);
+            world.blocks.put(BASE.above(3), Blocks.STONE.defaultBlockState());
+            try (var nested = LocalTreeBuffer.Lookups.acquire()) {
+                assertNotSame(first, nested);
+                var b = new LocalTreeBuffer(world.level, BASE, TreeSpecies.OAK, SITE, guard, false, Set.of(), Set.of(), nested);
+                assertFalse(b.canGrow(0, 3, 0));
+            }
+            assertTrue(a.canGrow(0, 3, 0));
+        }
+        try (var recycled = LocalTreeBuffer.Lookups.acquire()) {
+            assertSame(first, recycled);
+            assertTrue(recycled.observed.isEmpty() && recycled.sunlight.isEmpty() && recycled.foreign.isEmpty());
+            var c = new LocalTreeBuffer(world.level, BASE, TreeSpecies.OAK, SITE, guard, false, Set.of(), Set.of(), recycled);
+            assertFalse(c.canGrow(0, 3, 0));
+        }
+    }
 }

@@ -5,6 +5,70 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CoastalBanksTest {
+    private record Backshore(boolean ocean, boolean open, boolean dry, double bed, double rim) implements HydroInputs {
+        public double height(int x, int z) {
+            return (x == -16 || x == -12) && (z == 0 || open && z > 0) ? bed : rim;
+        }
+        public boolean coastalBank(int x, int z) { return ocean; }
+        public boolean seaFree(int x, int z) { return dry; }
+        public double continents(int x, int z) { return -.19; }
+        public double temperature(int x, int z) { return .1; }
+        public double moisture(int x, int z) { return 0; }
+        public double erosion(int x, int z) { return 0; }
+    }
+
+    @Test void backshoreIgnoresOneRoundingStepButProtectsRealIncisions() {
+        var bank = new CoastalBanks(new BaseTerrain(new Backshore(true, false, false, 54, 68)), 7);
+        var reference = column(54);
+        bank.backshore(-16, 0, reference);
+        assertTrue(reference.terrain > 58);
+        for (double h : new double[]{Math.nextDown(54d), Math.nextUp(54d)}) {
+            var c = column(54);
+            c.terrain = h;
+            bank.backshore(-16, 0, c);
+            assertEquals(reference.terrain, c.terrain, Math.ulp(h));
+        }
+        for (double h : new double[]{Math.nextDown(Math.nextDown(54d)), 53.9}) {
+            var c = column(54);
+            c.terrain = h;
+            bank.backshore(-16, 0, c);
+            assertEquals(h, c.terrain);
+        }
+    }
+
+    @Test void roundsStrandedShelfCellsWithoutClosingInletsOrDrainingDeepPools() {
+        for (var site : new Backshore[]{
+                new Backshore(true, false, false, 61.1, 65),
+                new Backshore(true, false, false, 54, 68),
+                new Backshore(true, true, false, 54, 68),
+                new Backshore(false, false, false, 54, 68),
+                new Backshore(true, false, true, 54, 68),
+                new Backshore(true, false, false, 54, 78)}) {
+            var ground = new BaseTerrain(site);
+            var banks = new CoastalBanks(ground, 7);
+            var reverse = new CoastalBanks(ground, 7);
+            double[] values = new double[13];
+            for (int x = -20; x <= -8; x++) {
+                var c = column(ground.at(x, 0));
+                banks.backshore(x, 0, c);
+                values[x+20] = c.terrain;
+                if (!site.ocean || site.open || site.dry || site.rim > 70 || c.base == site.rim)
+                    assertEquals(c.base, c.terrain);
+                else if (x == -16 && site.bed > 60) assertTrue(c.terrain > 63 && c.terrain < site.rim);
+                else if (x == -16) assertTrue(c.terrain > 58 && c.terrain < 62);
+            }
+            for (int x = -8; x >= -20; x--) {
+                var c = column(ground.at(x, 0));
+                reverse.backshore(x, 0, c);
+                assertEquals(values[x+20], c.terrain);
+            }
+            var outlet = column(site.bed);
+            outlet.wetDistance = 5;
+            banks.backshore(-16, 0, outlet);
+            assertEquals(site.bed, outlet.terrain);
+        }
+    }
+
     // A flat terrace on one side of a four-block cell, a shelf on the other.
     private record Bluff(boolean ocean, boolean rotate) implements HydroInputs {
         public double height(int x, int z) { return (rotate ? z : x) < -12 ? 69 : 54; }
@@ -156,6 +220,38 @@ class CoastalBanksTest {
             double before = c.terrain;
             ocean.apply(-16, 0, c);
             assertEquals(before, c.terrain);
+        }
+    }
+
+    @Test void onlyAnIsolatedSeaLevelCornerIsSubmerged() {
+        // The centre and its four neighbours on the terrain grid at (-652, 940).
+        // A high diagonal raises the first diagonal neighbour above the waterline.
+        record Inlet(boolean coast, boolean diagonal, boolean rift) implements HydroInputs {
+            public double height(int x, int z) {
+                if (x == 0 && z == 0) return 62.039284;
+                if (x == 0) return z < 0 ? 58.119232 : 54.59224;
+                if (z == 0) return x < 0 ? 56.148685 : 58.038063;
+                return diagonal && x == 4 && z == -4 ? 87 : 55;
+            }
+            public boolean coastalBank(int x, int z) { return coast; }
+            public boolean riftShore(int x, int z) { return rift; }
+            public double continents(int x, int z) { return -.19; }
+            public double temperature(int x, int z) { return .1; }
+            public double moisture(int x, int z) { return 0; }
+            public double erosion(int x, int z) { return 0; }
+        }
+        for (int i = 0; i < 8; i++) {
+            var ground = new BaseTerrain(new Inlet(i != 1, i == 2, i == 3));
+            var c = column(ground.at(0, 0));
+            switch (i) {
+                case 4 -> c.wetDistance = 6;
+                case 5 -> c.hold = 66;
+                case 6 -> c.seaFree = true;
+                case 7 -> c.kind = HydroField.LAKE;
+            }
+            new CoastalBanks(ground, 98).shallows(0, 0, c);
+            if (i == 0) assertEquals(62, Math.ceil(c.terrain));
+            else assertEquals(c.base, c.terrain);
         }
     }
 }

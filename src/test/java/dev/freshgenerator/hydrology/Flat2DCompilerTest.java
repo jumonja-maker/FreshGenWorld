@@ -208,6 +208,27 @@ class Flat2DCompilerTest {
     }
 
     @Test
+    void packedGradientPairsCoverTheEntirePermutationAndItsWrap() {
+        var p = new ExposedPerlin(new LegacyRandomSource(3260225258892902264L));
+        Noise vanilla = NoiseStack.builder().add(p, 1.0, 1.0f).build();
+        byte[][] perms = {p.perms()};
+        double[] ox = {p.ox()}, oy = {p.oy()}, oz = {p.oz()}, freq = {1.0};
+        float[] amp = {1.0f};
+        var fixedY = FastPerlinSlice.buildDirectY(perms, ox, oy, oz, freq, amp, -17.25);
+        var fixedZ = FastPerlinSlice.Z0.buildDirect(perms, ox, oy, oz, freq, amp);
+        // Fractional offsets engage both halves of each pair, including the pair at 255 → 0.
+        for (int i = -128; i < 128; i++) {
+            double x = i + 0.375 - p.ox();
+            for (int j = -128; j < 128; j++) {
+                double z = j + 0.625 - p.oz();
+                double y = j + 0.625 - p.oy();
+                assertEquals(Float.floatToRawIntBits(vanilla.get(x, -17.25, z)), Float.floatToRawIntBits(fixedY.get(x, z)));
+                assertEquals(Float.floatToRawIntBits(vanilla.get(x, y, 0)), Float.floatToRawIntBits(fixedZ.get(x, y)));
+            }
+        }
+    }
+
+    @Test
     void fastPerlinSliceY0ConstYAndZ0AreBitExact() {
         for (int octaves : new int[]{1, 2, 5, 9}) {
             RandomSource rng = new LegacyRandomSource(12345L + octaves * 97L);

@@ -28,6 +28,7 @@
     "NoiseChunkVillageMixin",
     "NoiseChunkHydrologyMixin",
     "ChunkGeneratorHydrologyMixin",
+    "ChunkClimateBufferMixin",
     "VillageTerrainMixin",
     "VillageWallMixin",
     "VillageLakeMixin",

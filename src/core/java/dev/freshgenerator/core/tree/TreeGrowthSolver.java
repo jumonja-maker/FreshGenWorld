@@ -35,7 +35,8 @@ public final class TreeGrowthSolver {
     private final long seed;
     private final Space space;
     private final TreeVoxelGraph graph = new TreeVoxelGraph();
-    private final int height, clear, leaderHeight;
+    private final int height, leaderHeight;
+    private int clear;
     private final boolean decurrentCrown;
     private final double crownHabit, stemCharacter;
     private final int[] leaders = new int[TreeVoxelGraph.MAX_Y + 1];
@@ -80,18 +81,7 @@ public final class TreeGrowthSolver {
         int capacity = site.heightLimit(species);
         boolean lockedUnderstory = capacity <= 7 && (type == TreeEcotype.UNDERSTORY
                 || site.stand().stratum() == dev.freshgenerator.core.ForestStandModel.CanopyStratum.UNDERSTORY);
-        boolean exposedEdge = type == TreeEcotype.OPEN_GROWN && site.stand().interiority() <= 0.20;
-        boolean openPoplar = species == TreeSpecies.POPLAR && site.stand().interiority() < 0.40;
-        double gene = 0.56 * noise(0x71A2) + 0.44 * noise(0x71B9);
-        double titanBonus = (!lockedUnderstory && !exposedEdge && !openPoplar && species != TreeSpecies.CHERRY
-                && species != TreeSpecies.AZALEA && noise(0x71C7) > 0.80)
-                ? 0.08 + 0.08 * noise(0x71D3) : 0.0;
-        double heightSpread = lockedUnderstory ? (0.86 + 0.14 * gene)
-                : openPoplar ? (0.84 + 0.20 * noise(0x71A2))
-                : exposedEdge ? (0.78 + 0.26 * gene)
-                : species == TreeSpecies.CHERRY ? (0.74 + 0.52 * gene)
-                : (0.76 + 0.44 * gene + titanBonus);
-        int rawHeight = capacity >= 8 ? (int) Math.round(capacity * heightSpread) : capacity;
+        int rawHeight = individualHeight(capacity, lockedUnderstory);
         int minH = lockedUnderstory ? Math.min(2, capacity) : Math.min(3, capacity);
         if (!lockedUnderstory && (species == TreeSpecies.BIRCH || species == TreeSpecies.POPLAR) && capacity >= 6) {
             minH = Math.max(minH, (int) Math.ceil(0.84 * (capacity - 1)) + 1);
@@ -130,7 +120,9 @@ public final class TreeGrowthSolver {
         }
         if (species == TreeSpecies.CHERRY && decurrentCrown) {
             double shelter = site.stand().interiority() * site.stand().disturbanceShield();
-            trunkFraction = Math.clamp(.31 + .18 * shelter + .24 * c + .16 * (noise(0xCA30) - .5), .28, .68);
+            // Spreading trees fork lower, sheltered upright individuals carry their crowns higher.
+            trunkFraction = Math.clamp(.36 + .18 * shelter + .21 * c + .18 * (noise(0xCA30) - .5)
+                    + .24 * (1.0 - crownHabit), .29, .71);
         }
         int pad = roofIsFlat() ? 0
                 : height < 7 || species == TreeSpecies.BIRCH || species == TreeSpecies.POPLAR || species == TreeSpecies.MANGROVE ? 1
@@ -148,13 +140,20 @@ public final class TreeGrowthSolver {
         // Plastic Crown Base Height (H_cb) + per-tree individual self-pruning variation.
         double shadeRelief = 1.0 - 0.45 * species.shadeTolerance();
         double crowdEff = Math.clamp(c * (0.95 + 0.30 * shadeRelief) + 0.20 * mat * shadeRelief, 0.0, 1.0);
-        double clearJitter = (dwarf || c >= 0.72) ? 0.0 : 0.12 * (noise(0x4C19) - 0.5);
-        double clearFrac = dwarf ? 0.14
-                : Math.clamp(species.openClearFraction()
-                        + (species.closedClearFraction() - species.openClearFraction()) * crowdEff + clearJitter,
-                        0.12, 0.72);
-        if (c < 0.25 && !dwarf) {
-            clearFrac = Math.min(clearFrac, species.openClearFraction());
+        double clearFrac;
+        if (dwarf) {
+            clearFrac = .14;
+        } else if (species == TreeSpecies.SPRUCE) {
+            // Low, spreading crowns in the open. Slender trees and shaded
+            // neighbours shed their lowest whorls earlier.
+            clearFrac = Math.clamp(.14 + .35 * crowdEff + .36 * (1 - crownHabit)
+                    + .18 * (noise(0x4C19) - .5), .09, .62);
+        } else {
+            double clearJitter = c >= .72 ? 0 : .12 * (noise(0x4C19) - .5);
+            clearFrac = Math.clamp(species.openClearFraction()
+                    + (species.closedClearFraction() - species.openClearFraction()) * crowdEff + clearJitter,
+                    .12, .72);
+            if (c < .25) clearFrac = Math.min(clearFrac, species.openClearFraction());
         }
         if ((type == TreeEcotype.WETLAND || type == TreeEcotype.RIPARIAN) && c < 0.48 && !dwarf) {
             clearFrac = Math.min(clearFrac, species.openClearFraction() + 0.06);
@@ -177,6 +176,33 @@ public final class TreeGrowthSolver {
         int maxClear = Math.max(1, leaderHeight - (decurrentCrown && leaderHeight >= 4 ? 1 : 0));
         clear = Math.clamp((int) Math.round(height * clearFrac), Math.min(minClear, maxClear), maxClear);
         Arrays.fill(leaders, -1);
+    }
+
+    private int individualHeight(int capacity, boolean lockedUnderstory) {
+        boolean exposedEdge = type == TreeEcotype.OPEN_GROWN && site.stand().interiority() <= 0.20;
+        if (species == TreeSpecies.SPRUCE && !dwarf() && !lockedUnderstory && type != TreeEcotype.FLAGGED) {
+            // Nearby trees share a cohort. A separate, stable individual potential
+            // keeps them distinct even on open ground and near the species ceiling.
+            double low = capacity * (type == TreeEcotype.OLD_GROWTH ? .82 : .76);
+            double high = Math.min(species.maxHeight(), capacity * (exposedEdge ? 1.22 : 1.31));
+            double potential = noise(0x71A2);
+            // In tall stands the upper bound clips the strongest trees. Bias
+            // the interior of the range upward while retaining both endpoints.
+            double tall = Math.clamp((capacity - 20) / 12.0, 0, 1);
+            potential += .80 * tall * potential * (1 - potential);
+            return (int) Math.round(low + (high - low) * potential);
+        }
+        boolean openPoplar = species == TreeSpecies.POPLAR && site.stand().interiority() < 0.40;
+        double gene = 0.56 * noise(0x71A2) + 0.44 * noise(0x71B9);
+        double titanBonus = (!lockedUnderstory && !exposedEdge && !openPoplar && species != TreeSpecies.CHERRY
+                && species != TreeSpecies.AZALEA && noise(0x71C7) > 0.80)
+                ? 0.08 + 0.08 * noise(0x71D3) : 0.0;
+        double heightSpread = lockedUnderstory ? (0.86 + 0.14 * gene)
+                : openPoplar ? (0.84 + 0.20 * noise(0x71A2))
+                : exposedEdge ? (0.78 + 0.26 * gene)
+                : species == TreeSpecies.CHERRY ? (0.74 + 0.52 * gene)
+                : (0.76 + 0.44 * gene + titanBonus);
+        return capacity >= 8 ? (int) Math.round(capacity * heightSpread) : capacity;
     }
 
     public int age() { return age; }
@@ -429,13 +455,14 @@ public final class TreeGrowthSolver {
         } else if (!straightOrthotropic && !(decurrentCrown && h == leaderHeight) && !(species == TreeSpecies.PALE_OAK && h <= 4)) {
             double heading = TAU * noise(7) + 0.38 * (noise(h * 17L) - 0.5);
             double baseLean = species == TreeSpecies.ACACIA ? .28
-                    : species == TreeSpecies.CHERRY ? .15
+                    : cherryCrown() ? .21 : species == TreeSpecies.CHERRY ? .15
                     : (species == TreeSpecies.DARK_OAK || species == TreeSpecies.OAK || species == TreeSpecies.PALE_OAK)
                     ? (site.competition() < 0.55 ? .18 : .11)
                     : .10;
             double lean = baseLean * stemCharacter;
             double windPush = (dwarf() || type == TreeEcotype.FLAGGED) ? .34 : .06 * site.exposure();
             int bendStart = (dwarf() || type == TreeEcotype.FLAGGED || species == TreeSpecies.ACACIA) ? 2
+                    : cherryCrown() ? Math.max(2, (int) Math.round(leaderHeight * (.28 + .38 * noise(0xCA37))))
                     : site.competition() >= 0.65 ? Math.max(3, clear)
                     : Math.max(2, clear - 1);
             if (h >= bendStart) {
@@ -477,7 +504,8 @@ public final class TreeGrowthSolver {
             }
         }
         // Any trunk bend at or above clear emits a heavy counter-balancing scaffold bough so the bend is a real Y-fork!
-        if (shifted && h >= clear && !dwarf() && beforeTop >= 0 && !cherryCrown()) {
+        if (shifted && h >= clear && !dwarf() && beforeTop >= 0 && !cherryCrown()
+                && !(oakCrown() && h - 1 >= leaderHeight - oakForkDepth())) {
             double counterAngle = Math.atan2(-(tz - curZ), -(tx - curX)) + 0.48 * (noise(h * 29L) - 0.5);
             int counterLen = Math.clamp((int) Math.round(3.4 + 0.16 * height), 3, 8);
             addBud(beforeTop, counterLen, 1, counterAngle, 0.58 + 0.28 * noise(h * 31L), 0.26 * (noise(h * 37L) - 0.5), true);
@@ -508,6 +536,19 @@ public final class TreeGrowthSolver {
         return cur;
     }
 
+    // Keep the first live whorl while reserving distinct upper nodes for the later crown.
+    private int pineForkDepth() {
+        return Math.min(Math.max(0, leaderHeight - clear - 1), 2 + (int) (3 * noise(0xC110)));
+    }
+
+    private boolean oakCrown() {
+        return species == TreeSpecies.OAK && decurrentCrown && type != TreeEcotype.FLAGGED;
+    }
+
+    private int oakForkDepth() {
+        return Math.min(Math.max(0, leaderHeight - clear), 2 + (int) (3 * noise(0xC121)));
+    }
+
     /**
      * Decurrent sympodial crown division (Quercus, Prunus, Acacia, Mangrove, old Pinus, open Jungle):
      * terminates the single trunk early and divides it into 4-6 heavy crooked ascending scaffold boughs
@@ -524,6 +565,13 @@ public final class TreeGrowthSolver {
                 : species == TreeSpecies.JUNGLE ? 4 + (int) (2 * noise(0xC005))
                 : height >= 17 ? 4 + (int) (2 * noise(0xC003))
                 : 4 + (int) (2 * noise(0xC004) * 0.8);
+        boolean pine = species == TreeSpecies.PINE && type != TreeEcotype.FLAGGED;
+        int forkDepth = pine ? pineForkDepth() : 0;
+        if (pine) limbs = Math.min(limbs, forkDepth + 2);
+        // Laterals catch up with the apical shoot in old stands. Individuals differ in
+        // how strongly they retain the spire even under the same growing conditions.
+        double pineSpread = pine ? Math.clamp((type == TreeEcotype.OLD_GROWTH ? .90 : site.stand().maturity())
+                + .42 * (noise(0xC111) - .5), 0.0, 1.0) : 0.0;
         double baseAngle = TAU * noise(0xC010);
         int x = graph.x(apex), z = graph.z(apex);
         double lx = (light(x + 1, h, z) - light(x - 1, h, z)) / 15.0;
@@ -536,12 +584,26 @@ public final class TreeGrowthSolver {
                 : Math.max(clear, h - 2);
         int ascendingLeaders = (species == TreeSpecies.ACACIA || noise(0xC009) < 0.42) ? 1 : 2;
         int targetWoodTop = Math.max(h + 1, height - 1);
+        boolean oak = oakCrown();
+        // Let one side of the crown spread further. Keep the clear bole in a closed
+        // stand, and distribute the lower scaffolds along the available stem.
+        int oakDepth = oak ? oakForkDepth() : 0;
+        if (oak) {
+            // The first tier already has a lateral. Reserve at most two exits
+            // per node, even on a short stem with only one usable fork level.
+            limbs = Math.min(limbs, Math.max(2, 2 * oakDepth + 1));
+            spreadFactor *= 1.27 - .56 * site.competition();
+        }
+        double oakBias = oak ? .12 + .16 * noise(0xC122) : 0;
+        double oakHeading = oak ? TAU * noise(0xC123) : 0;
 
         for (int j = 0; j < limbs; j++) {
             boolean upperLeader = j < ascendingLeaders;
             int launchY = (!upperLeader && j >= 2 && h > minStaggerY)
                     ? Math.max(minStaggerY, h - (1 + (j % Math.max(1, Math.min(3, h - minStaggerY)))))
                     : h;
+            if (pine) launchY = h - j * forkDepth / (limbs - 1);
+            if (oak) launchY = h - j * (oakDepth + 1) / limbs;
             int originNode = leaders[launchY] >= 0 ? leaders[launchY] : apex;
             double a = baseAngle + j * TAU / limbs + 0.56 * (noise(0xC020 + j) - 0.5);
             double vx = Math.cos(a), vz = Math.sin(a);
@@ -557,8 +619,13 @@ public final class TreeGrowthSolver {
                     : (species == TreeSpecies.ACACIA || species == TreeSpecies.PINE)
                     ? (0.58 + 0.36 * noise(0xC070 + j))
                     : (0.42 + 0.44 * noise(0xC070 + j));
+            if (pine) {
+                if (j > 0) climbFrac = .42 + .34 * pineSpread + .21 * noise(0xC070 + j);
+                reachScale *= j == 0 ? .42 + .58 * pineSpread : .76 + .36 * pineSpread;
+            }
             double targetClimb = Math.max(1.2, fullClimb * climbFrac);
-            double horizReach = Math.clamp((2.6 + 0.24 * height * reachScale) * spreadFactor
+            double reachBias = oak ? 1 + oakBias * Math.cos(a - oakHeading) : 1;
+            double horizReach = Math.clamp((2.6 + 0.24 * height * reachScale) * spreadFactor * reachBias
                     * (upperLeader ? (0.72 + 0.30 * noise(0xC060 + j)) : (0.86 + 0.38 * noise(0xC060 + j))),
                     2.5, 10.5);
             int stepBudget = Math.clamp((int) Math.round(targetClimb + horizReach), 4, 22);
@@ -582,25 +649,32 @@ public final class TreeGrowthSolver {
 
     private void divideCherryCrown(int h, int apex) {
         int room = Math.max(1, height - 1 - h);
-        int arms = noise(0xCA31) < .42 ? 4 : 3;
-        // Anchor arms to distinct cardinal quadrants around apex so 3-arm and 4-arm crowns never collide on step 1!
-        int startCard = (int) (4 * noise(0xCA32));
-        int skipCard = (arms == 3) ? ((startCard + 1 + (int) (3 * noise(0xCA36))) & 3) : -1;
-        double width = (4.2 + .54 * room + 1.8 * noise(0xCA33)) * (1.08 - .38 * site.competition()) * (0.88 + 0.24 * noise(0xCA39));
-        int armIdx = 0;
-        for (int c = 0; c < 4 && armIdx < arms; c++) {
-            int card = (startCard + c) & 3;
-            if (card == skipCard) continue;
-            double cardAngle = card * (Math.PI * 0.5);
-            double a = cardAngle + .30 * (noise(0xCA41 + armIdx) - .5);
-            double sun = cherryExposure(apex, a, room);
+        // Follow the actual bent stem. A short leader can support a pair at the tip and
+        // a single lower limb. Taller stems can carry the whole crown on separate nodes.
+        int depth = Math.min(Math.max(0, h - 2), 2 + (int) (3 * noise(0xCA36)));
+        int arms = Math.min(depth + 2, noise(0xCA31) < .42 ? 4 : 3);
+        int topArms = depth < arms - 1 || noise(0xCA38) < .38 ? 2 : 1;
+        double heading = TAU * noise(0xCA32);
+        double turn = noise(0xCA3A) < .5 ? GOLDEN_ANGLE : -GOLDEN_ANGLE;
+        // An open margin has room for longer lateral growth. In the grove, separate
+        // neighbouring crowns before expanding the leaf clusters around their tips.
+        double spread = Math.clamp(1.30 - .56 * site.stand().interiority(), .82, 1.20);
+        // A tall open-grown cherry spends more of its shoot length climbing out
+        // of the fork. Allow room for the outward sweep once it has gained height.
+        double sweep = .50 * room * (1 - site.stand().interiority());
+        double width = (4.2 + .54 * room + sweep + 1.8 * noise(0xCA33)) * (1.08 - .38 * site.competition())
+                * (.55 + .45 * crownHabit) * spread;
+        for (int j = 0; j < arms; j++) {
+            int offset = j < topArms ? 0 : (int) Math.round(depth * (j - topArms + 1.0) / (arms - topArms));
+            int origin = offset == 0 ? apex : leaders[h - offset];
+            double a = heading + j * turn + .42 * (noise(0xCA41 + j) - .5);
+            double sun = cherryExposure(origin, a, room + offset);
             double pull = site.branchVigor(Math.cos(a), Math.sin(a));
             double scale = Math.clamp(pull, .62, 1.20) * (.58 + .42 * sun);
-            int steps = Math.clamp((int) Math.round(width * scale * (.84 + .32 * noise(0xCA51 + armIdx))), 4, 15);
-            double lift = room * (armIdx == 0 ? 1.0 : .64 + .34 * noise(0xCA61 + armIdx));
-            addBud(apex, steps, 1, a, Math.clamp(lift / Math.max(2.5, steps * 0.62), 0.35, 1.45),
-                    .58 * (noise(0xCA71 + armIdx) - .5), true);
-            armIdx++;
+            int steps = Math.clamp((int) Math.round(width * scale * (.80 + .40 * noise(0xCA51 + j))), 4, 18);
+            double lift = j == 0 ? room : room * (.59 + .38 * noise(0xCA61 + j)) + offset * .55;
+            addBud(origin, steps, 1, a, Math.clamp(lift / (steps * .62), .35, 1.45),
+                    .72 * (noise(0xCA71 + j) - .5), true);
         }
     }
 
@@ -639,6 +713,18 @@ public final class TreeGrowthSolver {
      * forest trees spread authentic flat-topped sub-canopy crowns toward light gaps rather than freezing as poles.
      */
     private void releaseStalledSubcanopy(int h, int apex) {
+        if (species == TreeSpecies.SPRUCE && !dwarf() && h >= 8 && clear > .65 * h) {
+            // The leader met an overhanging neighbour before the planned crown
+            // could fill out. Refit the crown and its foliage floor to the bole
+            // that actually grew. Keep any whorls already started above it.
+            int plannedBase = clear;
+            clear = (int) Math.round(h * (.59 - .22 * (crownHabit - 1)));
+            int before = budCount;
+            for (int y = clear; y <= h && y < plannedBase; y++) {
+                if (leaders[y] >= 0) flushBuds(y, leaders[y]);
+            }
+            if (budCount > before) return;
+        }
         int limbs = species == TreeSpecies.POPLAR ? 3 : 4;
         int startCard = (int) (4 * noise(0x57A1));
         int minLaunchY = Math.max(2, h - 2);
@@ -661,20 +747,17 @@ public final class TreeGrowthSolver {
     private void flushBuds(int h, int p) {
         if (space.light(graph.x(p), h, graph.z(p)) < species.minBranchLight()) return;
         if ((decurrentCrown || (species == TreeSpecies.JUNGLE && height >= 22)) && h == leaderHeight) return;
-        if (cherryCrown()) {
-            if (h != clear || leaderHeight - h < 2) return;
-            double a = TAU * noise(0xCA32) + GOLDEN_ANGLE;
-            double light = cherryExposure(p, a, 2);
-            if (light > noise(0xCA34)) {
-                int len = Math.clamp((int) Math.round((4.2 + .16 * height) * light
-                        * site.branchVigor(Math.cos(a), Math.sin(a))), 3, 7);
-                addBud(p, len, 1, a, .50 + .28 * noise(0xCA35), .32, false);
-            }
-            return;
-        }
+        if (cherryCrown()) return; // Lower limbs are placed with the rest of the cherry crown.
+        boolean oak = oakCrown();
+        boolean sharedTier = oak && h >= leaderHeight - oakForkDepth();
+        if (sharedTier && h > clear) return;
+        boolean pine = species == TreeSpecies.PINE && !dwarf() && type != TreeEcotype.FLAGGED;
+        if (pine && decurrentCrown && h >= leaderHeight - pineForkDepth()) return;
         boolean whorl = species.whorlSize() > 0;
+        int crownTop = stalled && species == TreeSpecies.SPRUCE ? level : leaderHeight;
+        int spruceHeight = stalled ? level + 1 : height;
         int spacing = switch (species) {
-            case SPRUCE -> height >= 28 ? 3 : 2;
+            case SPRUCE -> spruceHeight >= 28 ? 3 : 2;
             case PINE -> 2;
             case POPLAR -> height >= 20 ? 3 : 2;
             case BIRCH -> height >= 24 ? 3 : 2;
@@ -683,7 +766,7 @@ public final class TreeGrowthSolver {
             case AZALEA -> 1;
         };
         if (dwarf()) spacing = 1;
-        if ((h - clear) % spacing != 0 && h != leaderHeight) return;
+        if ((h - clear) % spacing != 0 && h != crownTop) return;
 
         int count = whorl ? species.whorlSize()
                 : (decurrentCrown && h == clear) ? 2 + (noise(h * 13L) > 0.35 ? 1 : 0)
@@ -692,14 +775,16 @@ public final class TreeGrowthSolver {
                 : species == TreeSpecies.POPLAR ? (h == leaderHeight ? 2 : 1)
                 : h == leaderHeight ? 2 : 1;
         if (h == clear && dwarf()) count = 3;
+        if (pine) count = h == clear || noise(0xC120 + h) > .38 ? 2 : 1;
+        if (oak) count = sharedTier ? 1 : Math.min(2, count);
 
-        double t = (h - clear) / (double) Math.max(1, leaderHeight - clear);
+        double t = (h - clear) / (double) Math.max(1, crownTop - clear);
         double span = switch (species) {
             case OAK -> 4.6 + .20 * height;
             case DARK_OAK, PALE_OAK -> 5.0 + .21 * height;
             case BIRCH -> 3.4 + .16 * height;
             case POPLAR -> 2.0 + .080 * height;
-            case SPRUCE -> (site.site().snowMargin() < 20 ? 1.8 : 2.55) + .145 * height;
+            case SPRUCE -> (site.site().snowMargin() < 20 ? 1.8 : 2.55) + .145 * spruceHeight;
             case PINE -> 3.8 + .16 * height;
             case JUNGLE -> 4.2 + .20 * height;
             case ACACIA -> 5.0 + .18 * height;
@@ -707,12 +792,15 @@ public final class TreeGrowthSolver {
             case MANGROVE -> 3.6 + .17 * height;
             case AZALEA -> 2.6 + .16 * height;
         };
-        span *= crownHabit * (1.08 - .36 * site.competition()) * (species == TreeSpecies.SPRUCE ? (1.04 - .82 * t)
+        span *= crownHabit * (1.08 - .36 * site.competition()) * (species == TreeSpecies.SPRUCE
+                ? 1.04 - .82 * t + (crownHabit - 1) * t * (1 - t)
                 : species == TreeSpecies.POPLAR ? (.64 + .34 * Math.sin(t * Math.PI))
                 : species == TreeSpecies.BIRCH ? (.76 + .32 * Math.sin(t * Math.PI))
                 : species == TreeSpecies.ACACIA ? (.80 + .26 * t)
                 : 1.0 - .28 * t);
         if (dwarf()) span = Math.min(4.0, span);
+        if (pine && !decurrentCrown) span *= 1.0 - (.46 + .18 * stemCharacter) * t;
+        if (oak) span *= 1.18 - .40 * site.competition();
         if (type == TreeEcotype.DRY && species == TreeSpecies.OAK) span *= .76;
 
         for (int j = 0; j < count; j++) {
@@ -726,9 +814,16 @@ public final class TreeGrowthSolver {
             a = Math.atan2(vz + .55 * lz, vx + .55 * lx);
             int maxLen = species == TreeSpecies.POPLAR ? 5 : 12;
             int len = Math.clamp((int) Math.round(span * vigor * (.82 + .34 * noise(k + 206))), 1, maxLen);
-            double angle = Math.toRadians(species.minAngleDegrees() + noise(k + 208)
-                    * (species.maxAngleDegrees() - species.minAngleDegrees()));
-            double rise = Math.clamp(1.0 / Math.tan(angle), 0.16, 1.35);
+            double rise;
+            if (species == TreeSpecies.SPRUCE && !dwarf()) {
+                // Lower limbs sag under their own weight. Near the spire
+                // the shorter, younger limbs run level or turn up.
+                rise = .13 * t - (.12 + .18 * stemCharacter) * (1 - t);
+            } else {
+                double angle = Math.toRadians(species.minAngleDegrees() + noise(k + 208)
+                        * (species.maxAngleDegrees() - species.minAngleDegrees()));
+                rise = Math.clamp(1.0 / Math.tan(angle), 0.16, 1.35);
+            }
             addBud(p, len, 1, a, rise, (noise(k + 296) - .5) * (whorl ? .24 : .68), false);
         }
     }
@@ -781,7 +876,8 @@ public final class TreeGrowthSolver {
             double wave = 0.28 * (noise(0x9B31L + stepSalt) - 0.5);
             desiredOffset = b.crownClimb * arch + wave;
         } else if (species == TreeSpecies.SPRUCE) {
-            desiredOffset = -0.22 * step + (b.length >= 4 && t > 0.80 ? 0.55 : 0.0);
+            double pitch = b.order == 1 && !dwarf() ? b.rise : -.22;
+            desiredOffset = pitch * step + (b.length >= 4 && t > 0.80 ? 0.55 : 0.0);
         } else if (cherryCrown()) {
             desiredOffset = b.crownLeader
                     ? b.rise * horizProg * (1.55 - 0.55 * t)
@@ -817,6 +913,18 @@ public final class TreeGrowthSolver {
         int ox = graph.x(b.origin), oz = graph.z(b.origin);
         int curRad2 = (x - ox) * (x - ox) + (z - oz) * (z - oz);
 
+        // After a straight run and a turn, favour a diagonal staircase over a
+        // second long straight run. Space, light and the target height still win
+        // when this is the only viable direction.
+        boolean elbow = false;
+        if (b.steps >= 3 && (species == TreeSpecies.OAK || cherryCrown())) {
+            int corner = graph.parent(cur);
+            int start = graph.parent(graph.parent(corner));
+            elbow = (Math.abs(graph.x(corner) - graph.x(start)) == 2 && TreeVoxelGraph.DX[b.lastDir] == 0)
+                    || (Math.abs(graph.y(corner) - graph.y(start)) == 2 && TreeVoxelGraph.DY[b.lastDir] == 0)
+                    || (Math.abs(graph.z(corner) - graph.z(start)) == 2 && TreeVoxelGraph.DZ[b.lastDir] == 0);
+        }
+
         int bestDir = -1;
         double bestScore = -1e9;
         for (int d = 0; d < 6; d++) {
@@ -842,6 +950,7 @@ public final class TreeGrowthSolver {
             // Organic run/bend cadence prevents robotic 1-1-1-1 Bresenham staircases
             if (b.lastDir == d && dy == 0) score += 0.10;
             else if (b.lastDir >= 0 && (d >> 1) != (b.lastDir >> 1)) score += 0.05;
+            if (elbow && d == b.lastDir) score -= .88;
             score += 0.18 * (noise(0x51D3L + stepSalt * 7L + d) - 0.5);
 
             // DynamicTrees-style isNextToBranch repulsion: branches carve separate 3D air corridors!
@@ -887,7 +996,9 @@ public final class TreeGrowthSolver {
                 if (step == Math.max(2, b.length / 3) || step == (b.length * 2) / 3 || (b.length >= 7 && step == b.length - 2)) {
                     boolean outer = step > (b.length + 1) / 2;
                     double sign = ((step + id) & 1) == 0 ? 1 : -1;
-                    int count = (b.crownLeader && !outer) ? 2 : 1;
+                    boolean paired = b.crownLeader && !outer
+                            && noise(0xCB90 + id) > .85 * Math.max(0, site.stand().interiority() - .3);
+                    int count = paired ? 2 : 1;
                     for (int j = 0; j < count; j++) {
                         int key = 31 * id + step * 2 + j;
                         double side = j == 0 ? sign : -sign;
@@ -901,11 +1012,14 @@ public final class TreeGrowthSolver {
             }
             // Well-spaced lateral forks along primary scaffold boughs + mid-crown sympodial fork division!
             boolean midDivide = b.crownLeader && step == Math.max(2, b.length / 2) && species.decurrent();
+            boolean nextOakFork = oakCrown() && b.crownLeader && step == Math.max(2, b.length / 2) + 1;
             boolean forkPoint = step >= 2 && step < b.length
-                    && (midDivide || step % 3 == 1 || (bent && step >= 3 && (step & 1) == 0));
+                    && (midDivide || nextOakFork || step % 3 == 1 || (bent && step >= 3 && (step & 1) == 0));
             if (forkPoint) {
-                double sign = ((step / 2 + id) & 1) == 0 ? 1.0 : -1.0;
-                int forks = midDivide ? 2 : 1;
+                int forkStep = nextOakFork ? step - 1 : step;
+                double sign = ((forkStep / 2 + id) & 1) == 0 ? 1.0 : -1.0;
+                if (nextOakFork) sign = -sign;
+                int forks = midDivide && !oakCrown() ? 2 : 1;
                 for (int j = 0; j < forks; j++) {
                     double side = j == 0 ? sign : -sign;
                     int rem = Math.max(2, b.length - step + 1);
@@ -1011,10 +1125,16 @@ public final class TreeGrowthSolver {
 
         int x = graph.x(p), y = graph.y(p), z = graph.z(p), n = 0;
         int startX = x, startZ = z;
+        boolean oakToe = species == TreeSpecies.OAK && r.solidButtress() && r.startHeight() == 0
+                && site.slope() < .52;
         boolean ok = true;
         for (int s = 1; s <= r.reach() && ok; s++) {
             int tx = startX + (int) Math.round(s * dirX), tz = startZ + (int) Math.round(s * dirZ);
             int g = ground(tx, tz);
+            // End a straight toe at its first anchor instead of bridging the bank edge.
+            // Where the bearing allows a bend, interleave the short axis between long-axis steps.
+            if (oakToe && s == 2 && (tx == startX || tz == startZ || g != y - 1)) break;
+            boolean xFirst = !oakToe || (Math.abs(dirX) >= Math.abs(dirZ)) == (s == 1);
             if (!TreeVoxelGraph.contains(tx, g + 1, tz) || g < -9 || Math.abs(g - ground(x, z)) > 4) {
                 ok = false;
                 break;
@@ -1030,7 +1150,8 @@ public final class TreeGrowthSolver {
             }
             while (x != tx || y != ty || z != tz) {
                 if (ty > y) y++;
-                else if (x != tx && Math.abs(tx - x) >= Math.abs(tz - z)) x += Integer.signum(tx - x);
+                else if (x != tx && (Math.abs(tx - x) > Math.abs(tz - z)
+                        || (xFirst && Math.abs(tx - x) == Math.abs(tz - z)))) x += Integer.signum(tx - x);
                 else if (z != tz) z += Integer.signum(tz - z);
                 else y--;
                 if (y > level && Math.abs(x - graph.x(top)) + Math.abs(z - graph.z(top)) <= 1 + y - level) {
@@ -1172,6 +1293,13 @@ public final class TreeGrowthSolver {
                 && (age <= 5 || (age <= 12 && actualMaxWoodY <= 4) || (graph.radius(0) <= 1 && actualMaxWoodY <= 6));
         boolean youngSapling = !tinySapling && !dwarf() && species != TreeSpecies.AZALEA
                 && (age <= 9 || (age <= 16 && actualMaxWoodY <= 6) || (graph.radius(0) <= 2 && actualMaxWoodY <= 8));
+        // Individuals start spreading at different times. A single sprout keeps
+        // its small rosette, and widening never changes the woody growth budget.
+        boolean juvenile = (tinySapling || youngSapling) && actualMaxWoodY >= 2 && age > 1
+                && (species == TreeSpecies.OAK || cherryCrown() || species == TreeSpecies.PINE);
+        double spreadHeight = juvenile ? 2.4 + 3.6 * noise(0x5A91) - 2 * (crownHabit - 1) : 0;
+        boolean scalloped = !tinySapling && !youngSapling && !dwarf()
+                && (species == TreeSpecies.OAK || cherryCrown());
 
         for (int i = 0; i < graph.size(); i++) {
             if (graph.kind(i) == Kind.ROOT) continue;
@@ -1200,21 +1328,36 @@ public final class TreeGrowthSolver {
             int r = tinySapling ? 1
                     : youngSapling ? Math.min(2, species.leafRadius())
                     : species.leafRadius();
+            if (juvenile) r = actualMaxWoodY >= spreadHeight ? 2 : 1;
+            // Keep the long sprays on the outer rim. Compact clusters below the crown
+            // leave the scaffold visible without removing the leaves next to a twig.
+            if (cherryCrown() && tip && (y <= forkY + 1 || actualMaxWoodY < 9
+                    || noise(0xCA92 + i) > .46 * crownHabit)) r = Math.min(2, r);
             if (!tip && i != top) {
                 r = (rNode >= 2 && !crownRoof && actualMaxWoodY >= 10) ? 1 : Math.min(2, r);
             }
             int depth = (tinySapling || youngSapling) ? 1 : Math.min(species.leafDepth(), r);
             boolean wideUmbrellaTip = tip && (species == TreeSpecies.ACACIA || species == TreeSpecies.CHERRY);
             int maxMd = (!tinySapling && !youngSapling && r >= 3 && wideUmbrellaTip) ? 4 : Math.min(3, r + 1);
+            // Adjacent twigs share a local skirt. Leave the first shell intact so
+            // lifting one patch cannot expose the wood or detach the tip.
+            int underside = depth;
+            if (scalloped) {
+                double fullness = noise(0x51E7L + (x >> 2) * 73471L + (z >> 2) * 92801L);
+                underside = (int) Math.floor((depth + 1) * fullness);
+            }
 
             for (int a = -r; a <= r; a++) for (int c = -r; c <= r; c++) for (int b = -depth; b <= depth; b++) {
                 int md = Math.abs(a) + Math.abs(b) + Math.abs(c);
                 int ly = y + b;
                 if (md == 0 || md > maxMd || ly < minLeafY || ly >= maxLeafY) continue;
+                if (md > 1 && b < -underside) continue;
                 if ((tinySapling || youngSapling) && (md > 2 || b < 0)) continue;
                 if ((species == TreeSpecies.ACACIA || species == TreeSpecies.PINE) && b < 0) continue;
-                if (cherryCrown() && ly > forkY && Math.abs((x + a) - forkX) <= 1 && Math.abs((z + c) - forkZ) <= 1
-                        && !(ly >= actualMaxWoodY - 1 && md == 1)) continue;
+                if (cherryCrown() && md > 1) {
+                    if (Math.abs((x + a) - forkX) <= 1 && Math.abs((z + c) - forkZ) <= 1) continue;
+                    if (b < 0 && y <= forkY + 1) continue;
+                }
                 // Keep undersides of interior limbs clean; on SPRUCE only outer tips droop needles so layered conifer tiers stay distinct!
                 if (b < 0 && !tip && (species == TreeSpecies.SPRUCE || (rNode >= 2 && species != TreeSpecies.BIRCH))) continue;
                 if (b < -1 && !tip) continue;

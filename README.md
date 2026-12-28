@@ -1,84 +1,80 @@
-# FreshGenerator 1.0.7 · Minecraft Java 26.4 / 26.4.1
+# FreshGenerator 1.0.7 Release · Minecraft Java 26.4 / 26.4.1
 
 [English](#english) · [Русский](#русский)
 
 | Minecraft Java | Fabric API | Download / Скачать |
 | --- | --- | --- |
-| 26.4.1 | 0.170.0+ | [FreshGenerator-Fabric-26.4.1-1.0.7.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.7-mc26.4.1/FreshGenerator-Fabric-26.4.1-1.0.7.jar) |
-| 26.4 | 0.169.0+ | [FreshGenerator-Fabric-26.4-1.0.7.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.7-mc26.4/FreshGenerator-Fabric-26.4-1.0.7.jar) |
+| 26.4.1 | 0.170.0+ | [FreshGenerator-Fabric-26.4.1-1.0.7+Release.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.7-release/FreshGenerator-Fabric-26.4.1-1.0.7%2BRelease.jar) |
+| 26.4 | 0.169.0+ | [FreshGenerator-Fabric-26.4-1.0.7+Release.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.7-release/FreshGenerator-Fabric-26.4-1.0.7%2BRelease.jar) |
 
 ## English
 
-**Changes since FreshGenerator 1.0.6 Fix**
+FreshGenerator shapes terrain, climate, rivers and living forests in the Overworld. This release brings both supported Minecraft versions together. Choose the file that matches your game.
 
-### Living trees and wood rendering
+### Changelog since 1.0.7
 
-- Replaced the previous cylindrical branch tips with neighbor-aware dynamic wood rendering: trunks and branches now taper as continuous conical segments with flared forks and elbows, smooth deadwood transitions, hillside root collars, cached mesh geometry, and merged straight segments.
-- Overhauled tree morphology and individualization: species now grow to more realistic heights and varied silhouettes with per-tree differences in height, thickness, clear-bole height, and crown habit, smooth branch tapering, crooked broadleaf scaffolds, lateral sub-canopy branching when blocked, natural stem exclusion in dense forests, and hollowed invisible interior leaves.
-- Fixed natural Creaking Heart placement inside mature Pale Oaks in Pale Gardens and flush Cocoa pod placement on mature Jungle trunks.
-- Added atomic cleanup of unsupported Pale Hanging Moss strands and hanging Mangrove Propagules when neighboring branches grow through foliage, and raised structural traversal and felling limits for tall emergent giants.
+**Trees**
 
-### Wildflowers
+- Spruces vary more in height, especially outside the taiga. Shelter and nearby trees influence their shape. If an obstacle stops the treetop from growing, the branch tiers adjust to the shorter trunk.
+- Cherry trees fork at different heights and spread wider in clearings. Oaks grow more uneven main branches and shorter straight sections of exposed roots on gentle banks.
+- Oak and cherry branches have fewer sharp bends, and the lower canopy is less even. Pine treetops and branch spacing change with age. Young oaks, cherries and pines have more varied trunk and crown proportions.
 
-- Added natural wildflower patches and slow ecological dispersal across grassland, forest, and water-bank microsites using vanilla flower blocks. Flowers are placed after lighting so they respond to shade and moisture without replacing existing native vegetation.
-- Added a **FreshGenWorld Flowers** toggle in the world editor (**Biomes & Ores** tab) to disable natural wildflower cohorts and keep vanilla flower distribution. Worlds created with this option disabled preserve that setting.
+**Terrain, caves and water**
 
-### Mountains, biomes and shores
+- Smoothed small, repeated bumps on dry hillsides and softened the edges of low escarpments. Shallow karst entrances now follow the tunnel below more closely.
+- Reduced isolated pits behind beaches and dry blocks in shallow bays. Coastal water fills gaps along the seabed and at flooded cave entrances.
+- Water levels line up better where streams meet. Narrow streams follow the riverbed more closely, with gentler banks near the mouth. Each waterfall in a cascade now accounts for the level of the pool below it.
 
-- Refined dry mountain and highland biome placement, cool mountain slope transitions, mountain moisture boundaries, and cherry grove borders, and smoothed isolated single-cell biome edge protrusions across dry and temperate transitions.
-- Added low vegetated coastal ridges along windswept shores and natural grass-to-sand landward beach margins, while leveling small sealed beach depressions and softening coastal bank rims to eliminate abrupt sand steps and isolated sea-fill pockets.
+**Generation**
 
-### Water, terrain support and generation
-
-- Refined waterfall plunge-pool outlets and side slopes, strengthened gravel, vine, and hanging-plant support checks, and reduced work during lake flood searches, terrain support passes, and canopy competition previews without altering terrain heights.
+- Reduced repeated work in noise sampling, surface rules, lake filling and village road planning. Biome searches and tree placement reuse temporary buffers.
 
 ### Existing worlds
 
-You can continue playing in an existing world. Updated tapered wood rendering applies to existing living trees as soon as you update, while the new tree morphology, wildflower cohorts, and mountain or coastal refinements appear in newly generated chunks. Existing chunks are preserved. Back up your save before updating.
+You can keep your world. Back it up before updating. Terrain and water changes appear in newly generated chunks. You may see a step where old and new terrain meet. The new tree shapes apply to newly generated trees and future growth. Existing trees are not rebuilt on load.
 
 ### Installation
 
-Use **Java 25+**, **Fabric Loader 0.20.1+** and the Fabric API build for your Minecraft version listed above. Close the game and stop the server. Remove the previous FreshGenerator JAR from `mods` on both the client and the server. Install only the JAR for your Minecraft version in its place. Fabric displays the version as `1.0.7`.
+Use **Java 25+**, **Fabric Loader 0.20.1+** and Fabric API for your Minecraft version from the table above. Close the game and stop the server. Replace the previous FreshGenerator JAR in `mods` on both client and server, even if you already have 1.0.7. Install only one file per instance. Fabric displays `1.0.7+Release`.
 
 **SHA-256**
 
-- 26.4.1 · `f31f337e66896f31eca0d91e5eb855865ebfb8fd470371b1628c644c2c8707be`
-- 26.4 · `af9d80165c683c3172aa048096037a38f2986214b3024f3128adbcd8298c2937`
+- 26.4.1 · `59b20aded88735ae9fd276a37e8ed78f50dd8b36f7224ff30bbde00fb27c0015`
+- 26.4 · `1e120fb392ff102aadaa6505d5cef5ab1e25b2c29b87d78c425a7d2beb68f8aa`
+
+---
 
 ## Русский
 
-**Изменения с FreshGenerator 1.0.6 Fix**
+FreshGenerator формирует рельеф, климат, реки и живые леса Верхнего мира. В этом релизе собраны обе поддерживаемые версии Minecraft. Выберите файл для своей версии игры.
 
-### Живые деревья и рендер древесины
+### Что изменилось с версии 1.0.7
 
-- Прежний рендер ветвей заменён на динамическую модель древесины с учётом соседей: стволы и ветви плавно сужаются коническими сегментами, развилки и изгибы получили естественные расширения, улучшены стыки валежника и приземлённых корней на склонах, добавлены кэширование геометрии и объединение прямых участков.
-- Переработана морфология и индивидуализация деревьев: виды получили более реалистичные размеры и разнообразие силуэтов с индивидуальной высотой, толщиной, высотой очищенного ствола и раскидистостью кроны, плавным сужением ветвей, живыми развилками лиственных пород, боковым ветвлением под пологом, естественным прореживанием в густых лесах и удалением невидимой внутренней листвы.
-- Исправлено размещение естественных сердец скрипуна в зрелых бледных дубах в Бледном саду и плотное прилегание какао-бобов к стволам взрослых джунглевых деревьев.
-- Добавлена атомарная очистка повисших без опоры прядей бледного висячего мха и висячих отростков мангра при прорастании соседних ветвей сквозь листву; увеличены лимиты обхода, рубки и отслеживания крон для высоких деревьев-гигантов.
+**Деревья**
 
-### Дикие цветы
+- Ели стали разнообразнее по высоте, особенно за пределами тайги. На их форму влияют соседние деревья и защищённость места от ветра. Если верхушка упирается в препятствие, ярусы ветвей подстраиваются под фактическую высоту ствола.
+- Вишни ветвятся на разной высоте и шире раскидывают крону на открытых местах. У дубов крупные ветви сильнее различаются по длине. На пологих берегах их корни реже тянутся по прямой над землёй.
+- Ветви дубов и вишен реже изгибаются под прямым углом, а нижний край кроны стал менее ровным. У сосен с возрастом меняются форма верхушки и расположение ветвей. Молодые дубы, вишни и сосны сильнее различаются пропорциями ствола и кроны.
 
-- Добавлено природное размещение цветочных групп и постепенное естественное рассевание по лугам, лесам и берегам с использованием ванильных блоков цветов. Цветы высаживаются после расчёта освещения с учётом тени и влажности и не заменяют существующую растительность.
-- В редакторе мира (вкладка **Биомы и руды**) добавлен переключатель **Цветы FreshGenWorld**, позволяющий отключить природные цветочные группы и оставить стандартное распределение цветов Minecraft. Мир, созданный с выключенной опцией, сохраняет этот запрет.
+**Рельеф, пещеры и вода**
 
-### Горы, биомы и берега
+- Сглажены повторяющиеся кочки на сухих склонах и смягчены края невысоких уступов. Неглубокие входы в карстовые пещеры точнее следуют направлению тоннеля.
+- За пляжами стало меньше одиночных ям, а в мелких бухтах — сухих выступов. Вода заполняет просветы у морского дна и на входах в затопленные гроты.
+- В местах слияния ручьёв стало меньше резких перепадов воды. Узкие потоки реже поднимаются над руслом, а берега у устьев стали положе. В каскадах каждый водопад учитывает уровень воды в чаше под ним.
 
-- Уточнены границы сухих горных и высокогорных биомов, переходы на прохладных горных склонах, горная влажность и края вишнёвых рощ; сглажены одиночные выступы на границах сухих и умеренных биомов.
-- На открытых ветреных берегах добавлены невысокие прибрежные холмики, на сухой границе песчаных пляжей — естественный переход песка в дёрн, выровнены мелкие замкнутые прибрежные впадины и смягчены кромки береговых отмелей.
+**Генерация**
 
-### Вода, опоры рельефа и генерация
-
-- Уточнены уровни выхода из чаш под водопадами и их боковые склоны, усилена проверка опор гравия и вьющихся растений, а также оптимизированы расчёт озёрных впадин, проходы проверки опор и предварительная оценка конкуренции крон без изменения высот рельефа.
+- Сокращены повторные вычисления при обработке шумов, выборе блоков поверхности, заполнении озёр и планировании дорог между деревнями. Поиск биомов и размещение деревьев повторно используют временные буферы.
 
 ### Существующие миры
 
-Можно продолжать игру в текущем мире. Обновлённый плавный рендер древесины сразу заработает на уже выросших живых деревьях, а новая морфология деревьев, цветочные группы и уточнения гор и берегов проявятся при генерации новых чанков. Уже созданные чанки сохраняются. Перед обновлением сделайте резервную копию сохранения.
+Можно продолжить игру в прежнем мире. Перед обновлением сделайте резервную копию. Изменения рельефа и воды появятся в новых чанках. На границе со старой территорией возможны перепады высоты. Изменения формы деревьев действуют при генерации и дальнейшем росте. При загрузке мира уже выросшие деревья сохраняют свою форму.
 
 ### Установка
 
-Потребуются **Java 25+**, **Fabric Loader 0.20.1+** и Fabric API для вашей версии Minecraft из таблицы выше. Закройте игру и остановите сервер. Удалите прежний JAR FreshGenerator из папки `mods` на клиенте и сервере. Положите туда только JAR для вашей версии Minecraft. В Fabric версия отображается как `1.0.7`.
+Потребуются **Java 25+**, **Fabric Loader 0.20.1+** и Fabric API для вашей версии Minecraft из таблицы выше. Закройте игру и остановите сервер. Замените прежний JAR FreshGenerator в папке `mods` на клиенте и сервере, даже если у вас уже установлена 1.0.7. Для каждой сборки игры нужен только один файл. В Fabric версия отображается как `1.0.7+Release`.
 
 **SHA-256**
 
-- 26.4.1 · `f31f337e66896f31eca0d91e5eb855865ebfb8fd470371b1628c644c2c8707be`
-- 26.4 · `af9d80165c683c3172aa048096037a38f2986214b3024f3128adbcd8298c2937`
+- 26.4.1 · `59b20aded88735ae9fd276a37e8ed78f50dd8b36f7224ff30bbde00fb27c0015`
+- 26.4 · `1e120fb392ff102aadaa6505d5cef5ab1e25b2c29b87d78c425a7d2beb68f8aa`

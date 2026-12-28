@@ -251,28 +251,30 @@ public final class LiveTreeGrowthRuntime {
                 || !dev.freshgenerator.underground.FreshWorldSettings.supportsLivingTrees(level,level.getLevel().getChunkSource().getGenerator())
                 || !level.hasChunkAt(origin) || !level.ensureCanWrite(origin)
                 || DynamicRootySoilBlock.Substrate.from(level.getBlockState(origin.below()))==null)return null;
-        var buffer=new LocalTreeBuffer(level,origin,species,site,protection,false,Set.of(),Set.of());
-        var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);
-        TreeVoxelGraph graph=solver.growTo(targetPulses);
-        if(graph.size()==0 || graph.leafCount()==0)return null;
-        int maxWoodY=0, branchNodes=0, maxHorizSpan=0;
-        for(int i=0;i<graph.size();i++) {
-            var k=graph.kind(i);
-            if(k==TreeVoxelGraph.Kind.ROOT)continue;
-            maxWoodY=Math.max(maxWoodY,graph.y(i));
-            if(k==TreeVoxelGraph.Kind.BRANCH)branchNodes++;
-            maxHorizSpan=Math.max(maxHorizSpan,Math.max(Math.abs(graph.x(i)),Math.abs(graph.z(i))));
+        try(var scratch=LocalTreeBuffer.Lookups.acquire()) {
+            var buffer=new LocalTreeBuffer(level,origin,species,site,protection,false,Set.of(),Set.of(),scratch);
+            var solver=new TreeGrowthSolver(species,site,individualSeed(level.getSeed(),origin,species),buffer);
+            TreeVoxelGraph graph=solver.growTo(targetPulses);
+            if(graph.size()==0 || graph.leafCount()==0)return null;
+            int maxWoodY=0, branchNodes=0, maxHorizSpan=0;
+            for(int i=0;i<graph.size();i++) {
+                var k=graph.kind(i);
+                if(k==TreeVoxelGraph.Kind.ROOT)continue;
+                maxWoodY=Math.max(maxWoodY,graph.y(i));
+                if(k==TreeVoxelGraph.Kind.BRANCH)branchNodes++;
+                maxHorizSpan=Math.max(maxHorizSpan,Math.max(Math.abs(graph.x(i)),Math.abs(graph.z(i))));
+            }
+            if(targetPulses>=10 && site.heightLimit(species)>=7 && maxWoodY<3)return null;
+            if(rejectChokedPole) {
+                if(maxWoodY>=5 && (branchNodes<3 || (maxWoodY>=6 && maxHorizSpan<2)))return null;
+                // Natural stem-exclusion: a canopy-stratum tree crushed well below half its intended stature underneath a
+                // dominant neighbour cannot cram a full multi-bough crown under the canopy (keeps ~1.0.5 stand spacing & shader FPS).
+                if(targetPulses>=18 && site.heightLimit(species)>=14 && species!=TreeSpecies.AZALEA
+                        && (maxWoodY<6 || (solver.stalledBelowLeader()
+                                && maxWoodY<Math.min(13,(int)Math.round(solver.intendedHeight()*0.55)))))return null;
+            }
+            int stage=lockMature ? 15 : stageAt(targetPulses);
+            return buffer.stage(graph,stage,false) && buffer.flush() ? graph : null;
         }
-        if(targetPulses>=10 && site.heightLimit(species)>=7 && maxWoodY<3)return null;
-        if(rejectChokedPole) {
-            if(maxWoodY>=5 && (branchNodes<3 || (maxWoodY>=6 && maxHorizSpan<2)))return null;
-            // Natural stem-exclusion: a canopy-stratum tree crushed well below half its intended stature underneath a
-            // dominant neighbour cannot cram a full multi-bough crown under the canopy (keeps ~1.0.5 stand spacing & shader FPS).
-            if(targetPulses>=18 && site.heightLimit(species)>=14 && species!=TreeSpecies.AZALEA
-                    && (maxWoodY<6 || (solver.stalledBelowLeader()
-                            && maxWoodY<Math.min(13,(int)Math.round(solver.intendedHeight()*0.55)))))return null;
-        }
-        int stage=lockMature ? 15 : stageAt(targetPulses);
-        return buffer.stage(graph,stage,false) && buffer.flush() ? graph : null;
     }
 }

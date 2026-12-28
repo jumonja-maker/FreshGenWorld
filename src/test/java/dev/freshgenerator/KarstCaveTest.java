@@ -142,6 +142,45 @@ class KarstCaveTest {
         v.put("noise:" + K + "ramp_cross", 1.); assertTrue(body(v, KarstModel.UPPER_C) < 0, "joins the upper level");
         v.put("noise:" + K + "ramp", -1.); v.put("noise:" + K + "ramp_cross", 0.); assertTrue(body(v, 108) > 0, "outside the entrance region");
     }
+    @Test void approachingTheSideOfACoveredRampDoesNotSplitItsRoof() {
+        // Savanna, seed 7600412963615293143. The local cross noise at (296,0)
+        // indicated an open gorge, although the gallery axis was still covered.
+        var v = world(110.66609);
+        plan(v, .043802492);
+        v.put("gradx:" + K + "plan_a", .0075);
+        v.put("noise:" + K + "ramp", .61166537);
+        v.put("noise:" + K + "ramp_cross", KarstModel.RAMP_FLAT + 7.02455 / KarstModel.RAMP_DROP);
+        v.put("gradx:" + K + "ramp_cross", -.00207);
+        assertTrue(body(v, 108) > 0, "roof above the outer edge");
+        assertTrue(body(v, 97) < 0, "passage remains below the roof");
+        plan(v, 0);
+        assertTrue(body(v, 108) < 0, "a genuine shallow entrance stays open");
+    }
+
+    @Test void lowDryScarpRoundsItsLipButKeepsThePlateauAndHighFalls() {
+        String landscape = P + "landscape/", scarp = landscape + "escarpment/";
+        var v = world(110);
+        v.put(scarp + "mask", 1.);
+        v.put(scarp + "level", 110.);
+        v.put(scarp + "arid", 1.);
+        v.put(scarp + "drop", 16.);
+        var height = new JsonPrimitive(scarp + "height");
+        double previous = Double.NEGATIVE_INFINITY;
+        for (int i = -10; i <= 3; i++) {
+            v.put(landscape + "pre_landform", 110. + i);
+            double h = eval(height, v);
+            assertTrue(h > previous);
+            if (i > -10) assertTrue(h - previous < 6., "single corner jump at " + i);
+            previous = h;
+        }
+        assertEquals(129., previous, 1e-6);
+        v.put(scarp + "drop", 26.);
+        v.put(landscape + "pre_landform", 109.75);
+        double foot = eval(height, v);
+        v.put(landscape + "pre_landform", 110.25);
+        assertTrue(eval(height, v) - foot > 16., "high waterfall lip retained");
+    }
+
     @Test void inclinedEntranceHasNoThinRoof() {
         // User's world 28.11 (X-1580 Z3958): 1-4 blocks of earth over 12 blocks of void on a slope. Every depth of the
         // entrance either opens to the sky or keeps at least RAMP_ROOF_MIN blocks of roof over the passage.

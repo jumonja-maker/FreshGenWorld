@@ -6,6 +6,39 @@ import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HydroModelTest {
+    @Test void consecutiveFallsUseTheirOwnTailwaterAndRetainTheRockLip() {
+        // X595, Z-655..-619, seed 7600412963615293143. The old single-fall
+        // gate left both bowls one block above their receiving channels.
+        int[] w = {162,161,161,161,159,158,158,157,156,153,153,153,153,153,152,152,152,152,152,
+                151,151,150,150,149,144,144,144,144,144,143,143,143,143,143,143,143,142,142,142};
+        double[] bed = Arrays.stream(w).mapToDouble(y -> y - 1).toArray();
+        assertEquals(153, HydroReach.alignPlungeOutlet(w, bed, 9, 4.53, 16), "no room before next crest");
+        assertEquals(152, HydroReach.alignPlungeOutlet(w, bed, 9, 4.53, 23));
+        assertEquals(143, HydroReach.alignPlungeOutlet(w, bed, 24, 4.81, w.length));
+        assertEquals(156, w[8]);
+        assertEquals(149, w[23]);
+        for (int i = 9; i < 15; i++) assertEquals(152, w[i]);
+        for (int i = 24; i < 30; i++) assertEquals(143, w[i]);
+        var p = new HydroReach.Profile(w, bed, new double[0], new double[0], new double[0],
+                new double[0], new double[0], new double[0], new double[0], new int[0], new int[0], 20);
+        assertEquals(154, p.sourceAt(8.1, 156, 153.59, HydroReach.INTO_CHANNEL), "deep approach follows the bed");
+        assertEquals(149, p.sourceAt(23.1, 149, 148.35, HydroReach.INTO_CHANNEL), "real cliff");
+        assertEquals(151, p.sourceAt(18.1, 152, 151.12, HydroReach.INTO_CHANNEL), "one-block riffle");
+        assertEquals(152, p.sourceAt(11.1, 152, 150.43, HydroReach.INTO_CHANNEL), "level pool");
+    }
+
+    @Test void aLakeTributaryStillHasRifflesAboveTheBackwater() {
+        // X584 Z-619 is 11.44 blocks along the west branch, well above the lake.
+        int[] w = {150,149,149,149,148,148,147,147,146,146,145,145,144,144,143,143,142,142,142};
+        var p = new HydroReach.Profile(w, new double[w.length], new double[0], new double[0], new double[0],
+                new double[0], new double[0], new double[0], new double[0], new int[0], new int[0], 8);
+        assertEquals(144, p.sourceAt(11.44, 145, 144.2, HydroReach.INTO_LAKE));
+        assertEquals(144, p.sourceAt(12.38, 144, 143.8, HydroReach.INTO_LAKE));
+        assertEquals(143, p.sourceAt(13.37, 144, 140.3, HydroReach.INTO_LAKE));
+        assertEquals(143, p.sourceAt(15.2, 143, 142.1, HydroReach.INTO_LAKE));
+        assertEquals(142, p.sourceAt(16.5, 142, 139.1, HydroReach.INTO_LAKE));
+    }
+
     @Test void plungePoolMeetsItsOutletWithoutPerchedSourceRows() {
         // Two tributaries of seed 7600412963615293143. The first is a continuous
         // descent, the second has an isolated one-block lip at the wide end.

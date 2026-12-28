@@ -54,6 +54,19 @@ class MaterialGradientParityTest {
         }
     }
 
+    @Test void alternatingOutsideAndInsideTheGradientNeverReusesAStaleDecision() {
+        var c = context();
+        var factory = new XoroshiroPositionalRandomFactory(17L, -31L);
+        var gradient = MaterialRuleOptimizer.Gradient.create(c, 0, 8, factory);
+        assertNotNull(gradient);
+        for (int y : new int[]{1, 319, 7, -112, 0, 5, 8, 4, 0, 1, 8, 7}) {
+            c.updateY(0, 0, 0, y);
+            boolean expected = y <= 0 || y < 8 && factory.at(0, y, 0).nextFloat() < Mth.map(y, 0, 8, 1.0, 0.0);
+            assertEquals(expected, gradient.test());
+            assertEquals(expected, gradient.test());
+        }
+    }
+
     @Test void leavesCustomFactoryOnOriginalPath() {
         var custom = new XoroshiroPositionalRandomFactory(12L, 30L) {};
         assertNull(MaterialRuleOptimizer.Gradient.create(context(), 0, 8, custom));

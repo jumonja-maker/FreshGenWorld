@@ -21,10 +21,90 @@ final class CoastalBanks {
     private static final int RUN = 28;
     private record Shelf(int x, int z, double distance, double weight) {}
     private final AtomicReferenceArray<Shelf> shelf = new AtomicReferenceArray<>(4096);
+    private static final int POCKET_LIMIT = 16, POCKET_FLOOR = HydroModel.SEA_WATER - 12;
+    private static final double BACKSHORE = SEA_LEVEL + .4;
+    private record Pocket(int x, int z, double target) {}
+    private final AtomicReferenceArray<Pocket> pockets = new AtomicReferenceArray<>(4096);
 
     CoastalBanks(BaseTerrain ground, long seed) {
         this.ground = ground;
         exposure = new GradientNoise(seed ^ 0x434f415354L);
+    }
+
+    // A few shelf nodes can be stranded behind the beach ridge. Interpolating
+    // them as open seafloor cuts a square well up to 15 blocks below the rim.
+    // Work on the original lattice, before the shallow-water ramp. Keep deeper
+    // pockets wet and only round off tiny one-block hollows on the dry beach.
+    void backshore(int x, int z, HydroField.Column c) {
+        // Blending two unchanged valley floors can round one ULP below the
+        // input. Do not leave a full-depth pit at that one column.
+        if (Math.abs(c.terrain - c.base) > Math.ulp(c.base) || c.base < POCKET_FLOOR || c.base >= BACKSHORE
+                || c.seaFree || c.kind != HydroField.NONE
+                || c.water != HydroModel.NO_WATER || c.playa != HydroModel.NO_WATER || c.hold != HydroModel.NO_WATER
+                || c.wetDistance <= 6) return;
+        int a = x & -STEP, b = z & -STEP;
+        double u = (x-a) / (double) STEP, v = (z-b) / (double) STEP;
+        double nw = target(a,b), ne = target(a+STEP,b), sw = target(a,b+STEP), se = target(a+STEP,b+STEP);
+        double goal = Math.max(Math.max(nw, ne), Math.max(sw, se));
+        if (goal > HydroModel.SEA_WATER && c.base <= HydroModel.SEA_WATER - 2) return;
+        if (goal <= c.base || !ground.inputs().coastalBank(x,z) || ground.inputs().riftShore(x,z)) return;
+        // Weight only the contributing corners. The low side of a cell can
+        // touch a different water body across a dry diagonal saddle.
+        double strength = (1-v)*((nw == goal ? 1-u : 0) + (ne == goal ? u : 0))
+                + v*((sw == goal ? 1-u : 0) + (se == goal ? u : 0));
+        double weight = goal == BACKSHORE ? smooth(0,.5,strength) : .65 * strength;
+        c.terrain += (goal-c.base) * weight * smooth(6,14,c.wetDistance);
+    }
+
+    private double target(int x, int z) {
+        double h = ground.corner(x,z);
+        if (h >= BACKSHORE || h < POCKET_FLOOR) return 0;
+        int slot = ((x >> 2) & 63) | (((z >> 2) & 63) << 6);
+        Pocket p = pockets.get(slot);
+        if (p != null && p.x == x && p.z == z) return p.target;
+        double goal = h <= HydroModel.SEA_WATER ? pocketTarget(x,z,h) : rimTarget(x,z);
+        pockets.set(slot, new Pocket(x,z,goal));
+        return goal;
+    }
+
+    // Include the low, already dry lip of a tiny pocket or raising its centre
+    // alone leaves a one-block trench around it. Do not recurse through dry nodes.
+    private double rimTarget(int x, int z) {
+        for (int k = 0; k < 4; k++) {
+            int px = x + (k == 0 ? STEP : k == 1 ? -STEP : 0);
+            int pz = z + (k == 2 ? STEP : k == 3 ? -STEP : 0);
+            if (ground.corner(px,pz) <= HydroModel.SEA_WATER && target(px,pz) == BACKSHORE) return BACKSHORE;
+        }
+        return 0;
+    }
+
+    private double pocketTarget(int x, int z, double h) {
+        int[] xs = new int[POCKET_LIMIT], zs = new int[POCKET_LIMIT];
+        xs[0] = x; zs[0] = z;
+        double low = h, rim = h;
+        int count = 1;
+        for (int i = 0; i < count; i++) {
+            next: for (int k = 0; k < 4; k++) {
+                int px = xs[i] + (k == 0 ? STEP : k == 1 ? -STEP : 0);
+                int pz = zs[i] + (k == 2 ? STEP : k == 3 ? -STEP : 0);
+                for (int j = 0; j < count; j++) if (xs[j] == px && zs[j] == pz) continue next;
+                double n = ground.corner(px,pz);
+                if (n < POCKET_FLOOR || n > SEA_LEVEL + 7) return 0;
+                if (n > HydroModel.SEA_WATER) {
+                    rim = Math.max(rim,n);
+                    continue;
+                }
+                if (count == POCKET_LIMIT) return 0;
+                low = Math.min(low,n);
+                xs[count] = px; zs[count++] = pz;
+            }
+        }
+        if (rim < SEA_LEVEL + 1.5 || rim-low < 3.5) return 0;
+        for (int i = 0; i < count; i++) {
+            if (ground.inputs().seaFree(xs[i],zs[i]) || !ground.inputs().coastalBank(xs[i],zs[i])
+                    || ground.inputs().riftShore(xs[i],zs[i])) return 0;
+        }
+        return count <= 4 && low > HydroModel.SEA_WATER - 2 ? BACKSHORE : HydroModel.SEA_WATER;
     }
 
     // Sample existing drainage corners only. No chunk reads or recursive water queries.
@@ -91,9 +171,22 @@ final class CoastalBanks {
 
     void shallows(int x, int z, HydroField.Column c) {
         double h = c.terrain;
-        if (h <= SHELF_BOTTOM || h >= HydroModel.SEA_WATER || h != c.base || c.seaFree
+        if (h <= SHELF_BOTTOM || h >= SEA_LEVEL || h != c.base || c.seaFree
                 || c.kind != HydroField.NONE || c.water != HydroModel.NO_WATER
                 || c.playa != HydroModel.NO_WATER || c.wetDistance <= 6) return;
+        if (h >= HydroModel.SEA_WATER) {
+            // A lone interpolation corner barely above the waterline becomes a square
+            // of dry soil in the inlet. Preserve even diagonal bars and offshore forms.
+            if (h == HydroModel.SEA_WATER || ((x | z) & (STEP - 1)) != 0
+                    || c.hold != HydroModel.NO_WATER) return;
+            for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+                if (dx == 0 && dz == 0) continue;
+                if (ground.at(x + dx, z + dz) > HydroModel.SEA_WATER) return;
+            }
+            if (ground.inputs().coastalBank(x, z) && !ground.inputs().riftShore(x, z))
+                c.terrain = HydroModel.SEA_WATER - .06;
+            return;
+        }
         int a = x & -STEP, b = z & -STEP;
         Shelf nw = margin(a,b), ne = margin(a+STEP,b), sw = margin(a,b+STEP), se = margin(a+STEP,b+STEP);
         double u = (x - a) / (double) STEP, v = (z - b) / (double) STEP;

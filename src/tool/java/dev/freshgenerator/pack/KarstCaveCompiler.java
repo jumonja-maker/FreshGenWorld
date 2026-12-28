@@ -169,7 +169,26 @@ public final class KarstCaveCompiler {
         String rampN = g.node("ramp_noise", cache(noise("ramp", 0)));
         // Depth in blocks grows with |cross| (distance along the gallery) and stops at the
         // upper level: reaching it does not depend on the local noise amplitude.
-        String rampD = g.node("ramp_depth", cache(clamp(mul(sub(abs(noise("ramp_cross", 0)), RAMP_FLAT), RAMP_DROP), 0, 400)));
+        String localDepth = g.node("ramp_local_depth", cache(rampDepth(noise("ramp_cross", 0))));
+        // Decide whether a roof has collapsed along the gallery, not across it. When
+        // its axis follows the threshold, a single open corner of the 4-block grid
+        // used to split a solid hillside for dozens of blocks beside a covered tunnel.
+        // Project the cross noise onto the nearest point of the gallery's tangent.
+        // Limit the shift on flat joints and blend back to the original deep passage.
+        JsonObject offset = clamp(mul(-1, distA), -8, 8);
+        JsonObject projected = noise("ramp_cross", 0);
+        projected.add("shift_x", mul(offset, nAx));
+        projected.add("shift_z", mul(offset, nAz));
+        JsonObject fade = spline(localDepth, new double[][]{{12, 1, 0}, {24, 0, 0}});
+        JsonObject section = add(localDepth, mul(fade, sub(rampDepth(projected), localDepth)));
+        // Only sample the gradient near a possible opening. Below the gate or
+        // outside the gallery the ramp is solid at all depths in this band.
+        JsonObject near = obj("type", "minecraft:range_choice", "input", gaU,
+                "min_inclusive", -.08, "max_exclusive", .08, "when_in_range", section, "when_out_of_range", localDepth);
+        JsonObject active = obj("type", "minecraft:range_choice", "input", rampN,
+                "min_inclusive", .4, "max_exclusive", 1.0e6, "when_in_range", near, "when_out_of_range", localDepth);
+        String rampD = g.node("ramp_depth", cache(obj("type", "minecraft:range_choice", "input", localDepth,
+                "min_inclusive", 0, "max_exclusive", 24, "when_in_range", active, "when_out_of_range", localDepth)));
         String rampY = g.node("ramp_centre", max(lU, sub(sub(H, 3), rampD)));
         // User's world 28.11 (seed -7619043456018333048 X-1580 Z3958): where the passage runs across a steep slope its
         // roof followed the surface of each column - 1-4 blocks of earth over 12 blocks of void, broken open sideways on
@@ -235,6 +254,9 @@ public final class KarstCaveCompiler {
         output.putAll(staged);
     }
 
+    private static JsonObject rampDepth(JsonObject cross) {
+        return clamp(mul(sub(abs(cross), RAMP_FLAT), RAMP_DROP), 0, 400);
+    }
     private static JsonObject tube(String a, String b, String level, String swell, String hall, String rough, double w, double half, double dome, double floor) {
         JsonElement inv = mul(swell, 1 / w);
         JsonElement plan = min(square(mul(a, inv)), square(mul(b, inv)));

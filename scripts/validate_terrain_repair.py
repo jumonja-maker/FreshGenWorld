@@ -12,7 +12,7 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = '1.0.7'
+VERSION = '1.0.7+Release'
 MINECRAFT_VERSION = '26.4.1'
 API_FLOORS = {'26.4': '>=0.169.0', '26.4.1': '>=0.170.0'}
 CANDIDATE = ROOT / f'build/libs/FreshGenerator-Fabric-{MINECRAFT_VERSION}-{VERSION}.jar'
@@ -27,7 +27,7 @@ DATA = 'data/freshgenerator/worldgen/density_function/highlands_v2/'
 CLASS = 'dev/freshgenerator/'
 MANIFEST = 'freshgenerator-worldgen-manifest.json'
 OCEAN = 'data/freshgenerator/worldgen/noise/highlands_v2/ocean/'
-KARST_ADDED = ('pothole_depth', 'pothole_shift_cross', 'pothole_shift_plan', 'pothole_noise', 'doline_noise', 'junction_sin',
+KARST_ADDED = ('ramp_local_depth', 'pothole_depth', 'pothole_shift_cross', 'pothole_shift_plan', 'pothole_noise', 'doline_noise', 'junction_sin',
                'plan_a_distance', 'plan_b_distance', 'plan_a_grad2', 'plan_b_grad2', 'plan_a_gx', 'plan_a_gz', 'plan_b_gx', 'plan_b_gz',
                'plan_a_inverse_gradient', 'plan_b_inverse_gradient', 'plan_a_nx', 'plan_a_nz', 'plan_b_nx', 'plan_b_nz',
                'pothole_phase', 'junction_det', 'junction_inverse_det', 'junction_dx', 'junction_dz', 'pothole_junction_noise', 'doline_junction_noise',
@@ -115,6 +115,7 @@ WORLD_ADDED = frozenset({'data/freshgenerator/dimension_type/overworld.json', DA
                          DATA + 'landscape/climate/zone_temperature_unstretched.json', DATA + 'landscape/climate/surface_temperature_base.json',
                          DATA + 'landscape/climate/ecotone_noise.json', DATA + 'landscape/climate/local_relief.json',
                          'data/freshgenerator/worldgen/noise/highlands_v2/landscape/climate/ecotone_noise.json'}
+                        | {CLASS + 'mixin/ChunkClimateBufferMixin.class'}
                         # user request 29.11: the deep ocean (abyss target floor, read-once root, cut) and monuments on the floor
                         | {DATA + 'ocean/' + n + '.json' for n in ('abyss', 'base', 'cut')}
                         | {CLASS + n + '.class' for n in ('mixin/MonumentFloorMixin', 'mixin/MonumentRoomsMixin', 'ocean/MonumentFloor')}
@@ -193,7 +194,7 @@ UNDERGROUND_PACKAGES = (CLASS + 'underground/', CLASS + 'core/Kimberlite', CLASS
                         CLASS + 'mixin/StructureCaveBiomeMixin')
 HYDRO_CHANGED = frozenset({DATA + n + '.json' for n in ('base_offset', 'cave_access/land', 'coherent/surface_density', 'preliminary_surface_level',
                                                          'karst/entrance_allow', 'karst/entrance_deep', 'karst/entrance_depth', 'karst/entrance_flare',
-                                                         'karst/ramp_centre', 'karst/roof_guard')}
+                                                         'karst/ramp_centre', 'karst/ramp_depth', 'karst/roof_guard')}
                           | {CLASS + 'FreshGenerator.class', 'freshgenerator.mixins.json'}
                           # audit 23.11: village grading reads the water level of rivers and lakes
                           | {CLASS + 'village/VillageTerrainPlan.class'})
@@ -620,6 +621,14 @@ def validate(candidate=CANDIDATE, baseline=None, build_dir=ROOT / 'build', minec
         require(all(s in giant for s in (P + 'ridges_folded', P + 'landscape/land', P + 'landscape/province', P + 'landscape/giant_noise', '-0.65', '-0.95', '0.3')),
                 'Giant uplift: regional base, wide valley clearance and broad ridge window')
         require(decode(DATA + 'ecotone/biome_depth.json') == old_depth, 'A11 deferred: biome depth stays exactly 0.9.0')
+        local_depth = P + 'karst/ramp_local_depth'
+        ramp = decode(DATA + 'karst/ramp_depth.json')['input']
+        require(ramp['type'] == 'minecraft:range_choice' and ramp['input'] == local_depth
+                and ramp['max_exclusive'] == 24 and ramp['when_out_of_range'] == local_depth,
+                'Deep galleries must retain their local ramp depth')
+        projected = json.dumps(ramp['when_in_range'])
+        require('shift_x' in projected and 'shift_z' in projected and P + 'karst/ramp_cross' in projected,
+                'Shallow entrance depth must follow the gallery axis')
         pothole = json.dumps(decode(DATA + 'karst/pothole.json'))
         require(P + 'karst/pothole_shift_cross' in pothole and P + 'karst/pothole_shift_plan' in pothole, 'Pothole pitches not wired')
         choice = decode(DATA + 'karst/pothole.json')['left']['left']['left']

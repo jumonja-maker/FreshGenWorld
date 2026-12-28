@@ -2014,6 +2014,27 @@ public final class HydroModel {
         }
     }
 
+    /** Two tributaries can end at the same dry pit: one enters the basin on
+     * its last edge, the other already belongs to the basin and is marked
+     * INTO_LAKE. They meet at the pit's level, not at the distant shore.
+     * Read node levels only: a reach profile may itself be asking for this. */
+    int sharedPitLevel(HydroReach incoming) {
+        long pit = incoming.to;
+        if (incoming.end != HydroReach.INTO_LAKE || receiver(pit) != PIT
+                || channel(pit) != 2 || down(pit) != BASIN_FLAG) return NO_WATER;
+        Group basin = basinOf(incoming.from);
+        if (basin == null || !basin.isInterior(pit) || basinOf(pit) != basin
+                || water(basin) == NO_WATER || basin.mask.distance(x(pit), z(pit)) <= 1) return NO_WATER;
+        HydroReach donor = wetPitDonor(pit);
+        if (donor == null || donor.intoSink(this)) return NO_WATER;
+        int stage = (int) Math.floor(water(pit));
+        int last = donor.px.length - 1;
+        if (stage <= basin.mask.level || water(incoming.from) < stage
+                || Math.hypot(incoming.px[incoming.px.length - 1] - donor.px[last],
+                              incoming.pz[incoming.pz.length - 1] - donor.pz[last]) > 2) return NO_WATER;
+        return stage;
+    }
+
     /** Built only after the basin's water mask is final. Never request a tile from here.
      * A reach with a basin receiver starts at an interior node with an incoming donor. */
     HydroOutlet[] inlets(Group g) {
@@ -2028,9 +2049,12 @@ public final class HydroModel {
             boolean pit = receiver(u) == PIT;
             HydroReach r = pit ? wetPitDonor(u) : reach(u);
             if (r == null || !pit && r.end != HydroReach.INTO_LAKE) continue;
+            // The pit donor already continues from this junction to the shore.
+            if (!pit && sharedPitLevel(r) != NO_WATER) continue;
             HydroOutlet inlet = HydroOutlet.inlet(this, g, r);
             if (inlet != null) list.add(inlet);
         }
+        HydroOutlet.joinInflows(list);
         // Pure, immutable plans. Concurrent first readers may duplicate the calculation rather
         // than wait on a basin lock while resolving another basin upstream.
         return g.inlets = list.toArray(HydroOutlet[]::new);

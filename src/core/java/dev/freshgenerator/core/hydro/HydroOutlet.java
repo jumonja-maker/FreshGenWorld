@@ -35,7 +35,7 @@ public final class HydroOutlet {
         length = half = ax = az = bx = bz = minX = minZ = maxX = maxZ = 0; depth = 0;
     }
 
-    private HydroOutlet(double[] px, double[] pz, double half, int[] water, int depth) {
+    HydroOutlet(double[] px, double[] pz, double half, int[] water, int depth) {
         this.px = px; this.pz = pz; this.half = half; this.water = water; this.depth = depth;
         int n = px.length;
         s = new double[n];
@@ -161,6 +161,43 @@ public final class HydroOutlet {
         }
         // A horizontal backwater may be sampled from either end.
         return new HydroOutlet(path[0], path[1], half, new int[]{mask.level}, Math.max(1, reach.d1));
+    }
+
+    /** A second high pit may reach an existing descending inlet on the way
+     * to the very same shore. End its cut at the first shared wet centre,
+     * otherwise the two independently smoothed tails split again downstream.
+     * Keep the original order for column ownership, shortest routes first
+     * for junctions. Flat backwaters run the opposite way and are excluded. */
+    static void joinInflows(ArrayList<HydroOutlet> paths) {
+        if (paths.size() < 2) return;
+        ArrayList<Integer> order = new ArrayList<>();
+        for (int i = 0; i < paths.size(); i++) if (paths.get(i).water.length > 1) order.add(i);
+        order.sort(java.util.Comparator.comparingDouble(i -> paths.get(i).length));
+        for (int a = 1; a < order.size(); a++) {
+            int index = order.get(a);
+            HydroOutlet branch = paths.get(index);
+            int last = branch.px.length - 1;
+            for (int b = 0; b < a; b++) {
+                HydroOutlet stem = paths.get(order.get(b));
+                if (branch.bx != stem.bx || branch.bz != stem.bz) continue;
+                for (int i = 1; i < last && branch.s[i] < branch.length - 4; i++) {
+                    double x = branch.px[i], z = branch.pz[i];
+                    int stage = branch.water[(int) Math.round(branch.s[i])];
+                    if (stage > stem.water[0]) continue;
+                    for (int j = 0; j < stem.px.length; j++) {
+                        double dx = x - stem.px[j], dz = z - stem.pz[j];
+                        if (dx * dx + dz * dz > 1 || stage != stem.water[(int) Math.round(stem.s[j])]) continue;
+                        last = i;
+                        break;
+                    }
+                }
+            }
+            if (last < branch.px.length - 1) {
+                paths.set(index, new HydroOutlet(Arrays.copyOf(branch.px, last + 1),
+                        Arrays.copyOf(branch.pz, last + 1), branch.half,
+                        Arrays.copyOf(branch.water, (int) Math.round(branch.s[last]) + 1), branch.depth));
+            }
+        }
     }
 
     /** The lowest way from the lake to the river start through the lattice region of the basin (a shortest path whose

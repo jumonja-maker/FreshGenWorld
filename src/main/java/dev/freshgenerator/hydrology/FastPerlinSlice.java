@@ -9,10 +9,10 @@ import net.minecraft.world.level.levelgen.synth.PerlinNoise;
 
 /** Bit-exact specialized 2D slice evaluators for {@code NoiseStack$Perlin} at a constant Y (default {@code y == 0})
  * or constant {@code z == 0} ({@code shift_b}).
- * <p>Precomputes per-octave Y-permuted tables ({@code permY0/permY1}), 512-byte unmasked gradient indices,
+ * <p>Precomputes per-octave Y-permuted tables ({@code permY0/permY1}), packed pairs of 4-bit gradient indices,
  * {@code gy * dy} / {@code gy * (dy - 1)} dot terms, and {@code smoothstep(dy)}, cutting per-octave table lookups
- * from 14 masked loads + 8 object dereferences + 24 int-to-float conversions down to 4 table loads + 4 adjacent byte
- * pairs + branchless scalar floats while reproducing every IEEE-754 float operation of {@link PerlinNoise} identically. */
+ * from 14 masked loads + 8 object dereferences + 24 int-to-float conversions down to 4 table loads + 4 packed bytes
+ * + branchless scalar floats while reproducing every IEEE-754 float operation of {@link PerlinNoise} identically. */
 public final class FastPerlinSlice {
     private static final double HALF_ROUND_OFF = Math.nextDown(1.6777216E7);
     private static final double ROUND_OFF = 3.3554432E7;
@@ -78,11 +78,21 @@ public final class FastPerlinSlice {
         return d - Math.floor(d / ROUND_OFF + 0.5) * ROUND_OFF;
     }
 
+    // The two corners at z and z+1 always use consecutive permutation entries.
+    // Repeat the period so a sum of two 8-bit indices needs no wrap in the hot loop.
+    private static byte[] gradientPairs(byte[] perms) {
+        byte[] pairs = new byte[512];
+        for (int i = 0; i < 256; i++) {
+            pairs[i] = pairs[i + 256] = (byte) ((perms[i] & 15) | (perms[(i + 1) & 255] << 4));
+        }
+        return pairs;
+    }
+
     private static final class OctaveY {
         final double freq, offsetX, offsetZ;
         final float amp, sy;
         final short[] permY0, permY1;
-        final byte[] grad512;
+        final byte[] pairs;
         final float[] gyDy0, gyDy1;
 
         OctaveY(byte[] perms, double offsetX, double offsetY, double offsetZ, double freq, float amp, double constY) {
@@ -106,9 +116,7 @@ public final class FastPerlinSlice {
             py1[256] = py1[0];
             this.permY0 = py0;
             this.permY1 = py1;
-            byte[] gr = new byte[512];
-            for (int i = 0; i < 512; i++) gr[i] = (byte) (perms[i & 255] & 15);
-            this.grad512 = gr;
+            this.pairs = gradientPairs(perms);
             float[] gd0 = new float[16];
             float[] gd1 = new float[16];
             for (int g = 0; g < 16; g++) {
@@ -134,17 +142,12 @@ public final class FastPerlinSlice {
             int p10 = permY0[ix0 + 1] + iz0;
             int p01 = permY1[ix0] + iz0;
             int p11 = permY1[ix0 + 1] + iz0;
-            byte[] gr = this.grad512;
+            byte[] gr = this.pairs;
             float[] y0 = this.gyDy0;
             float[] y1 = this.gyDy1;
-            int g000 = gr[p00];
-            int g100 = gr[p10];
-            int g010 = gr[p01];
-            int g110 = gr[p11];
-            int g001 = gr[p00 + 1];
-            int g101 = gr[p10 + 1];
-            int g011 = gr[p01 + 1];
-            int g111 = gr[p11 + 1];
+            int a = gr[p00] & 255, b = gr[p10] & 255, c = gr[p01] & 255, d = gr[p11] & 255;
+            int g000 = a & 15, g100 = b & 15, g010 = c & 15, g110 = d & 15;
+            int g001 = a >>> 4, g101 = b >>> 4, g011 = c >>> 4, g111 = d >>> 4;
             float c000 = (GX[g000] * dx + y0[g000]) + GZ[g000] * dz;
             float c100 = (GX[g100] * dx1 + y0[g100]) + GZ[g100] * dz;
             float c010 = (GX[g010] * dx + y1[g010]) + GZ[g010] * dz;
@@ -166,7 +169,7 @@ public final class FastPerlinSlice {
     }
 
     /** Constant {@code z == 0} 2D slice (used by {@code ShiftNoiseFunction$ShiftB}: {@code get(z * 0.25, x * 0.25, 0.0)}).
-     * Collapses both Y and Z permutations into two 512-byte tables {@code gradZ0/gradZ1}. */
+     * Collapses both Y and Z permutations into a single table of gradient pairs. */
     public static final class Z0 {
         private final OctaveZ single;
         private final OctaveZ[] octaves;
@@ -216,7 +219,7 @@ public final class FastPerlinSlice {
             final double freq, offsetX, offsetY;
             final float amp, sz;
             final short[] perm257;
-            final byte[] gradZ0, gradZ1;
+            final byte[] pairs;
             final float[] gzDz0, gzDz1;
 
             OctaveZ(byte[] perms, double offsetX, double offsetY, double offsetZ, double freq, float amp) {
@@ -233,15 +236,12 @@ public final class FastPerlinSlice {
                 for (int i = 0; i < 256; i++) p257[i] = (short) (perms[i] & 255);
                 p257[256] = p257[0];
                 this.perm257 = p257;
-                byte[] gz0 = new byte[512];
-                byte[] gz1 = new byte[512];
-                for (int k = 0; k < 512; k++) {
-                    int py = perms[k & 255] & 255;
-                    gz0[k] = (byte) (perms[(py + iz) & 255] & 15);
-                    gz1[k] = (byte) (perms[(py + iz + 1) & 255] & 15);
+                byte[] gr = new byte[512];
+                for (int k = 0; k < 256; k++) {
+                    int p = ((perms[k] & 255) + iz) & 255;
+                    gr[k] = gr[k + 256] = (byte) ((perms[p] & 15) | (perms[(p + 1) & 255] << 4));
                 }
-                this.gradZ0 = gz0;
-                this.gradZ1 = gz1;
+                this.pairs = gr;
                 float[] gd0 = new float[16];
                 float[] gd1 = new float[16];
                 for (int g = 0; g < 16; g++) {
@@ -265,18 +265,12 @@ public final class FastPerlinSlice {
                 int iy0 = iy & 255;
                 int p0 = perm257[ix0] + iy0;
                 int p1 = perm257[ix0 + 1] + iy0;
-                byte[] z0 = this.gradZ0;
-                byte[] z1 = this.gradZ1;
+                byte[] gr = this.pairs;
                 float[] d0 = this.gzDz0;
                 float[] d1 = this.gzDz1;
-                int g000 = z0[p0];
-                int g010 = z0[p0 + 1];
-                int g100 = z0[p1];
-                int g110 = z0[p1 + 1];
-                int g001 = z1[p0];
-                int g011 = z1[p0 + 1];
-                int g101 = z1[p1];
-                int g111 = z1[p1 + 1];
+                int a = gr[p0] & 255, b = gr[p1] & 255, c = gr[p0 + 1] & 255, d = gr[p1 + 1] & 255;
+                int g000 = a & 15, g100 = b & 15, g010 = c & 15, g110 = d & 15;
+                int g001 = a >>> 4, g101 = b >>> 4, g011 = c >>> 4, g111 = d >>> 4;
                 float c000 = (GX[g000] * dx + GY[g000] * dy) + d0[g000];
                 float c100 = (GX[g100] * dx1 + GY[g100] * dy) + d0[g100];
                 float c010 = (GX[g010] * dx + GY[g010] * dy1) + d0[g010];

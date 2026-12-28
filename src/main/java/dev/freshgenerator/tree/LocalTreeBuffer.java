@@ -59,11 +59,34 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
     // A ±14-block window intersects at most 3x3 chunks. Availability is stable during one
     // synchronous pulse/decoration operation; do not query the chunk manager for every leaf.
     private final byte[] chunkAvailability=new byte[9];
-    private final int[] ground=new int[WIDTH*WIDTH], surface=new int[WIDTH*WIDTH], water=new int[WIDTH*WIDTH];
-    // Only the three lookup tables use local keys. Iteration over woody and leaf
-    // candidates determines write order, so those maps retain packed world positions.
-    private final Int2ObjectOpenHashMap<BlockState> observed=new Int2ObjectOpenHashMap<>();
-    private final Int2ByteOpenHashMap sunlight=new Int2ByteOpenHashMap(), foreign=new Int2ByteOpenHashMap();
+    // The solver reads thousands of positions for a single crown. Lend the lookup tables
+    // to one placement only. Never share the world, callbacks or ordered writes.
+    static final class Lookups implements AutoCloseable {
+        private static final ThreadLocal<Lookups> FREE = new ThreadLocal<>();
+        final int[] ground=new int[WIDTH*WIDTH], surface=new int[WIDTH*WIDTH], water=new int[WIDTH*WIDTH];
+        final Int2ObjectOpenHashMap<BlockState> observed=new Int2ObjectOpenHashMap<>();
+        final Int2ByteOpenHashMap sunlight=new Int2ByteOpenHashMap(), foreign=new Int2ByteOpenHashMap();
+
+        static Lookups acquire() {
+            Lookups slot=FREE.get();
+            if(slot==null)return new Lookups();
+            FREE.set(null); // A placement re-entering from a block callback gets its own tables.
+            return slot;
+        }
+        @Override public void close() {
+            // Discard oversized tables and any inner placement's spare. No references to block
+            // states or snapshots from a previous tree can survive in the retained slot.
+            if(observed.size()>8192 || sunlight.size()>2048 || foreign.size()>2048)return;
+            observed.clear();
+            sunlight.clear();
+            foreign.clear();
+            Arrays.fill(surface,0);
+            FREE.set(this);
+        }
+    }
+    private final int[] ground, surface, water;
+    private final Int2ObjectOpenHashMap<BlockState> observed;
+    private final Int2ByteOpenHashMap sunlight, foreign;
     private final LongOpenHashSet previous=new LongOpenHashSet();
     private final LinkedHashMap<BlockPos,BlockState> writes=new LinkedHashMap<>();
     private java.util.ArrayList<BlockPos> bambooCuts;
@@ -76,6 +99,13 @@ public final class LocalTreeBuffer implements TreeGrowthSolver.Space {
 
     LocalTreeBuffer(WorldGenLevel level,BlockPos base,TreeSpecies species,TreeSiteForces site,Protection protection,
                     boolean giant,Set<BlockPos> ownWood,Set<BlockPos> ownLeaves) {
+        this(level,base,species,site,protection,giant,ownWood,ownLeaves,new Lookups());
+    }
+
+    LocalTreeBuffer(WorldGenLevel level,BlockPos base,TreeSpecies species,TreeSiteForces site,Protection protection,
+                    boolean giant,Set<BlockPos> ownWood,Set<BlockPos> ownLeaves,Lookups scratch) {
+        ground=scratch.ground; surface=scratch.surface; water=scratch.water;
+        observed=scratch.observed; sunlight=scratch.sunlight; foreign=scratch.foreign;
         this.level=level; this.base=base.immutable(); this.species=species; this.site=site; this.protection=protection;
         this.giant=giant; this.ownWood=ownWood; this.ownLeaves=ownLeaves; family=WoodFamily.of(species);
         live=level instanceof ServerLevel;

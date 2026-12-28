@@ -187,12 +187,22 @@ public final class TreeSiteForces {
         return biome.equals("mangrove_swamp") ? WetlandTrees.launch(site) : 2;
     }
 
+    // Snow can reach the valley floor in a cold grove. Only a sheltered shoulder
+    // below the treeline can carry a full spruce through that snow cover.
+    private double groveShelter() {
+        return (1 - ramp(155, 195, site.y)) * (1 - ramp(.36, .62, exposure))
+                * (1 - ramp(.44, 1.05, slope)) * ramp(.12, .78, stand().disturbanceShield());
+    }
+
     public TreeEcotype ecotype(TreeSpecies species) {
         if (species == TreeSpecies.MANGROVE) return TreeEcotype.STILT;
         boolean hardy = species == TreeSpecies.BIRCH || species == TreeSpecies.SPRUCE || species == TreeSpecies.PINE;
         if (biome.equals("mire") && hardy) return TreeEcotype.BOG_DWARF;
         if ((hardy || alpine) && (snow > .84 && (alpine || exposure > .62)
-                || (biome.equals("tundra") || biome.equals("paramo")))) return TreeEcotype.KRUMMHOLZ;
+                || biome.equals("tundra") || biome.equals("paramo"))) {
+            if (species != TreeSpecies.SPRUCE || !biome.equals("grove") || groveShelter() <= .12)
+                return TreeEcotype.KRUMMHOLZ;
+        }
         if (exposure > .60 && (hardy || biome.startsWith("windswept_") || alpine
                 || species == TreeSpecies.ACACIA && biome.equals("arid_highlands"))) return TreeEcotype.FLAGGED;
         if (biome.equals("cloud_forest")) return TreeEcotype.CLOUD;
@@ -339,6 +349,20 @@ public final class TreeSiteForces {
                     ? WetlandTrees.height(site, h, groundwater, exposure, false) : h;
             default -> h;
         };
+        if (species == TreeSpecies.SPRUCE && !plantedGroup && type != TreeEcotype.OLD_GROWTH
+                && type != TreeEcotype.KRUMMHOLZ && !dry && !wet) {
+            if (biome.equals("grove") && snow > .84) {
+                // Blend back into the low wind-pruned form as shelter runs out.
+                double layer = upper ? 1 : st.stratum() == ForestStandModel.CanopyStratum.SUBCANOPY ? .66 : .30;
+                h = 3 + 2 * cohort + (9 + 5 * cohort + 4 * sIdx) * layer * groveShelter();
+            } else if (habitat == ForestHabitat.ALPINE_EDGE || habitat == ForestHabitat.COLD_OPEN) {
+                // These sites lack the woodland canopy bonus. Give sheltered trees
+                // room to grow above the lower tier, without lifting exposed ridges.
+                double shelter = (1 - ramp(.43, .78, exposure)) * (1 - ramp(135, 195, site.y))
+                        * ramp(.18, .70, st.disturbanceShield());
+                h *= 1 + (upper ? .38 : .18) * shelter;
+            }
+        }
         if (heightScale != 1.0) h *= heightScale;
         return Math.clamp((int) Math.round(h), 2, species.maxHeight());
     }

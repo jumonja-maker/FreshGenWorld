@@ -296,17 +296,26 @@ public final class HydroAquifer implements Aquifer {
                     return nativeFluidPicker.computeFluid(x, y, z).at(y);
                 }
                 BlockState state = nativeAquifer.computeSubstance(x, y, z, density);
-                // A native fluid cell may stop halfway through a small enclosed
-                // surface basin. Complete its water level only above the modelled
-                // bed. Underground voids and open water keep the native result.
+                // Native aquifer pressure can leave dry air and a stone divider
+                // across a narrow inlet. A grotto cuts below the modelled bed,
+                // but its mouth still needs the same surface water as the bay.
                 if (y <= HydroModel.SEA_WATER && y >= ground && seaLevel == HydroModel.SEA_LEVEL
                         && (state == null || state.isAir()) && water == HydroModel.NO_WATER
                         && column.kind == HydroField.NONE && !column.seaFree && !rift
-                        && lavaTop == Integer.MIN_VALUE && column.wetDistance > 6 && u == null) {
-                    if (basins == null) basins = BeachHollows.basinSearch();
-                    if (basins.enclosedSurface(field, x, z)) {
+                        && lavaTop == Integer.MIN_VALUE && column.wetDistance > 6
+                        && column.playa == HydroModel.NO_WATER && column.hold == HydroModel.NO_WATER) {
+                    if ((u == null || u.grottoes != null) && column.base < HydroModel.SEA_LEVEL
+                            && column.terrain > HydroModel.SEA_WATER - 12
+                            && field.model().terrain().inputs().coastalBank(x, z)) {
                         ours = true;
                         return WATER;
+                    }
+                    if (u == null) {
+                        if (basins == null) basins = BeachHollows.basinSearch();
+                        if (basins.enclosedSurface(field, x, z)) {
+                            ours = true;
+                            return WATER;
+                        }
                     }
                 }
                 // Native pressure can leave a barrier (null) in open air above a carved river.

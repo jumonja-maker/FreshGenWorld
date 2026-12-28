@@ -97,10 +97,18 @@ public final class MaterialRuleOptimizer {
             return (rng.nextLong() >>> 40) * 0x1p-24f;
         }
 
-        @Override protected boolean compute() {
+        @Override public boolean test() {
+            // Bedrock and deepslate are tested across the whole column. Only the transition
+            // needs LazyYCondition's per-position cache. Keep the vanilla lower-bound priority
+            // for coincident or inverted anchors, and read the rule context, not tryApply's Y.
             int y = context.blockY();
             if (y <= bottom) return true;
             if (y >= top) return false;
+            return super.test();
+        }
+
+        @Override protected boolean compute() {
+            int y = context.blockY();
             double chance = Mth.map(y, (double) bottom, top, 1.0, 0.0);
             return firstFloat(context.blockX(), y, context.blockZ()) < chance;
         }
