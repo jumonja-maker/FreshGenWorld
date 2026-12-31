@@ -113,7 +113,8 @@ public final class DynamicTreeWorldgen {
         var s=f.site();
         return TreeSiteForces.of(new TreeSiteForces.Site(s.seed(),s.x(),s.y(),s.z(),s.biome(),s.gx(),s.gz(),s.convexity(),
                 s.temperature(),s.moisture(),s.snowMargin(),s.wetDistance(),s.aboveWater(),s.aquifer(),s.competition(),
-                s.exposure(),s.edgeLightX(),s.edgeLightZ(),s.toWaterX(),s.toWaterZ(),Math.min(.09,s.cohort()),s.stand()),
+                s.exposure(),s.edgeLightX(),s.edgeLightZ(),s.toWaterX(),s.toWaterZ(),Math.min(.09,s.cohort()),s.stand(),
+                s.windGx(),s.windGz()),
                 false,f.heightScale());
     }
     /** Safe terrain-read gate in MC 26.4: WorldGenRegion.hasChunk returns true out to radius 8 (STRUCTURE_STARTS),

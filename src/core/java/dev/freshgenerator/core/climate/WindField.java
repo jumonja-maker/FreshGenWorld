@@ -76,9 +76,22 @@ public final class WindField {
     }
 
     public static WindField fromWorldSeed(long worldSeed) {
-        long mixed = GradientNoise.mix(worldSeed ^ 0x57494E44_46473236L);
-        double baseAngle = unit(mixed, 19, 37) * Math.TAU;
-        return new WindField(mixed, baseAngle);
+        long mixed = windSeed(worldSeed);
+        return new WindField(mixed, baseAngle(mixed));
+    }
+
+    private static long windSeed(long worldSeed) {
+        return GradientNoise.mix(worldSeed ^ 0x57494E44_46473236L);
+    }
+
+    private static double baseAngle(long windSeed) {
+        return unit(windSeed, 19, 37) * Math.TAU;
+    }
+
+    /** Persistent downwind bearing in radians. No clock, gusts or per-site noise tables. */
+    public static double prevailingAngle(long worldSeed, double x, double z) {
+        long mixed = windSeed(worldSeed);
+        return baseAngle(mixed) + regionalDeviation(mixed, x, z);
     }
 
     public long seed() { return seed; }
@@ -152,6 +165,10 @@ public final class WindField {
 
     /** Smooth regional mesoscale directional bend (+-12 deg, scale 2560 blocks), independent of time t. */
     public double regionalDeviation(double x, double z) {
+        return regionalDeviation(seed, x, z);
+    }
+
+    private static double regionalDeviation(long seed, double x, double z) {
         long i = (long) Math.floor(x / 2560.0);
         long j = (long) Math.floor(z / 2560.0);
         double a = smooth(0, 1, x / 2560.0 - i);

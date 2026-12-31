@@ -142,6 +142,17 @@ class KarstCaveTest {
         v.put("noise:" + K + "ramp_cross", 1.); assertTrue(body(v, KarstModel.UPPER_C) < 0, "joins the upper level");
         v.put("noise:" + K + "ramp", -1.); v.put("noise:" + K + "ramp_cross", 0.); assertTrue(body(v, 108) > 0, "outside the entrance region");
     }
+    @Test void weakOpenRampGradesIntoTheSurfaceInsteadOfCuttingAFullTrench() {
+        // Cold steppe, seed 3730362107740415111, near (-264,-544).
+        var v = world(110); plan(v, 0); v.put("noise:" + K + "ramp_cross", 0.);
+        v.put("noise:" + K + "ramp", KarstModel.RAMP_GATE + .01);
+        assertTrue(body(v, 109.5) < 0, "shallow lip");
+        assertTrue(body(v, 107) > 0, "no deep pit at a weak edge");
+        v.put("noise:" + K + "ramp", KarstModel.RAMP_GATE + .05);
+        assertTrue(body(v, 107) < 0 && body(v, 103) > 0, "progressive descent");
+        plan(v, .03);
+        assertTrue(body(v, 106) > 0, "the banks rise away from the centre");
+    }
     @Test void approachingTheSideOfACoveredRampDoesNotSplitItsRoof() {
         // Savanna, seed 7600412963615293143. The local cross noise at (296,0)
         // indicated an open gorge, although the gallery axis was still covered.

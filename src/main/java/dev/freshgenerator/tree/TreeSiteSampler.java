@@ -168,14 +168,14 @@ public final class TreeSiteSampler {
         return t * t * (3.0 - 2.0 * t);
     }
 
-    /** Fast ecosystem stand query for BiomeMicroDecor, DynamicDeadwood, and diagnostics without chunk reads. */
+    /** Fast stand query without chunk reads. Pass the height difference in blocks from ForestEcology.Site. */
     public static ForestStandModel.State sampleStand(ServerLevel server, int x, int y, int z, String biome,
-                                                     double slope, double convexity) {
-        return sampleStand(server, x, y, z, biome, slope, convexity, false);
+                                                     double slope, double convexityBlocks) {
+        return sampleStand(server, x, y, z, biome, slope, convexityBlocks, false);
     }
 
     public static ForestStandModel.State sampleStand(ServerLevel server, int x, int y, int z, String biome,
-                                                     double slope, double convexity, boolean worldgen) {
+                                                     double slope, double convexityBlocks, boolean worldgen) {
         var f = fields(server);
         var ctx = f.context();
         double t = f.temp.sampleValue(ctx, x, 0, z), m = f.moisture.sampleValue(ctx, x, 0, z);
@@ -196,7 +196,8 @@ public final class TreeSiteSampler {
         double interior = f.memo.macroInteriority(f.state, f.generator, f.water, x, z, worldgen);
         double road = roadProximity(server, f, x, z, true);
         return ForestStandModel.evaluate(new ForestStandModel.Inputs(server.getSeed(), x, y, z, biome,
-                Math.max(0.0, slope), convexity, t, m, margin, wd, above, 0.0, cratonW, karstW, disturb, interior, road));
+                Math.max(0.0, slope), ForestStandModel.convexityFromBlocks(convexityBlocks), t, m, margin, wd, above,
+                0.0, cratonW, karstW, disturb, interior, road));
     }
 
     public static TreeSiteForces sample(WorldGenLevel world, BlockPos origin, TreeSpecies species, boolean giant) {
@@ -333,11 +334,18 @@ public final class TreeSiteSampler {
         // Macro-relief convexity from the continuous terrain envelope at ±16 blocks (matching ForestEnvironment),
         // so a single 1-block grass bump on a flat plain never misclassifies a tree as an exposed ridge crest.
         double h0 = f.height.sampleValue(ctx, x, 0, z);
-        double hAvg = (f.height.sampleValue(ctx, x + 16, 0, z) + f.height.sampleValue(ctx, x - 16, 0, z)
-                + f.height.sampleValue(ctx, x, 0, z + 16) + f.height.sampleValue(ctx, x, 0, z - 16)) * .25;
+        // The same envelope is available during forecasting, generation and live growth, even
+        // when the neighbouring chunks cannot be read. Keep the original sum for convexity.
+        var east = f.height.sampleValue(ctx, x + 16, 0, z);
+        var west = f.height.sampleValue(ctx, x - 16, 0, z);
+        var south = f.height.sampleValue(ctx, x, 0, z + 16);
+        var north = f.height.sampleValue(ctx, x, 0, z - 16);
+        double hAvg = (east + west + south + north) * .25;
+        double windGx = Double.isFinite(hAvg) ? ((double) east - west) / 32.0 : 0.0;
+        double windGz = Double.isFinite(hAvg) ? ((double) south - north) / 32.0 : 0.0;
         double rawConvex = Double.isFinite(h0) && Double.isFinite(hAvg) ? h0 - hAvg
                 : y - (ground[0] + ground[1] + ground[2] + ground[3]) * .25;
-        double convex = Math.clamp(rawConvex / 5.5, -2.0, 2.0);
+        double convex = ForestStandModel.convexityFromBlocks(rawConvex);
         double aquifer = 0;
         if (forecastBiome==null && wd > 6 && (convex < -.15 || m < -.23)) {
             for (int h = 2; h <= 9 && y - h >= world.getMinY(); h++) {
@@ -377,7 +385,7 @@ public final class TreeSiteSampler {
                 cratonW, karstW, disturb, interior, road));
 
         return TreeSiteForces.of(new TreeSiteForces.Site(seed, x, y, z, biome, gx, gz, convex, t, m, margin, wd, above,
-                aquifer, competition, prof.exposure(), skyX, skyZ, wx, wz, giant ? 1 : prof.cohort(), stand),
+                aquifer, competition, prof.exposure(), skyX, skyZ, wx, wz, giant ? 1 : prof.cohort(), stand, windGx, windGz),
                 giant, cfg.treeHeightScale());
     }
 
@@ -447,7 +455,7 @@ public final class TreeSiteSampler {
         }
         double gx = (ground[0] - ground[1]) / 8.0, gz = (ground[2] - ground[3]) / 8.0;
         double rawConvex = y - (ground[0] + ground[1] + ground[2] + ground[3]) * 0.25;
-        double convex = Math.clamp(rawConvex / 5.5, -2.0, 2.0);
+        double convex = ForestStandModel.convexityFromBlocks(rawConvex);
         double slopeMag = Math.hypot(gx, gz);
         var habitat = ForestHabitat.forBiome(biome);
         var fam = ForestHabitat.familyForBiome(biome);

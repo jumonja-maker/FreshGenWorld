@@ -708,6 +708,8 @@ public final class HydroField {
             int high = HydroModel.NO_WATER;
             double slope = 0, bank = Double.NEGATIVE_INFINITY;
             boolean seep = false, channel = false;
+            int riffleFaces = 0;
+            double fixedBank = Double.NEGATIVE_INFINITY;
             double supported = Double.NEGATIVE_INFINITY, second = supported, adjacentCut = 0;
             for (int d = 0; d < 4; d++) {
                 raw(x + NX[d], z + NZ[d], n, l);
@@ -728,7 +730,14 @@ public final class HydroField {
                 // water: the bank there stands two blocks above it.
                 // A cascade does not need a retaining wall up to the elevation
                 // of a lip several blocks upstream. Protect the local stage.
-                if (n.wet()) bank = Math.max(bank, n.dryBankHeight());
+                if (n.wet()) {
+                    double rim = n.dryBankHeight();
+                    bank = Math.max(bank, rim);
+                    if (n.kind == RIVER && !n.springMargin && !n.seaFree && !n.cascade
+                            && n.width > 0 && n.width <= HydroReach.POOL_FULL_WIDTH && n.hold >= n.water + 2)
+                        riffleFaces |= 1 << d;
+                    else fixedBank = Math.max(fixedBank, rim);
+                }
             }
             // A shallow spring margins into the native slope. Keep both
             // containment passes on riffles and mixed shores.
@@ -749,6 +758,13 @@ public final class HydroField {
             } else if (high != HydroModel.NO_WATER) out.terrain = Math.max(out.terrain, Math.min(out.base, high + 1.0));
             if (bank > Double.NEGATIVE_INFINITY)
                 out.terrain = Math.max(out.terrain, Math.min(bank, out.base + Math.min(LEVEE_MAX, LEVEE + LEVEE_SLOPE * slope)));
+            // The upstream hold spans eight blocks, sometimes across several lower
+            // steps. At a narrow confluence this can leave a free-standing two-block
+            // rib even after the flow has dropped. Keep cliffs and other shores intact.
+            if (riffleFaces != 0 && out.kind == NONE && !out.seaFree && out.water == HydroModel.NO_WATER
+                    && high > HydroModel.SEA_WATER + 8 && bank > high + 2
+                    && out.terrain > high + 2 && out.terrain <= high + 3)
+                out.terrain = riffleShoulder(x, z, out, high, riffleFaces, fixedBank, l);
             // Dress only final, unoccupied dry land. The drainage model, all
             // neighbours used for containment and the water table stay unmodified.
             if (high == HydroModel.NO_WATER) l.slope.apply(current.model.terrain, x, z, out);
@@ -756,6 +772,40 @@ public final class HydroField {
         copy(out, m.value[slot]);
         m.key[slot] = k;
     }
+    /** Read only the original cross sections, including across chunk boundaries.
+     * The two steps around each wet face include diagonal arrivals at a bend.
+     * A waterfall, pool or second high channel wins over any bank erosion. */
+    private double riffleShoulder(int x, int z, Column out, int high, int faces, double fixed, Local l) {
+        int arriving = high;
+        double back = Double.NEGATIVE_INFINITY;
+        Column n = l.neighbour;
+        for (int d = 0; d < 4; d++) {
+            if ((faces & (1 << d)) == 0) continue;
+            raw(x - NX[d], z - NZ[d], n, l);
+            back = Math.max(back, n.terrain);
+            int wx = x + NX[d], wz = z + NZ[d];
+            for (int dz = -2; dz <= 2; dz++) {
+                int span = 2 - Math.abs(dz);
+                for (int dx = -span; dx <= span; dx++) {
+                    raw(wx + dx, wz + dz, n, l);
+                    if (!n.wetIncludingSea()) continue;
+                    if (n.kind != RIVER || n.cascade || n.seaFree || n.water >= high + 2) return out.terrain;
+                    arriving = Math.max(arriving, n.water);
+                }
+            }
+        }
+        return Math.max(Math.min(fixed, out.terrain), riffleBank(out.terrain, out.base, back, high, arriving));
+    }
+
+    static double riffleBank(double rim, double base, double back, int stage, int arriving) {
+        // Blend towards the native hillside. Limit the step behind the lip so
+        // the cut does not simply move the wall one column inland. Only a low
+        // divide beside locally level water can descend to a waterline shelf.
+        double shoulder = Math.max((base + stage + .5) * .5, back - 1.25);
+        double floor = back > stage + 1 ? stage + RIFFLE_BANK : stage + 1.;
+        return Math.min(rim, Math.max(shoulder, Math.max(floor, arriving + .5)));
+    }
+
     /** Column before the containment rule (memoized separately). */
     private void raw(int x, int z, Column out, Local l) {
         long k = ((long) x << 32) ^ (z & 0xffffffffL);

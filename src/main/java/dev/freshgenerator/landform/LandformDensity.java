@@ -87,6 +87,10 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
     public static final class World implements Landforms.SiteCache, Landforms.Ground {
         public final Landforms model;
         private final dev.freshgenerator.hydrology.Flat2DSamplerCompiler.Float2D ground;
+        // Keep the unmodified samples separate from the finished terrain cache.
+        // The same corner can be visited from both sides of a chunk edge.
+        private final dev.freshgenerator.core.NodeTable rawCorners = new dev.freshgenerator.core.NodeTable();
+        private final Landforms.Ground raw = this::rawHeight;
         /** Aridity of the climate (escarpment aridity), or null: no dry plateaus. */
         private final dev.freshgenerator.hydrology.Flat2DSamplerCompiler.Float2D arid;
         private final Map<Long, Object> sites = new ConcurrentHashMap<>();
@@ -108,8 +112,18 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
             return arid == null ? 0 : arid.sample(x, z);
         }
 
-        /** The base ground at a point (compiled flat 2D evaluator). */
-        @Override public double at(int x, int z) { return ground.sample(x, z); }
+        private double rawHeight(int x, int z) {
+            if (((x | z) & 3) != 0) return ground.sample(x, z);
+            int i = x >> 2, j = z >> 2;
+            float value = rawCorners.get(i, j);
+            if (Float.isNaN(value)) {
+                value = ground.sample(x, z);
+                rawCorners.put(i, j, value);
+            }
+            return value;
+        }
+        /** Site selection and surface generation must see the same foundation. */
+        @Override public double at(int x, int z) { return Landforms.supportedSlope(raw, x, z, rawHeight(x, z)); }
         /** Volcano cells memoized in front of the site map: a direct-mapped table over the low bits of both cell indices
          * (32 x 32 km without conflicts). The geothermal weight of every column reads nine cells (Geology.volcanic), and the
          * map boxed a key on each read (code review 30.11). A replaced entry is the same site again. */
@@ -169,6 +183,7 @@ public record LandformDensity(DensityFunction height, Optional<DensityFunction> 
         }
         /** Landform height at (x, z) from the base height h there. */
         public double apply(int x, int z, double h) {
+            h = Landforms.supportedSlope(raw, x, z, h);
             java.util.List<Object> c = candidates(x, z);
             return c.isEmpty() ? h : model.apply(x, z, h, Landforms.touching(c, x, z), this, this);
         }

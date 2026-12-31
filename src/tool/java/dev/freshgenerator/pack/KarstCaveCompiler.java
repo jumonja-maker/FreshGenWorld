@@ -205,10 +205,18 @@ public final class KarstCaveCompiler {
         JsonElement open = square(mul(sub(Y, sub(sub(H, (3 + RAMP_HALF - RAMP_OPEN_TOP) / 2), mul(.5, rampD))), spline(rampD, inverseHalf)));
         JsonElement vertical = obj("type", "minecraft:range_choice", "input", rampD, "min_inclusive", -1.0e6,
                 "max_exclusive", 3 + RAMP_ROOF_MIN, "when_in_range", open, "when_out_of_range", covered);
-        String ramp = g.node("ramp", add(max(add(add(square(mul(gaU, 1 / (UPPER_W * 1.5))), vertical), sub(rough, 1)),
-                // The gate relaxes as the passage deepens, so a descent that started inside
-                // the entrance field is not cut off before it reaches the upper level.
-                mul(5, sub(sub(RAMP_GATE, clamp(mul(rampD, 1 / 250.0), 0, .35)), rampN))), penalty));
+        JsonElement lateral = square(mul(gaU, 1 / (UPPER_W * 1.5)));
+        // The gate relaxes as the passage deepens so the descent can reach the upper level.
+        JsonElement gate = mul(5, sub(sub(RAMP_GATE, clamp(mul(rampD, 1 / 250.0), 0, .35)), rampN));
+        // A barely active 2D gate used to cut the full gorge depth even at its very edge.
+        // Give each .01 of excess noise one block of depth on the axis, less at the sides.
+        // Fade this restriction to zero at the portal, keeping the covered passage intact.
+        double portalDepth = 3 + RAMP_ROOF_MIN;
+        JsonElement grade = mul(.05, mul(add(1, mul(2, clamp(lateral, 0, 1))), add(1, clamp(rough, -.25, .25))));
+        JsonElement bank = obj("type", "minecraft:range_choice", "input", rampD, "min_inclusive", 0,
+                "max_exclusive", portalDepth, "when_out_of_range", 0, "when_in_range",
+                mul(sub(1, mul(rampD, 1 / portalDepth)), mul(grade, clamp(sub(H, Y), 0, 3 + RAMP_HALF + portalDepth))));
+        String ramp = g.node("ramp", add(max(add(add(lateral, vertical), sub(rough, 1)), add(gate, bank)), penalty));
         // Pothole: a plateau shaft on a gallery crossing, bell-shaped toward the upper level.
         // 0.9.1: it descends in pitches; each pitch is offset sideways from the one above,
         // leaving natural ledges instead of one straight fall of up to 150 blocks.

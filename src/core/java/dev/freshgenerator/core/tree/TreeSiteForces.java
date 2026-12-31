@@ -3,11 +3,13 @@ package dev.freshgenerator.core.tree;
 import dev.freshgenerator.core.ForestHabitat;
 import dev.freshgenerator.core.ForestStandModel;
 import dev.freshgenerator.core.GradientNoise;
+import dev.freshgenerator.core.climate.WindField;
 import java.util.Objects;
 
 /** Snapshot of the surroundings of a root. No world access, clock or mutable per-world cache. */
 public final class TreeSiteForces {
-    /** gx,gz point uphill (blocks/block). The snow margin and both distances to water are in blocks;
+    /** gx,gz point uphill locally. windGx,windGz describe the broader terrain slope (blocks/block).
+     * The snow margin and both distances to water are in blocks;
      * pass +infinity for absent water. Temperatures and moisture are the signed FG climate fields.
      * Edge light components point toward the opening, with magnitude 0..1. toWater points at open water.
      * Aquifer is the measured shallow-water/karst influence, not the mere existence of deep caves. */
@@ -15,10 +17,11 @@ public final class TreeSiteForces {
                        double temperature, double moisture, double snowMargin, double wetDistance,
                        double aboveWater, double aquifer, double competition, double exposure,
                        double edgeLightX, double edgeLightZ, double toWaterX, double toWaterZ, double cohort,
-                       ForestStandModel.State stand) {
+                       ForestStandModel.State stand, double windGx, double windGz) {
         public Site {
             Objects.requireNonNull(biome, "biome");
             if (!Double.isFinite(gx) || !Double.isFinite(gz) || !Double.isFinite(convexity)
+                    || !Double.isFinite(windGx) || !Double.isFinite(windGz)
                     || !Double.isFinite(temperature) || !Double.isFinite(moisture) || Double.isNaN(snowMargin)
                     || Double.isNaN(wetDistance) || wetDistance < 0 || Double.isNaN(aboveWater)
                     || !Double.isFinite(edgeLightX) || !Double.isFinite(edgeLightZ)
@@ -30,6 +33,17 @@ public final class TreeSiteForces {
                 stand = ForestStandModel.fallback(seed, x, y, z, biome, Math.hypot(gx, gz), convexity,
                         temperature, moisture, snowMargin, wetDistance, aboveWater, aquifer, competition, exposure, cohort);
             }
+        }
+
+        /** Terrain providers without a separate height envelope use the supplied slope. */
+        public Site(long seed, int x, int y, int z, String biome, double gx, double gz, double convexity,
+                    double temperature, double moisture, double snowMargin, double wetDistance,
+                    double aboveWater, double aquifer, double competition, double exposure,
+                    double edgeLightX, double edgeLightZ, double toWaterX, double toWaterZ, double cohort,
+                    ForestStandModel.State stand) {
+            this(seed, x, y, z, biome, gx, gz, convexity, temperature, moisture, snowMargin, wetDistance,
+                    aboveWater, aquifer, competition, exposure, edgeLightX, edgeLightZ, toWaterX, toWaterZ,
+                    cohort, stand, gx, gz);
         }
 
         /** Backwards-compatible constructor for pure core tests without world-level geology/interiority inputs. */
@@ -51,8 +65,7 @@ public final class TreeSiteForces {
     }
     public enum PoplarPalette { YELLOW, ORANGE, RED }
 
-    // Immutable noise permutations. Seed-specific domain translation and rotation of the prevailing wind
-    // avoid constructing/shuffling a noise table per tree or retaining a world after its server stops.
+    // Seed-specific translation of immutable noise tables keeps local variation stable across reloads.
     private static final GradientNoise WIND = new GradientNoise(0x57C72A34L);
     private static final GradientNoise CLONE = new GradientNoise(0xC10E33L);
     private static final double TAU = 2.0 * Math.PI;
@@ -99,8 +112,10 @@ public final class TreeSiteForces {
                 + (coast ? .38 : 0) + (biome.startsWith("windswept_") ? .35 : 0)));
         long salt = GradientNoise.mix(site.seed);
         double ox = (salt & 65535L) / 37.0, oz = ((salt >>> 16) & 65535L) / 37.0;
-        double wa = TAU * ((salt >>> 32) * 0x1.0p-32)
-                + 2.35 * WIND.value(site.x / 380.0 + ox, site.z / 380.0 + oz);
+        double regional = WindField.prevailingAngle(site.seed, site.x, site.z);
+        double local = WIND.value(site.x / 380.0 + ox, site.z / 380.0 + oz);
+        double wa = regional + terrainTurn(regional, site.windGx, site.windGz)
+                + Math.toRadians(8) * Math.clamp(local, -1.0, 1.0);
         windX = Math.cos(wa); windZ = Math.sin(wa);
         clone = CLONE.value(site.x / 30.0 + ox, site.z / 30.0 + oz);
         double topographic = .22 * unit(slope - .15);
@@ -111,6 +126,15 @@ public final class TreeSiteForces {
                 * (.176 + .26 * (1 - ramp(0, 6, site.wetDistance))) / riverLen;
         photoX = topographic * downX + .26 * site.edgeLightX / photoLen + lean * site.toWaterX;
         photoZ = topographic * downZ + .26 * site.edgeLightZ / photoLen + lean * site.toWaterZ;
+    }
+
+    // Bend oblique flow toward the contour, fading on gentle slopes. The double-angle term
+    // vanishes for head-on and parallel flow and bounds the turn to 15 degrees on steep terrain.
+    private static double terrainTurn(double angle, double gx, double gz) {
+        double x = Math.cos(angle), z = Math.sin(angle);
+        double along = gx * x + gz * z;
+        double across = gz * x - gx * z;
+        return -Math.toRadians(15) * (2 * along * across) / (0.25 + gx * gx + gz * gz);
     }
 
     public static TreeSiteForces of(Site site) { return of(site, false); }

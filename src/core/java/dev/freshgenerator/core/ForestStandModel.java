@@ -15,6 +15,11 @@ import java.util.Objects;
 public final class ForestStandModel {
     private ForestStandModel() { }
 
+    /** Signed height above the surrounding ground, in the units used by the stand and tree models. */
+    public static double convexityFromBlocks(double heightDifference) {
+        return Math.clamp(heightDifference / 5.5, -2.0, 2.0);
+    }
+
     public enum StandStage {
         /** Forest margins, young riverbars, fire/crater/road succession, dry woodlands. */
         INITIATION,
@@ -37,7 +42,8 @@ public final class ForestStandModel {
         UNDERSTORY
     }
 
-    /** Environmental inputs from all seven upstream systems of FreshGenerator. */
+    /** Environmental inputs from all seven upstream systems of FreshGenerator.
+     * Use {@link ForestStandModel#convexityFromBlocks} for convexity, leaving the slope unchanged. */
     public record Inputs(long seed, int x, int y, int z, String biome, double slope, double convexity,
                          double temperature, double moisture, double snowMargin, double wetDistance,
                          double aboveWater, double aquifer, double craton, double karst,

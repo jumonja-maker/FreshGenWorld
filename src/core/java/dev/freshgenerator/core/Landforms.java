@@ -87,6 +87,45 @@ public final class Landforms {
     /** Base terrain (before the landforms) at a point. */
     public interface Ground { double at(int x, int z); }
 
+    /**
+     * A small depression crossing a dry escarpment's lip can turn into a deep, square
+     * funnel when the four-block grid is interpolated. Look for an escape over one
+     * or two grid edges. A through valley, an open notch or a continuous cliff must
+     * keep its original heights. Only read the unmodified ground, before intentional
+     * craters, fissures, karst and drainage. This makes the result independent of
+     * sample order, including across chunk boundaries.
+     */
+    public static double supportedSlope(Ground raw, int x, int z, double h) {
+        if (h <= 78) return h;
+        int step = dev.freshgenerator.core.hydro.BaseTerrain.CELL;
+        double west = raw.at(x - step, z), east = raw.at(x + step, z);
+        if (Math.max(west, east) <= h + 2) return h;
+        double north = raw.at(x, z - step);
+        double low = Math.min(west, east);
+        if (Math.max(low, north) <= h + 2) return h;
+        double south = raw.at(x, z + step);
+        double other = Math.min(north, south);
+        // The second lowest exit bounds the repair. Only the lowest neighbour
+        // could be the other half of a two-node pit.
+        double second = Math.min(Math.max(low, other), Math.min(Math.max(west, east), Math.max(north, south)));
+        if (second <= h + 2) return h;
+        double rim = Math.min(low, other);
+        if (rim < second) {
+            int dx = low < other ? (west < east ? -step : step) : 0;
+            int dz = low < other ? 0 : (north < south ? -step : step);
+            int nx = x + dx, nz = z + dz;
+            double exit = raw.at(nx + dx, nz + dz);
+            if (Math.max(exit, rim) <= h + 2) return h;
+            exit = Math.min(exit, Math.min(raw.at(nx - dz, nz + dx), raw.at(nx + dz, nz - dx)));
+            rim = Math.min(second, Math.max(rim, exit));
+        }
+        double depth = rim - h;
+        if (depth <= 2) return h;
+        // Fade in above the lowlands and over the first few blocks of relief.
+        // Stay just below the spill point, never raising a summit or damming an outlet.
+        return h + (depth - 0.5) * smooth(78, 84, h) * smooth(2, 5, depth);
+    }
+
     public static final class Volcano {
         public final int x, z; public final Kind kind; public final double height, radius, craterR, craterD; final long seed;
         /** Lowest point of a caldera's rim crest (NaN until measured; a pure value). */

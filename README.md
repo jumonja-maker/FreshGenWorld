@@ -1,80 +1,60 @@
-# FreshGenerator 1.0.7 Release · Minecraft Java 26.4 / 26.4.1
+# FreshGenerator 1.0.8 · Minecraft Java 26.4 / 26.4.1
 
 [English](#english) · [Русский](#русский)
 
 | Minecraft Java | Fabric API | Download / Скачать |
 | --- | --- | --- |
-| 26.4.1 | 0.170.0+ | [FreshGenerator-Fabric-26.4.1-1.0.7+Release.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.7-release/FreshGenerator-Fabric-26.4.1-1.0.7%2BRelease.jar) |
-| 26.4 | 0.169.0+ | [FreshGenerator-Fabric-26.4-1.0.7+Release.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.7-release/FreshGenerator-Fabric-26.4-1.0.7%2BRelease.jar) |
+| 26.4.1 | 0.170.0+ | [FreshGenerator-Fabric-26.4.1-1.0.8.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.8/FreshGenerator-Fabric-26.4.1-1.0.8.jar) |
+| 26.4 | 0.169.0+ | [FreshGenerator-Fabric-26.4-1.0.8.jar](https://github.com/jumonja-maker/FreshGenWorld/releases/download/v1.0.8/FreshGenerator-Fabric-26.4-1.0.8.jar) |
 
 ## English
 
-FreshGenerator shapes terrain, climate, rivers and living forests in the Overworld. This release brings both supported Minecraft versions together. Choose the file that matches your game.
+FreshGenerator shapes terrain, climate, rivers and living forests in the Overworld.
 
-### Changelog since 1.0.7
+### Changes since 1.0.7+Release
 
-**Trees**
-
-- Spruces vary more in height, especially outside the taiga. Shelter and nearby trees influence their shape. If an obstacle stops the treetop from growing, the branch tiers adjust to the shorter trunk.
-- Cherry trees fork at different heights and spread wider in clearings. Oaks grow more uneven main branches and shorter straight sections of exposed roots on gentle banks.
-- Oak and cherry branches have fewer sharp bends, and the lower canopy is less even. Pine treetops and branch spacing change with age. Young oaks, cherries and pines have more varied trunk and crown proportions.
-
-**Terrain, caves and water**
-
-- Smoothed small, repeated bumps on dry hillsides and softened the edges of low escarpments. Shallow karst entrances now follow the tunnel below more closely.
-- Reduced isolated pits behind beaches and dry blocks in shallow bays. Coastal water fills gaps along the seabed and at flooded cave entrances.
-- Water levels line up better where streams meet. Narrow streams follow the riverbed more closely, with gentler banks near the mouth. Each waterfall in a cascade now accounts for the level of the pool below it.
-
-**Generation**
-
-- Reduced repeated work in noise sampling, surface rules, lake filling and village road planning. Biome searches and tree placement reuse temporary buffers.
+- Mountain slopes have fewer cone-shaped pits.
+- Open descents into karst caves have gentler edges.
+- Stream banks look more natural near rapids and junctions.
+- Forest density better reflects the shape of ridges and hollows.
+- Trees grow with the prevailing wind and still respond to local terrain.
 
 ### Existing worlds
 
-You can keep your world. Back it up before updating. Terrain and water changes appear in newly generated chunks. You may see a step where old and new terrain meet. The new tree shapes apply to newly generated trees and future growth. Existing trees are not rebuilt on load.
+Back up your world before updating. You can keep playing in it. Terrain, banks and forest placement change in newly generated chunks. Small steps may appear where old and new terrain meet. Existing trees keep their shape when the world loads. Young trees use the updated wind direction as they continue to grow. On remote servers, the wind you see may differ from the wind that shapes trees.
 
 ### Installation
 
-Use **Java 25+**, **Fabric Loader 0.20.1+** and Fabric API for your Minecraft version from the table above. Close the game and stop the server. Replace the previous FreshGenerator JAR in `mods` on both client and server, even if you already have 1.0.7. Install only one file per instance. Fabric displays `1.0.7+Release`.
+Use **Java 25+**, **Fabric Loader 0.20.1+** and the Fabric API for your Minecraft version listed above. Close the game and stop the server. Replace the previous FreshGenerator JAR in `mods` on both the client and the server. Install only the one file that matches your Minecraft version.
 
 **SHA-256**
 
-- 26.4.1 · `59b20aded88735ae9fd276a37e8ed78f50dd8b36f7224ff30bbde00fb27c0015`
-- 26.4 · `1e120fb392ff102aadaa6505d5cef5ab1e25b2c29b87d78c425a7d2beb68f8aa`
+- 26.4.1 · `c2ed7ce24119ac280d4be5208c8646f943996734c624a9e2bd0dd64390fe4099`
+- 26.4 · `5f5412f69401112b819af4b9b2f2d6fee6964af8f62af990d2d1ed9e34df14a8`
 
 ---
 
 ## Русский
 
-FreshGenerator формирует рельеф, климат, реки и живые леса Верхнего мира. В этом релизе собраны обе поддерживаемые версии Minecraft. Выберите файл для своей версии игры.
+FreshGenerator формирует рельеф, климат, реки и живые леса Верхнего мира.
 
-### Что изменилось с версии 1.0.7
+### Что изменилось с версии 1.0.7+Release
 
-**Деревья**
-
-- Ели стали разнообразнее по высоте, особенно за пределами тайги. На их форму влияют соседние деревья и защищённость места от ветра. Если верхушка упирается в препятствие, ярусы ветвей подстраиваются под фактическую высоту ствола.
-- Вишни ветвятся на разной высоте и шире раскидывают крону на открытых местах. У дубов крупные ветви сильнее различаются по длине. На пологих берегах их корни реже тянутся по прямой над землёй.
-- Ветви дубов и вишен реже изгибаются под прямым углом, а нижний край кроны стал менее ровным. У сосен с возрастом меняются форма верхушки и расположение ветвей. Молодые дубы, вишни и сосны сильнее различаются пропорциями ствола и кроны.
-
-**Рельеф, пещеры и вода**
-
-- Сглажены повторяющиеся кочки на сухих склонах и смягчены края невысоких уступов. Неглубокие входы в карстовые пещеры точнее следуют направлению тоннеля.
-- За пляжами стало меньше одиночных ям, а в мелких бухтах — сухих выступов. Вода заполняет просветы у морского дна и на входах в затопленные гроты.
-- В местах слияния ручьёв стало меньше резких перепадов воды. Узкие потоки реже поднимаются над руслом, а берега у устьев стали положе. В каскадах каждый водопад учитывает уровень воды в чаше под ним.
-
-**Генерация**
-
-- Сокращены повторные вычисления при обработке шумов, выборе блоков поверхности, заполнении озёр и планировании дорог между деревнями. Поиск биомов и размещение деревьев повторно используют временные буферы.
+- На горных склонах стало меньше конусообразных провалов.
+- Края открытых спусков в карстовые пещеры стали положе.
+- Берега на перекатах и в местах слияния ручьёв выглядят естественнее.
+- Густота леса на гребнях и в ложбинах лучше соответствует рельефу.
+- Деревья растут с учётом преобладающего ветра и местного рельефа.
 
 ### Существующие миры
 
-Можно продолжить игру в прежнем мире. Перед обновлением сделайте резервную копию. Изменения рельефа и воды появятся в новых чанках. На границе со старой территорией возможны перепады высоты. Изменения формы деревьев действуют при генерации и дальнейшем росте. При загрузке мира уже выросшие деревья сохраняют свою форму.
+Перед обновлением сделайте резервную копию. Можно продолжать играть в прежнем мире. Изменения рельефа, берегов и размещения леса появятся в новых чанках. На границе со старой территорией возможны небольшие перепады высоты. При загрузке мира деревья сохраняют свою форму. Молодые деревья учтут новое направление ветра при дальнейшем росте. На удалённых серверах видимое направление ветра может отличаться от того, которое влияет на рост деревьев.
 
 ### Установка
 
-Потребуются **Java 25+**, **Fabric Loader 0.20.1+** и Fabric API для вашей версии Minecraft из таблицы выше. Закройте игру и остановите сервер. Замените прежний JAR FreshGenerator в папке `mods` на клиенте и сервере, даже если у вас уже установлена 1.0.7. Для каждой сборки игры нужен только один файл. В Fabric версия отображается как `1.0.7+Release`.
+Потребуются **Java 25+**, **Fabric Loader 0.20.1+** и Fabric API для вашей версии Minecraft из таблицы выше. Закройте игру и остановите сервер. Замените прежний JAR FreshGenerator в папке `mods` на клиенте и сервере. Установите только один файл для своей версии Minecraft.
 
 **SHA-256**
 
-- 26.4.1 · `59b20aded88735ae9fd276a37e8ed78f50dd8b36f7224ff30bbde00fb27c0015`
-- 26.4 · `1e120fb392ff102aadaa6505d5cef5ab1e25b2c29b87d78c425a7d2beb68f8aa`
+- 26.4.1 · `c2ed7ce24119ac280d4be5208c8646f943996734c624a9e2bd0dd64390fe4099`
+- 26.4 · `5f5412f69401112b819af4b9b2f2d6fee6964af8f62af990d2d1ed9e34df14a8`
